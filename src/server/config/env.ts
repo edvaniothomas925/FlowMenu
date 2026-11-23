@@ -91,3 +91,39 @@ export function parseServerEnv(rawEnv: Record<string, string | undefined>): Serv
     databaseValidationMessage: null,
   };
 }
+
+export interface PilotBillingInfo {
+  configured: boolean;
+  bankName: string | null;
+  iban: string | null;
+  accountHolder: string | null;
+  multicaixaPhone: string | null;
+  supportWhatsapp: string | null;
+}
+
+function cleanOptionalEnvValue(value: string | undefined): string | null {
+  const trimmed = value?.trim() ?? '';
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+export function getPilotBillingInfo(
+  rawEnv: Record<string, string | undefined> = process.env,
+): PilotBillingInfo {
+  const bankName = cleanOptionalEnvValue(rawEnv.FLOWBUSINESS_PAYMENT_BANK);
+  const iban = cleanOptionalEnvValue(rawEnv.FLOWBUSINESS_PAYMENT_IBAN);
+  const accountHolder = cleanOptionalEnvValue(rawEnv.FLOWBUSINESS_PAYMENT_HOLDER);
+  const multicaixaPhone = cleanOptionalEnvValue(rawEnv.FLOWBUSINESS_MULTICAIXA_PHONE);
+  const supportWhatsapp = cleanOptionalEnvValue(rawEnv.FLOWBUSINESS_SUPPORT_WHATSAPP);
+
+  const configured = Boolean(iban || multicaixaPhone || supportWhatsapp);
+
+  return {
+    configured,
+    bankName,
+    iban,
+    accountHolder,
+    multicaixaPhone,
+    supportWhatsapp,
+  };
+}
+

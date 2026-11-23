@@ -1,143 +1,134 @@
 import { Router } from 'express';
-import type { Response } from 'express';
+import type { NextFunction, Response } from 'express';
 import { getPrismaClient } from '../db/prisma.ts';
-import { getAuthorizedRestaurantMembership, requireAuth } from '../middleware/auth.ts';
+import { requireAuth } from '../middleware/auth.ts';
 import type { AuthenticatedRequest } from '../middleware/auth.ts';
-import { checkRestaurantBillingAccess } from '../services/subscriptionEnforcement.ts';
-import { updateMenuSchema, uuidParamSchema } from '../../shared/validation.ts';
+import {
+  requireResourcePlanContext,
+  requireRestaurantPlanContext,
+} from '../middleware/planGate.ts';
+import { updateMenuSchema } from '../../shared/validation.ts';
+
+type UpdateMenuPayload = ReturnType<typeof updateMenuSchema.parse>;
+
+interface MenuRequest extends AuthenticatedRequest {
+  validatedUpdateMenu?: UpdateMenuPayload;
+}
+
+function validateUpdateMenuBody(
+  req: MenuRequest,
+  res: Response,
+  next: NextFunction,
+): void {
+  const parsed = updateMenuSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: 'VALIDATION_ERROR',
+      message: parsed.error.issues[0]?.message ?? 'Dados de menu inválidos.',
+    });
+    return;
+  }
+  req.validatedUpdateMenu = parsed.data;
+  next();
+}
 
 export function createMenusRouter(): Router {
   const router = Router();
   router.use(requireAuth);
 
-  router.get('/', async (req: AuthenticatedRequest, res: Response) => {
-    const restaurantIdCheck = uuidParamSchema.safeParse(req.query.restaurantId);
-    if (!restaurantIdCheck.success) {
-      res.status(400).json({
-        error: 'VALIDATION_ERROR',
-        message: 'Parâmetro restaurantId inválido ou em falta.',
-      });
-      return;
-    }
+  router.get(
+    '/',
+    requireRestaurantPlanContext({
+      source: 'query',
+      allowedRoles: ['RESTAURANT_ADMIN', 'STAFF'],
+      requireActiveBilling: false,
+      accessDeniedMessage: 'Sem permissão para consultar cardápios deste estabelecimento.',
+    }),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const restaurantId = req.restaurantBilling!.restaurantId;
 
-    const restaurantId = restaurantIdCheck.data;
-    const access = getAuthorizedRestaurantMembership(req.auth!, restaurantId, [
-      'RESTAURANT_ADMIN',
-      'STAFF',
-    ]);
-    if (!access.allowed) {
-      res.status(403).json({
-        error: 'TENANT_ACCESS_DENIED',
-        message: 'Sem permissão para consultar cardápios deste estabelecimento.',
-      });
-      return;
-    }
-
-    try {
-      const prisma = getPrismaClient();
-      const menus = await prisma.menu.findMany({
-        where: { restaurantId },
-        orderBy: { createdAt: 'asc' },
-        select: {
-          id: true,
-          restaurantId: true,
-          title: true,
-          isPublished: true,
-          publishedAt: true,
-          createdAt: true,
-          updatedAt: true,
-        },
-      });
-      res.status(200).json({ menus });
-    } catch {
-      res.status(503).json({
-        error: 'DATABASE_ERROR',
-        message: 'Erro ao carregar cardápios.',
-      });
-    }
-  });
-
-  router.put('/:id', async (req: AuthenticatedRequest, res: Response) => {
-    const idCheck = uuidParamSchema.safeParse(req.params.id);
-    if (!idCheck.success) {
-      res.status(400).json({ error: 'VALIDATION_ERROR', message: 'ID de menu inválido.' });
-      return;
-    }
-
-    const parsed = updateMenuSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({
-        error: 'VALIDATION_ERROR',
-        message: parsed.error.issues[0]?.message ?? 'Dados de menu inválidos.',
-      });
-      return;
-    }
-
-    try {
-      const prisma = getPrismaClient();
-      const existing = await prisma.menu.findUnique({
-        where: { id: idCheck.data },
-        select: { id: true, restaurantId: true, isPublished: true },
-      });
-
-      if (!existing) {
-        res.status(404).json({ error: 'NOT_FOUND', message: 'Cardápio não encontrado.' });
-        return;
-      }
-
-      const access = getAuthorizedRestaurantMembership(req.auth!, existing.restaurantId, [
-        'RESTAURANT_ADMIN',
-      ]);
-      if (!access.allowed) {
-        res.status(403).json({
-          error: 'TENANT_ACCESS_DENIED',
-          message: 'Apenas administradores podem publicar ou ocultar o cardápio.',
+      try {
+        const prisma = getPrismaClient();
+        const menus = await prisma.menu.findMany({
+          where: { restaurantId },
+          orderBy: { createdAt: 'asc' },
+          select: {
+            id: true,
+            restaurantId: true,
+            title: true,
+            isPublished: true,
+            publishedAt: true,
+            createdAt: true,
+            updatedAt: true,
+          },
         });
-        return;
-      }
-
-      const billing = await checkRestaurantBillingAccess(prisma, existing.restaurantId);
-      if (!billing.allowed) {
-        res.status(403).json({
-          error: 'SUBSCRIPTION_SUSPENDED',
-          message:
-            billing.evaluation.message ??
-            'Conta suspensa por falta de renovação da mensalidade.',
+        res.status(200).json({ menus });
+      } catch {
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Erro ao carregar cardápios.',
         });
-        return;
       }
+    },
+  );
 
-      const nextPublished = parsed.data.isPublished;
-      const menu = await prisma.menu.update({
-        where: { id: existing.id },
-        data: {
-          ...(parsed.data.title !== undefined ? { title: parsed.data.title } : {}),
-          ...(nextPublished !== undefined
-            ? {
-                isPublished: nextPublished,
-                publishedAt: nextPublished ? new Date() : null,
-              }
-            : {}),
-        },
-        select: {
-          id: true,
-          restaurantId: true,
-          title: true,
-          isPublished: true,
-          publishedAt: true,
-          createdAt: true,
-          updatedAt: true,
-        },
-      });
+  router.put(
+    '/:id',
+    validateUpdateMenuBody,
+    requireResourcePlanContext({
+      invalidIdMessage: 'ID de menu inválido.',
+      notFoundMessage: 'Cardápio não encontrado.',
+      resolveResource: (prisma, menuId) =>
+        prisma.menu.findUnique({
+          where: { id: menuId },
+          select: { id: true, restaurantId: true, isPublished: true },
+        }),
+      allowedRoles: ['RESTAURANT_ADMIN'],
+      requireActiveBilling: true,
+      accessDeniedMessage: 'Apenas administradores podem publicar ou ocultar o cardápio.',
+    }),
+    async (req: MenuRequest, res: Response) => {
+      const existing = req.resolvedResource as {
+        id: string;
+        restaurantId: string;
+        isPublished: boolean;
+      };
+      const data = req.validatedUpdateMenu!;
 
-      res.status(200).json({ menu });
-    } catch {
-      res.status(503).json({
-        error: 'DATABASE_ERROR',
-        message: 'Erro ao actualizar estado de publicação do cardápio.',
-      });
-    }
-  });
+      try {
+        const prisma = getPrismaClient();
+        const nextPublished = data.isPublished;
+        const menu = await prisma.menu.update({
+          where: { id: existing.id },
+          data: {
+            ...(data.title !== undefined ? { title: data.title } : {}),
+            ...(nextPublished !== undefined
+              ? {
+                  isPublished: nextPublished,
+                  publishedAt: nextPublished ? new Date() : null,
+                }
+              : {}),
+          },
+          select: {
+            id: true,
+            restaurantId: true,
+            title: true,
+            isPublished: true,
+            publishedAt: true,
+            createdAt: true,
+            updatedAt: true,
+          },
+        });
+
+        res.status(200).json({ menu });
+      } catch {
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Erro ao actualizar estado de publicação do cardápio.',
+        });
+      }
+    },
+  );
 
   return router;
 }

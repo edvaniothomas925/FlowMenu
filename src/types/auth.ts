@@ -1,4 +1,5 @@
 import type { BillingCycleId, PlanTierId, SubscriptionStatusId } from '../shared/health.ts';
+import type { PlanEntitlements } from '../shared/planFeatures.ts';
 import type { SubscriptionEvaluationResult } from '../shared/subscription.ts';
 
 export type GlobalRole = 'USER' | 'SUPER_ADMIN';
@@ -71,6 +72,15 @@ export interface RestaurantSubscriptionBrief {
   expiresAt: string | null;
 }
 
+export interface PilotBillingInfo {
+  configured: boolean;
+  bankName: string | null;
+  iban: string | null;
+  accountHolder: string | null;
+  multicaixaPhone: string | null;
+  supportWhatsapp: string | null;
+}
+
 export interface RestaurantSummary {
   id: string;
   name: string;
@@ -86,6 +96,8 @@ export interface RestaurantSummary {
   settings: RestaurantSettingsSummary | null;
   currentSubscription?: RestaurantSubscriptionBrief | null;
   billingStatus?: SubscriptionEvaluationResult;
+  effectivePlan?: PlanTierId;
+  entitlements?: PlanEntitlements;
   menus?: Array<{
     id: string;
     title: string;

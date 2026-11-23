@@ -151,6 +151,19 @@ export function SuperAdminSubscriptionsPanel({
     setSubExpiresAt(targetDate.toISOString().slice(0, 10));
   }
 
+  function applyPilotProPreset(): void {
+    const startDate = new Date();
+    const expireDate = new Date(startDate.getTime() + 14 * 24 * 60 * 60 * 1000);
+    setSubPlan('PRO');
+    setSubCycle('MONTHLY');
+    setSubStatus('ACTIVE');
+    setSubSetupKz('0');
+    setSubMonthlyKz('5000');
+    setSubStartsAt(startDate.toISOString().slice(0, 10));
+    setSubExpiresAt(expireDate.toISOString().slice(0, 10));
+    setSubNotes('Teste piloto gratuito de 14 dias (Plano Pro · 0 Kz implantação)');
+  }
+
   async function submitSubscription(e: FormEvent): Promise<void> {
     e.preventDefault();
     if (!effectiveRestaurantId) return;
@@ -279,11 +292,21 @@ export function SuperAdminSubscriptionsPanel({
           onSubmit={(e) => void submitSubscription(e)}
           className="bg-white border border-[#DDE4E0] rounded-xl p-6 space-y-4"
         >
-          <div className="flex items-center gap-2">
-            <Plus className="w-4 h-4 text-[#16A34A]" />
-            <h2 className="text-base font-bold text-[#0F1F18]">
-              Atribuir Plano Comercial a Restaurante
-            </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Plus className="w-4 h-4 text-[#16A34A]" />
+              <h2 className="text-base font-bold text-[#0F1F18]">
+                Atribuir Plano Comercial a Restaurante
+              </h2>
+            </div>
+
+            <button
+              type="button"
+              onClick={applyPilotProPreset}
+              className="px-2.5 py-1 text-xs font-semibold text-[#0B3B2B] bg-[#F0FDF4] hover:bg-[#DCFCE7] border border-[#BBF7D0] rounded-lg cursor-pointer whitespace-nowrap"
+            >
+              Piloto Pro (14d · 0 Kz)
+            </button>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">

@@ -1,304 +1,269 @@
 import { Router } from 'express';
-import type { Response } from 'express';
+import type { NextFunction, Response } from 'express';
 import { getPrismaClient } from '../db/prisma.ts';
-import { getAuthorizedRestaurantMembership, requireAuth } from '../middleware/auth.ts';
+import { requireAuth } from '../middleware/auth.ts';
 import type { AuthenticatedRequest } from '../middleware/auth.ts';
-import { checkRestaurantBillingAccess } from '../services/subscriptionEnforcement.ts';
+import {
+  requireResourcePlanContext,
+  requireRestaurantPlanContext,
+} from '../middleware/planGate.ts';
 import {
   createCategorySchema,
   updateCategorySchema,
-  uuidParamSchema,
 } from '../../shared/validation.ts';
+
+type CreateCategoryPayload = ReturnType<typeof createCategorySchema.parse>;
+type UpdateCategoryPayload = ReturnType<typeof updateCategorySchema.parse>;
+
+interface CategoryRequest extends AuthenticatedRequest {
+  validatedCreateCategory?: CreateCategoryPayload;
+  validatedUpdateCategory?: UpdateCategoryPayload;
+}
+
+function validateCreateCategoryBody(
+  req: CategoryRequest,
+  res: Response,
+  next: NextFunction,
+): void {
+  const parsed = createCategorySchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: 'VALIDATION_ERROR',
+      message: parsed.error.issues[0]?.message ?? 'Dados da categoria inválidos.',
+    });
+    return;
+  }
+  req.validatedCreateCategory = parsed.data;
+  next();
+}
+
+function validateUpdateCategoryBody(
+  req: CategoryRequest,
+  res: Response,
+  next: NextFunction,
+): void {
+  const parsed = updateCategorySchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: 'VALIDATION_ERROR',
+      message: parsed.error.issues[0]?.message ?? 'Dados de categoria inválidos.',
+    });
+    return;
+  }
+  req.validatedUpdateCategory = parsed.data;
+  next();
+}
 
 export function createCategoriesRouter(): Router {
   const router = Router();
   router.use(requireAuth);
 
-  router.get('/', async (req: AuthenticatedRequest, res: Response) => {
-    const restaurantIdCheck = uuidParamSchema.safeParse(req.query.restaurantId);
-    if (!restaurantIdCheck.success) {
-      res.status(400).json({
-        error: 'VALIDATION_ERROR',
-        message: 'Parâmetro restaurantId inválido ou em falta.',
-      });
-      return;
-    }
+  router.get(
+    '/',
+    requireRestaurantPlanContext({
+      source: 'query',
+      allowedRoles: ['RESTAURANT_ADMIN', 'STAFF'],
+      requireActiveBilling: false,
+      accessDeniedMessage: 'Sem permissão para consultar categorias deste estabelecimento.',
+    }),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const restaurantId = req.restaurantBilling!.restaurantId;
 
-    const restaurantId = restaurantIdCheck.data;
-    const access = getAuthorizedRestaurantMembership(req.auth!, restaurantId, [
-      'RESTAURANT_ADMIN',
-      'STAFF',
-    ]);
-    if (!access.allowed) {
-      res.status(403).json({
-        error: 'TENANT_ACCESS_DENIED',
-        message: 'Sem permissão para consultar categorias deste estabelecimento.',
-      });
-      return;
-    }
-
-    try {
-      const prisma = getPrismaClient();
-      const categories = await prisma.category.findMany({
-        where: { restaurantId },
-        orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
-        select: {
-          id: true,
-          restaurantId: true,
-          menuId: true,
-          name: true,
-          description: true,
-          sortOrder: true,
-          isActive: true,
-          createdAt: true,
-          updatedAt: true,
-          _count: {
-            select: { products: true },
-          },
-        },
-      });
-
-      res.status(200).json({ categories });
-    } catch {
-      res.status(503).json({
-        error: 'DATABASE_ERROR',
-        message: 'Erro ao carregar categorias.',
-      });
-    }
-  });
-
-  router.post('/', async (req: AuthenticatedRequest, res: Response) => {
-    const parsed = createCategorySchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({
-        error: 'VALIDATION_ERROR',
-        message: parsed.error.issues[0]?.message ?? 'Dados da categoria inválidos.',
-      });
-      return;
-    }
-
-    const data = parsed.data;
-    const access = getAuthorizedRestaurantMembership(req.auth!, data.restaurantId, [
-      'RESTAURANT_ADMIN',
-    ]);
-    if (!access.allowed) {
-      res.status(403).json({
-        error: 'TENANT_ACCESS_DENIED',
-        message: 'Apenas administradores do restaurante podem criar categorias.',
-      });
-      return;
-    }
-
-    try {
-      const prisma = getPrismaClient();
-      const billing = await checkRestaurantBillingAccess(prisma, data.restaurantId);
-      if (!billing.allowed) {
-        res.status(403).json({
-          error: 'SUBSCRIPTION_SUSPENDED',
-          message:
-            billing.evaluation.message ??
-            'Conta suspensa por falta de renovação da mensalidade.',
-        });
-        return;
-      }
-      let menuId = data.menuId;
-
-      if (menuId) {
-        const menu = await prisma.menu.findFirst({
-          where: { id: menuId, restaurantId: data.restaurantId },
-          select: { id: true },
-        });
-        if (!menu) {
-          res.status(404).json({
-            error: 'MENU_NOT_FOUND',
-            message: 'Menu não encontrado para este restaurante.',
-          });
-          return;
-        }
-      } else {
-        const defaultMenu = await prisma.menu.findFirst({
-          where: { restaurantId: data.restaurantId },
-          orderBy: { createdAt: 'asc' },
-          select: { id: true },
-        });
-        if (defaultMenu) {
-          menuId = defaultMenu.id;
-        } else {
-          const createdMenu = await prisma.menu.create({
-            data: {
-              restaurantId: data.restaurantId,
-              title: 'Cardápio Principal',
-              isPublished: false,
+      try {
+        const prisma = getPrismaClient();
+        const categories = await prisma.category.findMany({
+          where: { restaurantId },
+          orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+          select: {
+            id: true,
+            restaurantId: true,
+            menuId: true,
+            name: true,
+            description: true,
+            sortOrder: true,
+            isActive: true,
+            createdAt: true,
+            updatedAt: true,
+            _count: {
+              select: { products: true },
             },
+          },
+        });
+
+        res.status(200).json({ categories });
+      } catch {
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Erro ao carregar categorias.',
+        });
+      }
+    },
+  );
+
+  router.post(
+    '/',
+    validateCreateCategoryBody,
+    requireRestaurantPlanContext({
+      source: 'body',
+      allowedRoles: ['RESTAURANT_ADMIN'],
+      requireActiveBilling: true,
+      accessDeniedMessage: 'Apenas administradores do restaurante podem criar categorias.',
+    }),
+    async (req: CategoryRequest, res: Response) => {
+      const data = req.validatedCreateCategory!;
+
+      try {
+        const prisma = getPrismaClient();
+        let menuId = data.menuId;
+
+        if (menuId) {
+          const menu = await prisma.menu.findFirst({
+            where: { id: menuId, restaurantId: data.restaurantId },
             select: { id: true },
           });
-          menuId = createdMenu.id;
+          if (!menu) {
+            res.status(404).json({
+              error: 'MENU_NOT_FOUND',
+              message: 'Menu não encontrado para este restaurante.',
+            });
+            return;
+          }
+        } else {
+          const defaultMenu = await prisma.menu.findFirst({
+            where: { restaurantId: data.restaurantId },
+            orderBy: { createdAt: 'asc' },
+            select: { id: true },
+          });
+          if (defaultMenu) {
+            menuId = defaultMenu.id;
+          } else {
+            const createdMenu = await prisma.menu.create({
+              data: {
+                restaurantId: data.restaurantId,
+                title: 'Cardápio Principal',
+                isPublished: false,
+              },
+              select: { id: true },
+            });
+            menuId = createdMenu.id;
+          }
         }
-      }
 
-      const category = await prisma.category.create({
-        data: {
-          restaurantId: data.restaurantId,
-          menuId,
-          name: data.name,
-          description: data.description ?? null,
-          sortOrder: data.sortOrder,
-          isActive: data.isActive,
-        },
-        select: {
-          id: true,
-          restaurantId: true,
-          menuId: true,
-          name: true,
-          description: true,
-          sortOrder: true,
-          isActive: true,
-          createdAt: true,
-          updatedAt: true,
-          _count: { select: { products: true } },
-        },
-      });
-
-      res.status(201).json({ category });
-    } catch {
-      res.status(503).json({
-        error: 'DATABASE_ERROR',
-        message: 'Erro ao criar categoria no PostgreSQL.',
-      });
-    }
-  });
-
-  router.put('/:id', async (req: AuthenticatedRequest, res: Response) => {
-    const idCheck = uuidParamSchema.safeParse(req.params.id);
-    if (!idCheck.success) {
-      res.status(400).json({ error: 'VALIDATION_ERROR', message: 'ID de categoria inválido.' });
-      return;
-    }
-
-    const parsed = updateCategorySchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({
-        error: 'VALIDATION_ERROR',
-        message: parsed.error.issues[0]?.message ?? 'Dados de categoria inválidos.',
-      });
-      return;
-    }
-
-    try {
-      const prisma = getPrismaClient();
-      const existing = await prisma.category.findUnique({
-        where: { id: idCheck.data },
-        select: { id: true, restaurantId: true },
-      });
-
-      if (!existing) {
-        res.status(404).json({ error: 'NOT_FOUND', message: 'Categoria não encontrada.' });
-        return;
-      }
-
-      const access = getAuthorizedRestaurantMembership(req.auth!, existing.restaurantId, [
-        'RESTAURANT_ADMIN',
-      ]);
-      if (!access.allowed) {
-        res.status(403).json({
-          error: 'TENANT_ACCESS_DENIED',
-          message: 'Sem permissão para editar categorias deste estabelecimento.',
+        const category = await prisma.category.create({
+          data: {
+            restaurantId: data.restaurantId,
+            menuId,
+            name: data.name,
+            description: data.description ?? null,
+            sortOrder: data.sortOrder,
+            isActive: data.isActive,
+          },
+          select: {
+            id: true,
+            restaurantId: true,
+            menuId: true,
+            name: true,
+            description: true,
+            sortOrder: true,
+            isActive: true,
+            createdAt: true,
+            updatedAt: true,
+            _count: { select: { products: true } },
+          },
         });
-        return;
-      }
 
-      const billing = await checkRestaurantBillingAccess(prisma, existing.restaurantId);
-      if (!billing.allowed) {
-        res.status(403).json({
-          error: 'SUBSCRIPTION_SUSPENDED',
-          message:
-            billing.evaluation.message ??
-            'Conta suspensa por falta de renovação da mensalidade.',
+        res.status(201).json({ category });
+      } catch {
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Erro ao criar categoria no PostgreSQL.',
         });
-        return;
       }
+    },
+  );
 
-      const category = await prisma.category.update({
-        where: { id: existing.id },
-        data: {
-          ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
-          ...(parsed.data.description !== undefined ? { description: parsed.data.description } : {}),
-          ...(parsed.data.sortOrder !== undefined ? { sortOrder: parsed.data.sortOrder } : {}),
-          ...(parsed.data.isActive !== undefined ? { isActive: parsed.data.isActive } : {}),
-        },
-        select: {
-          id: true,
-          restaurantId: true,
-          menuId: true,
-          name: true,
-          description: true,
-          sortOrder: true,
-          isActive: true,
-          createdAt: true,
-          updatedAt: true,
-          _count: { select: { products: true } },
-        },
-      });
+  router.put(
+    '/:id',
+    validateUpdateCategoryBody,
+    requireResourcePlanContext({
+      invalidIdMessage: 'ID de categoria inválido.',
+      notFoundMessage: 'Categoria não encontrada.',
+      resolveResource: (prisma, categoryId) =>
+        prisma.category.findUnique({
+          where: { id: categoryId },
+          select: { id: true, restaurantId: true },
+        }),
+      allowedRoles: ['RESTAURANT_ADMIN'],
+      requireActiveBilling: true,
+      accessDeniedMessage: 'Sem permissão para editar categorias deste estabelecimento.',
+    }),
+    async (req: CategoryRequest, res: Response) => {
+      const existing = req.resolvedResource as { id: string; restaurantId: string };
+      const data = req.validatedUpdateCategory!;
 
-      res.status(200).json({ category });
-    } catch {
-      res.status(503).json({
-        error: 'DATABASE_ERROR',
-        message: 'Erro ao actualizar categoria.',
-      });
-    }
-  });
-
-  router.delete('/:id', async (req: AuthenticatedRequest, res: Response) => {
-    const idCheck = uuidParamSchema.safeParse(req.params.id);
-    if (!idCheck.success) {
-      res.status(400).json({ error: 'VALIDATION_ERROR', message: 'ID de categoria inválido.' });
-      return;
-    }
-
-    try {
-      const prisma = getPrismaClient();
-      const existing = await prisma.category.findUnique({
-        where: { id: idCheck.data },
-        select: { id: true, restaurantId: true },
-      });
-
-      if (!existing) {
-        res.status(404).json({ error: 'NOT_FOUND', message: 'Categoria não encontrada.' });
-        return;
-      }
-
-      const access = getAuthorizedRestaurantMembership(req.auth!, existing.restaurantId, [
-        'RESTAURANT_ADMIN',
-      ]);
-      if (!access.allowed) {
-        res.status(403).json({
-          error: 'TENANT_ACCESS_DENIED',
-          message: 'Sem permissão para eliminar categorias deste estabelecimento.',
+      try {
+        const prisma = getPrismaClient();
+        const category = await prisma.category.update({
+          where: { id: existing.id },
+          data: {
+            ...(data.name !== undefined ? { name: data.name } : {}),
+            ...(data.description !== undefined ? { description: data.description } : {}),
+            ...(data.sortOrder !== undefined ? { sortOrder: data.sortOrder } : {}),
+            ...(data.isActive !== undefined ? { isActive: data.isActive } : {}),
+          },
+          select: {
+            id: true,
+            restaurantId: true,
+            menuId: true,
+            name: true,
+            description: true,
+            sortOrder: true,
+            isActive: true,
+            createdAt: true,
+            updatedAt: true,
+            _count: { select: { products: true } },
+          },
         });
-        return;
-      }
 
-      const billing = await checkRestaurantBillingAccess(prisma, existing.restaurantId);
-      if (!billing.allowed) {
-        res.status(403).json({
-          error: 'SUBSCRIPTION_SUSPENDED',
-          message:
-            billing.evaluation.message ??
-            'Conta suspensa por falta de renovação da mensalidade.',
+        res.status(200).json({ category });
+      } catch {
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Erro ao actualizar categoria.',
         });
-        return;
       }
+    },
+  );
 
-      await prisma.category.delete({ where: { id: existing.id } });
-      res.status(200).json({ deleted: true });
-    } catch {
-      res.status(503).json({
-        error: 'DATABASE_ERROR',
-        message: 'Erro ao eliminar categoria.',
-      });
-    }
-  });
+  router.delete(
+    '/:id',
+    requireResourcePlanContext({
+      invalidIdMessage: 'ID de categoria inválido.',
+      notFoundMessage: 'Categoria não encontrada.',
+      resolveResource: (prisma, categoryId) =>
+        prisma.category.findUnique({
+          where: { id: categoryId },
+          select: { id: true, restaurantId: true },
+        }),
+      allowedRoles: ['RESTAURANT_ADMIN'],
+      requireActiveBilling: true,
+      accessDeniedMessage: 'Sem permissão para eliminar categorias deste estabelecimento.',
+    }),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const existing = req.resolvedResource as { id: string; restaurantId: string };
+
+      try {
+        const prisma = getPrismaClient();
+        await prisma.category.delete({ where: { id: existing.id } });
+        res.status(200).json({ deleted: true });
+      } catch {
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Erro ao eliminar categoria.',
+        });
+      }
+    },
+  );
 
   return router;
 }

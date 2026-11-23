@@ -3,11 +3,13 @@ import type {
   AuthUser,
   BootstrapStatusResponse,
   GlobalRole,
+  PilotBillingInfo,
   RestaurantRole,
   RestaurantStatus,
   RestaurantSummary,
   TeamMembership,
 } from '../types/auth.ts';
+import type { PlanEntitlements } from '../shared/planFeatures.ts';
 import type {
   CategoryRecord,
   CloudinarySignatureResponse,
@@ -840,10 +842,16 @@ export function fetchRestaurantSubscription(
 ): Promise<{
   subscription: RestaurantSubscriptionSummary | null;
   billingStatus?: SubscriptionEvaluationResult;
+  effectivePlan?: PlanTierId;
+  entitlements?: PlanEntitlements;
+  billingInfo?: PilotBillingInfo;
 }> {
   return requestJson<{
     subscription: RestaurantSubscriptionSummary | null;
     billingStatus?: SubscriptionEvaluationResult;
+    effectivePlan?: PlanTierId;
+    entitlements?: PlanEntitlements;
+    billingInfo?: PilotBillingInfo;
   }>(`/api/restaurants/${encodeURIComponent(restaurantId)}/subscription`, { token });
 }
 

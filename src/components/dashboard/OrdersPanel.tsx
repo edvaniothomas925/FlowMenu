@@ -20,6 +20,7 @@ import {
 } from '../../services/api.ts';
 import { formatDailyClosingWhatsappReport } from '../../shared/growth.ts';
 import { formatKz } from '../../shared/health.ts';
+import type { PlanTierId } from '../../shared/health.ts';
 import {
   buildWhatsappClickToChatUrl,
   formatCustomerStatusWhatsappMessage,
@@ -27,18 +28,21 @@ import {
   ORDER_STATUS_META,
 } from '../../shared/order.ts';
 import type { OrderStatusValue } from '../../shared/order.ts';
+import type { PlanEntitlements } from '../../shared/planFeatures.ts';
 import { isSafeHttpUrl } from '../../shared/validation.ts';
 import type {
   OrderRecord,
   RestaurantAnalyticsResponse,
   TableCallRecord,
 } from '../../types/menu.ts';
+import { PlanUpgradeNotice } from './PlanUpgradeNotice.tsx';
 
 interface OrdersPanelProps {
   token: string;
   restaurantId: string;
   restaurantName: string;
   whatsappNumber?: string | null;
+  entitlements: PlanEntitlements;
   orders: OrderRecord[];
   loading: boolean;
   canManageOrders: boolean;
@@ -47,6 +51,7 @@ interface OrdersPanelProps {
   onStatusFilterChange: (next: OrderStatusValue | '') => void;
   onRefresh: () => void;
   onUpdateOrderStatus: (orderId: string, status: OrderStatusValue) => Promise<void>;
+  onRequestUpgrade: (targetPlan: PlanTierId) => void;
   onNotify?: (type: 'success' | 'error', text: string) => void;
 }
 
@@ -64,6 +69,7 @@ export function OrdersPanel({
   restaurantId,
   restaurantName,
   whatsappNumber,
+  entitlements,
   orders,
   loading,
   canManageOrders,
@@ -72,6 +78,7 @@ export function OrdersPanel({
   onStatusFilterChange,
   onRefresh,
   onUpdateOrderStatus,
+  onRequestUpgrade,
   onNotify,
 }: OrdersPanelProps) {
   const [analyticsDays, setAnalyticsDays] = useState<7 | 30>(30);
@@ -82,7 +89,12 @@ export function OrdersPanel({
   const [copiedReport, setCopiedReport] = useState(false);
 
   const loadGrowthPanels = useCallback(async () => {
-    if (!token || !restaurantId || !canManageOrders) {
+    if (
+      !token ||
+      !restaurantId ||
+      !canManageOrders ||
+      (!entitlements.financialAnalytics && !entitlements.tableCalls)
+    ) {
       setAnalyticsData(null);
       setTableCalls([]);
       return;
@@ -90,17 +102,28 @@ export function OrdersPanel({
     setLoadingGrowth(true);
     try {
       const [analyticsRes, callsRes] = await Promise.all([
-        fetchOrderAnalytics(token, restaurantId, analyticsDays),
-        fetchTableCalls(token, restaurantId),
+        entitlements.financialAnalytics
+          ? fetchOrderAnalytics(token, restaurantId, analyticsDays)
+          : Promise.resolve(null),
+        entitlements.tableCalls
+          ? fetchTableCalls(token, restaurantId)
+          : Promise.resolve(null),
       ]);
       setAnalyticsData(analyticsRes);
-      setTableCalls(callsRes.tableCalls);
+      setTableCalls(callsRes?.tableCalls ?? []);
     } catch {
       // Keep orders functional even if secondary analytics request fails
     } finally {
       setLoadingGrowth(false);
     }
-  }, [token, restaurantId, canManageOrders, analyticsDays]);
+  }, [
+    token,
+    restaurantId,
+    canManageOrders,
+    entitlements.financialAnalytics,
+    entitlements.tableCalls,
+    analyticsDays,
+  ]);
 
   useEffect(() => {
     void loadGrowthPanels();
@@ -160,6 +183,25 @@ export function OrdersPanel({
     }
   }
 
+  if (!entitlements.whatsappCartOrders) {
+    return (
+      <section className="space-y-6">
+        <div>
+          <h2 className="text-lg font-bold text-[#0F1F18]">Pedidos, Mesas e Resumo do Dia</h2>
+          <p className="text-xs text-[#556960]">
+            Receba pedidos directamente pelo cardápio digital com envio formatado para o WhatsApp.
+          </p>
+        </div>
+
+        <PlanUpgradeNotice
+          feature="whatsappCartOrders"
+          currentPlan={entitlements.plan}
+          onUpgrade={onRequestUpgrade}
+        />
+      </section>
+    );
+  }
+
   return (
     <section className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -184,8 +226,19 @@ export function OrdersPanel({
         </button>
       </div>
 
+      {(!entitlements.tableCalls || !entitlements.financialAnalytics) && (
+        <PlanUpgradeNotice
+          compact
+          title="Chamadas de Mesa, Fecho Diário e Fidelidade"
+          description="Desbloqueie alertas de mesa em tempo real, resumo financeiro no WhatsApp e cartão de fidelidade digital."
+          currentPlan={entitlements.plan}
+          requiredPlan="PREMIUM"
+          onUpgrade={onRequestUpgrade}
+        />
+      )}
+
       {/* Live Table Calls */}
-      {canManageOrders && tableCalls.length > 0 && (
+      {canManageOrders && entitlements.tableCalls && tableCalls.length > 0 && (
         <section
           aria-label="Chamadas de Mesa em Aberto"
           className="bg-[#FFFBEB] border border-[#FDE68A] rounded-xl p-4 sm:p-5 space-y-3"

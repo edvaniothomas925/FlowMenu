@@ -3,6 +3,9 @@ import { getJwtSecret, parseServerEnv } from '../config/env.ts';
 import { getPrismaClient } from '../db/prisma.ts';
 import { verifyAccessToken } from '../security/jwt.ts';
 import type { GlobalRoleValue } from '../security/jwt.ts';
+import type { PlanTierId } from '../../shared/health.ts';
+import type { PlanEntitlements } from '../../shared/planFeatures.ts';
+import type { SubscriptionEvaluationResult } from '../../shared/subscription.ts';
 import { uuidParamSchema } from '../../shared/validation.ts';
 
 export type RestaurantRoleValue = 'RESTAURANT_ADMIN' | 'STAFF';
@@ -26,9 +29,20 @@ export interface AuthContext {
   memberships: AuthMembershipContext[];
 }
 
+export interface RestaurantBillingContext {
+  restaurantId: string;
+  allowed: boolean;
+  evaluation: SubscriptionEvaluationResult;
+  restaurantStatus: 'DRAFT' | 'ACTIVE' | 'SUSPENDED';
+  effectivePlan: PlanTierId;
+  entitlements: PlanEntitlements;
+}
+
 export interface AuthenticatedRequest extends Request {
   auth?: AuthContext;
   restaurantMembership?: AuthMembershipContext | null;
+  restaurantBilling?: RestaurantBillingContext;
+  resolvedResource?: unknown;
 }
 
 export function requireDatabaseConfigured(_req: Request, res: Response, next: NextFunction): void {

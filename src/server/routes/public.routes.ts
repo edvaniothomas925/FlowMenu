@@ -4,12 +4,21 @@ import type { Request, Response } from 'express';
 import { getJwtSecret, parseServerEnv } from '../config/env.ts';
 import { getPrismaClient } from '../db/prisma.ts';
 import { extractBearerToken } from '../middleware/auth.ts';
+import {
+  requirePublicSlugPlanAccess,
+  type PublicSlugRequest,
+} from '../middleware/planGate.ts';
 import { verifyAccessToken } from '../security/jwt.ts';
 import { createRateLimiter } from '../security/rateLimit.ts';
 import {
   checkRestaurantBillingAccess,
   syncExpiredSubscriptions,
 } from '../services/subscriptionEnforcement.ts';
+import {
+  DEFAULT_THEME_VALUES,
+  getPlanEntitlements,
+  resolveEffectivePlan,
+} from '../../shared/planFeatures.ts';
 import {
   buildCustomerPinMapsUrl,
   calculateDistanceKm,
@@ -26,9 +35,11 @@ import {
 } from '../../shared/order.ts';
 import type { AuthoritativeProductInfo } from '../../shared/order.ts';
 import { parseProductOptionGroups } from '../../shared/productOptions.ts';
-import { createPublicOrderSchema, createTableCallSchema } from '../../shared/validation.ts';
-
-const SLUG_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+import {
+  createPublicOrderSchema,
+  createTableCallSchema,
+  SLUG_REGEX,
+} from '../../shared/validation.ts';
 
 const publicOrderLimiter = createRateLimiter({
   windowMs: 15 * 60 * 1000,
@@ -206,6 +217,14 @@ export function createPublicRouter(): Router {
               imageUrl: true,
             },
           },
+          subscriptions: {
+            orderBy: { createdAt: 'desc' },
+            take: 1,
+            select: {
+              plan: true,
+              status: true,
+            },
+          },
           _count: {
             select: {
               products: {
@@ -225,6 +244,9 @@ export function createPublicRouter(): Router {
       const now = new Date();
 
       let mapped = restaurants.map((r) => {
+        const effectivePlan = resolveEffectivePlan(r.subscriptions[0]);
+        const entitlements = getPlanEntitlements(effectivePlan);
+
         const settings = r.settings
           ? {
               city: r.settings.city,
@@ -239,7 +261,7 @@ export function createPublicRouter(): Router {
                 r.settings.deliveryFeeKz !== null ? Number(r.settings.deliveryFeeKz) : null,
               isOpenNow: r.settings.isOpenNow,
               acceptsDelivery: r.settings.acceptsDelivery,
-              loyaltyEnabled: r.settings.loyaltyEnabled,
+              loyaltyEnabled: entitlements.loyaltyProgram ? r.settings.loyaltyEnabled : false,
             }
           : {
               city: 'Luanda',
@@ -278,19 +300,27 @@ export function createPublicRouter(): Router {
           name: r.name,
           slug: r.slug,
           description: r.description,
-          logoUrl: r.logoUrl,
-          coverUrl: r.coverUrl,
+          logoUrl: entitlements.brandImages ? r.logoUrl : null,
+          coverUrl: entitlements.brandImages ? r.coverUrl : null,
           distanceKm,
           isSponsored,
           ratingAvg,
           reviewCount,
-          theme: r.theme ?? { primaryColor: '#0B3B2B', accentColor: '#16A34A' },
+          theme: entitlements.themeBasicColors && r.theme
+            ? r.theme
+            : {
+                primaryColor: DEFAULT_THEME_VALUES.primaryColor,
+                accentColor: DEFAULT_THEME_VALUES.accentColor,
+              },
           settings,
           publishedProductCount: r._count.products,
           featuredProducts: r.products.map((p) => ({
             ...p,
+            imageUrl: entitlements.productImages ? p.imageUrl : null,
             priceKz: Number(p.priceKz),
-            promoPriceKz: p.promoPriceKz !== null ? Number(p.promoPriceKz) : null,
+            promoPriceKz:
+              entitlements.promoPricing && p.promoPriceKz !== null ? Number(p.promoPriceKz) : null,
+            promoLabel: entitlements.promoPricing ? p.promoLabel : null,
           })),
         };
       });
@@ -525,9 +555,14 @@ export function createPublicRouter(): Router {
             : Promise.resolve(null),
         ]);
 
+      const entitlements = billingCheck.entitlements;
+
       const serializedSettings = restaurant.settings
         ? {
             ...restaurant.settings,
+            loyaltyEnabled: entitlements.loyaltyProgram
+              ? restaurant.settings.loyaltyEnabled
+              : false,
             deliveryFeeKz:
               restaurant.settings.deliveryFeeKz !== null
                 ? Number(restaurant.settings.deliveryFeeKz)
@@ -555,14 +590,42 @@ export function createPublicRouter(): Router {
             loyaltyRewardText: null,
           };
 
-      const loyaltyProgress = serializedSettings.loyaltyEnabled
-        ? evaluateLoyaltyProgress({
-            enabled: true,
-            stampsCount: loyaltyCardRecord?.stampsCount ?? 0,
-            targetOrders: serializedSettings.loyaltyTargetOrders,
-            rewardText: serializedSettings.loyaltyRewardText,
-          })
-        : null;
+      const loyaltyProgress =
+        entitlements.loyaltyProgram && serializedSettings.loyaltyEnabled
+          ? evaluateLoyaltyProgress({
+              enabled: true,
+              stampsCount: loyaltyCardRecord?.stampsCount ?? 0,
+              targetOrders: serializedSettings.loyaltyTargetOrders,
+              rewardText: serializedSettings.loyaltyRewardText,
+            })
+          : null;
+
+      const rawTheme = restaurant.theme ?? {
+        primaryColor: DEFAULT_THEME_VALUES.primaryColor,
+        accentColor: DEFAULT_THEME_VALUES.accentColor,
+        surfaceColor: DEFAULT_THEME_VALUES.surfaceColor,
+        fontPreset: DEFAULT_THEME_VALUES.fontPreset,
+        showCoverImage: DEFAULT_THEME_VALUES.showCoverImage,
+      };
+
+      const effectiveTheme = {
+        ...rawTheme,
+        primaryColor: entitlements.themeBasicColors
+          ? rawTheme.primaryColor
+          : DEFAULT_THEME_VALUES.primaryColor,
+        accentColor: entitlements.themeBasicColors
+          ? rawTheme.accentColor
+          : DEFAULT_THEME_VALUES.accentColor,
+        surfaceColor: entitlements.themeAdvanced
+          ? rawTheme.surfaceColor
+          : DEFAULT_THEME_VALUES.surfaceColor,
+        fontPreset: entitlements.themeAdvanced
+          ? rawTheme.fontPreset
+          : DEFAULT_THEME_VALUES.fontPreset,
+        showCoverImage: entitlements.themeAdvanced
+          ? rawTheme.showCoverImage
+          : entitlements.brandImages,
+      };
 
       res.status(200).json({
         restaurant: {
@@ -570,17 +633,17 @@ export function createPublicRouter(): Router {
           name: restaurant.name,
           slug: restaurant.slug,
           description: restaurant.description,
-          logoUrl: restaurant.logoUrl,
-          coverUrl: restaurant.coverUrl,
+          logoUrl: entitlements.brandImages ? restaurant.logoUrl : null,
+          coverUrl: entitlements.brandImages ? restaurant.coverUrl : null,
         },
         menu: activeMenu,
-        theme: restaurant.theme ?? {
-          primaryColor: '#0B3B2B',
-          accentColor: '#16A34A',
-          surfaceColor: '#FFFFFF',
-          fontPreset: 'jakarta',
-          showCoverImage: true,
+        planCapabilities: {
+          plan: billingCheck.effectivePlan,
+          canOrderOnline: entitlements.whatsappCartOrders,
+          canUseTableCalls: entitlements.tableCalls,
+          canUseLoyalty: entitlements.loyaltyProgram,
         },
+        theme: effectiveTheme,
         settings: serializedSettings,
         loyalty: loyaltyProgress
           ? {
@@ -608,9 +671,16 @@ export function createPublicRouter(): Router {
           ...cat,
           products: cat.products.map((prod) => ({
             ...prod,
+            imageUrl: entitlements.productImages ? prod.imageUrl : null,
             priceKz: Number(prod.priceKz),
-            promoPriceKz: prod.promoPriceKz !== null ? Number(prod.promoPriceKz) : null,
-            optionsJson: parseProductOptionGroups(prod.optionsJson),
+            promoPriceKz:
+              entitlements.promoPricing && prod.promoPriceKz !== null
+                ? Number(prod.promoPriceKz)
+                : null,
+            promoLabel: entitlements.promoPricing ? prod.promoLabel : null,
+            optionsJson: entitlements.productOptions
+              ? parseProductOptionGroups(prod.optionsJson)
+              : [],
           })),
         })),
       });
@@ -625,25 +695,11 @@ export function createPublicRouter(): Router {
   router.post(
     '/table-calls/:slug',
     publicTableCallLimiter,
-    async (req: Request, res: Response) => {
-      const env = parseServerEnv(process.env);
-      if (!env.databaseConfigured) {
-        res.status(503).json({
-          error: 'DATABASE_UNCONFIGURED',
-          message: 'Base de dados PostgreSQL por configurar no servidor.',
-        });
-        return;
-      }
-
-      const slug = String(req.params.slug || '').trim().toLowerCase();
-      if (!slug || !SLUG_REGEX.test(slug)) {
-        res.status(400).json({
-          error: 'VALIDATION_ERROR',
-          message: 'Identificador de restaurante inválido.',
-        });
-        return;
-      }
-
+    requirePublicSlugPlanAccess({
+      requiredFeature: 'tableCalls',
+      unavailableMessage: 'Este cardápio não está disponível.',
+    }),
+    async (req: PublicSlugRequest, res: Response) => {
       const parsed = createTableCallSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({
@@ -653,38 +709,10 @@ export function createPublicRouter(): Router {
         return;
       }
 
+      const restaurant = req.publicRestaurantAccess!.restaurant;
+
       try {
         const prisma = getPrismaClient();
-        const restaurant = await prisma.restaurant.findUnique({
-          where: { slug },
-          select: {
-            id: true,
-            status: true,
-            menus: {
-              where: { isPublished: true },
-              take: 1,
-              select: { id: true },
-            },
-          },
-        });
-
-        if (!restaurant || restaurant.menus.length === 0) {
-          res.status(404).json({
-            error: 'MENU_UNAVAILABLE',
-            message: 'Este cardápio não está disponível.',
-          });
-          return;
-        }
-
-        const billingCheck = await checkRestaurantBillingAccess(prisma, restaurant.id);
-        if (!billingCheck.allowed || restaurant.status === 'SUSPENDED') {
-          res.status(403).json({
-            error: 'RESTAURANT_SUSPENDED',
-            message: 'Este estabelecimento encontra-se temporariamente indisponível.',
-          });
-          return;
-        }
-
         const call = await prisma.tableCall.create({
           data: {
             restaurantId: restaurant.id,
@@ -712,102 +740,54 @@ export function createPublicRouter(): Router {
     },
   );
 
-  router.post('/orders/:slug', publicOrderLimiter, async (req: Request, res: Response) => {
-    const env = parseServerEnv(process.env);
-    if (!env.databaseConfigured) {
-      res.status(503).json({
-        error: 'DATABASE_UNCONFIGURED',
-        message: 'Base de dados PostgreSQL por configurar no servidor.',
-      });
-      return;
-    }
-
-    const slug = String(req.params.slug || '').trim().toLowerCase();
-    if (!slug || !SLUG_REGEX.test(slug)) {
-      res.status(400).json({
-        error: 'VALIDATION_ERROR',
-        message: 'Identificador de restaurante inválido.',
-      });
-      return;
-    }
-
-    const parsed = createPublicOrderSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({
-        error: 'VALIDATION_ERROR',
-        message: parsed.error.issues[0]?.message ?? 'Dados do pedido inválidos.',
-      });
-      return;
-    }
-
-    const data = parsed.data;
-    const token = extractBearerToken(req);
-
-    try {
-      const prisma = getPrismaClient();
-
-      let authenticatedUser: { id: string; phone: string | null } | null = null;
-      if (token) {
-        const decoded = verifyAccessToken(token, getJwtSecret());
-        if (!decoded) {
-          res.status(401).json({
-            error: 'INVALID_TOKEN',
-            message: 'A sua sessão expirou. Inicie sessão novamente ou peça sem conta.',
-          });
-          return;
-        }
-        const userRecord = await prisma.user.findUnique({
-          where: { id: decoded.sub },
-          select: { id: true, phone: true, isActive: true },
-        });
-        if (!userRecord || !userRecord.isActive) {
-          res.status(401).json({
-            error: 'ACCOUNT_DISABLED',
-            message: 'Conta inexistente ou desactivada.',
-          });
-          return;
-        }
-        authenticatedUser = { id: userRecord.id, phone: userRecord.phone };
-      }
-
-      const restaurant = await prisma.restaurant.findUnique({
-        where: { slug },
-        select: {
-          id: true,
-          name: true,
-          status: true,
-          settings: {
-            select: {
-              whatsappNumber: true,
-              acceptsDelivery: true,
-              deliveryFeeKz: true,
-              isOpenNow: true,
-            },
-          },
-          menus: {
-            where: { isPublished: true },
-            take: 1,
-            select: { id: true },
-          },
-        },
-      });
-
-      if (!restaurant || restaurant.menus.length === 0) {
-        res.status(404).json({
-          error: 'MENU_UNAVAILABLE',
-          message: 'Este cardápio não está disponível para receber pedidos.',
+  router.post(
+    '/orders/:slug',
+    publicOrderLimiter,
+    requirePublicSlugPlanAccess({
+      requiredFeature: 'whatsappCartOrders',
+      unavailableMessage: 'Este cardápio não está disponível para receber pedidos.',
+      suspendedMessage: 'Este estabelecimento encontra-se temporariamente suspenso para receber pedidos.',
+    }),
+    async (req: PublicSlugRequest, res: Response) => {
+      const parsed = createPublicOrderSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message: parsed.error.issues[0]?.message ?? 'Dados do pedido inválidos.',
         });
         return;
       }
 
-      const billingCheck = await checkRestaurantBillingAccess(prisma, restaurant.id);
-      if (!billingCheck.allowed || restaurant.status === 'SUSPENDED') {
-        res.status(403).json({
-          error: 'RESTAURANT_SUSPENDED',
-          message: 'Este estabelecimento encontra-se temporariamente suspenso para receber pedidos.',
-        });
-        return;
-      }
+      const data = parsed.data;
+      const token = extractBearerToken(req);
+      const restaurant = req.publicRestaurantAccess!.restaurant;
+
+      try {
+        const prisma = getPrismaClient();
+
+        let authenticatedUser: { id: string; phone: string | null } | null = null;
+        if (token) {
+          const decoded = verifyAccessToken(token, getJwtSecret());
+          if (!decoded) {
+            res.status(401).json({
+              error: 'INVALID_TOKEN',
+              message: 'A sua sessão expirou. Inicie sessão novamente ou peça sem conta.',
+            });
+            return;
+          }
+          const userRecord = await prisma.user.findUnique({
+            where: { id: decoded.sub },
+            select: { id: true, phone: true, isActive: true },
+          });
+          if (!userRecord || !userRecord.isActive) {
+            res.status(401).json({
+              error: 'ACCOUNT_DISABLED',
+              message: 'Conta inexistente ou desactivada.',
+            });
+            return;
+          }
+          authenticatedUser = { id: userRecord.id, phone: userRecord.phone };
+        }
 
       if (restaurant.settings && restaurant.settings.isOpenNow === false) {
         res.status(409).json({

@@ -1,5 +1,7 @@
 import {
   ArrowRight,
+  CheckCircle2,
+  Circle,
   Clock,
   ExternalLink,
   FolderTree,
@@ -9,12 +11,15 @@ import {
   PauseCircle,
   PlayCircle,
   QrCode,
+  Rocket,
   Settings,
   ShoppingBag,
   Users,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { formatKz } from '../../shared/health.ts';
+import { PLAN_LABELS, formatKz } from '../../shared/health.ts';
+import type { PlanTierId } from '../../shared/health.ts';
+import type { PlanEntitlements } from '../../shared/planFeatures.ts';
 import type { RestaurantSummary } from '../../types/auth.ts';
 import type { CategoryRecord, MenuRecord, ProductRecord } from '../../types/menu.ts';
 
@@ -40,11 +45,13 @@ interface OverviewPanelProps {
   menu: MenuRecord | null;
   categories: CategoryRecord[];
   products: ProductRecord[];
+  entitlements: PlanEntitlements;
   canAdmin: boolean;
   busyAction: boolean;
   onTogglePublish: (menu: MenuRecord) => Promise<void>;
   onToggleOpenNow: (nextOpen: boolean) => Promise<void>;
   onNavigateSection: (section: DashboardSectionKey) => void;
+  onRequestUpgrade: (targetPlan: PlanTierId) => void;
 }
 
 export function OverviewPanel({
@@ -52,11 +59,13 @@ export function OverviewPanel({
   menu,
   categories,
   products,
+  entitlements,
   canAdmin,
   busyAction,
   onTogglePublish,
   onToggleOpenNow,
   onNavigateSection,
+  onRequestUpgrade,
 }: OverviewPanelProps) {
   const totalCategories = categories.length;
   const activeCategories = categories.filter((c) => c.isActive).length;
@@ -67,6 +76,61 @@ export function OverviewPanel({
   const isOpenNow = restaurant.settings?.isOpenNow ?? true;
   const isSuspended =
     restaurant.status === 'SUSPENDED' || Boolean(restaurant.billingStatus?.isSuspended);
+
+  const hasWhatsappAndCity =
+    Boolean(restaurant.settings?.whatsappNumber?.trim()) &&
+    Boolean(restaurant.settings?.city?.trim());
+
+  const pilotSteps: Array<{
+    id: string;
+    label: string;
+    hint: string;
+    done: boolean;
+    onAction: () => void;
+    actionLabel: string;
+  }> = [
+    {
+      id: 'settings',
+      label: 'WhatsApp e Cidade configurados',
+      hint: 'Para os clientes contactarem e localizarem o restaurante.',
+      done: hasWhatsappAndCity,
+      onAction: () => onNavigateSection('settings'),
+      actionLabel: 'Configurar',
+    },
+    {
+      id: 'categories',
+      label: 'Categoria activa criada',
+      hint: 'Organize o cardápio em secções claras (ex: Pratos, Bebidas).',
+      done: activeCategories > 0,
+      onAction: () => onNavigateSection('categories'),
+      actionLabel: 'Criar categoria',
+    },
+    {
+      id: 'products',
+      label: 'Produto disponível adicionado',
+      hint: 'Adicione pelo menos 1 prato ou bebida com preço em Kz.',
+      done: availableProducts > 0,
+      onAction: () => onNavigateSection('products'),
+      actionLabel: 'Adicionar prato',
+    },
+    {
+      id: 'publish',
+      label: 'Cardápio publicado ao público',
+      hint: 'Torne o endereço público e o QR Code visíveis para os clientes.',
+      done: isPublished,
+      onAction: () => {
+        if (!isPublished && menu && canAdmin && !isSuspended) {
+          void onTogglePublish(menu);
+        } else {
+          onNavigateSection('qrcode');
+        }
+      },
+      actionLabel: isPublished ? 'Ver QR Code' : 'Publicar agora',
+    },
+  ];
+
+  const pilotCompletedCount = pilotSteps.filter((step) => step.done).length;
+  const pilotPercent = Math.round((pilotCompletedCount / pilotSteps.length) * 100);
 
   const publishedDateLabel =
     menu?.publishedAt !== null && menu?.publishedAt !== undefined
@@ -97,6 +161,13 @@ export function OverviewPanel({
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <h2 className="text-xl font-bold text-[#0F1F18] truncate">{restaurant.name}</h2>
+              <button
+                type="button"
+                onClick={() => onNavigateSection('billing')}
+                className="text-xs font-bold px-2.5 py-0.5 rounded border border-[#DDE4E0] bg-[#F4F6F5] text-[#0B3B2B] hover:border-[#0B3B2B] transition-colors cursor-pointer"
+              >
+                Plano {PLAN_LABELS[entitlements.plan]}
+              </button>
               {isSuspended ? (
                 <span className="text-xs font-semibold px-2 py-0.5 rounded border text-[#991B1B] bg-[#FEF2F2] border-[#FECACA]">
                   Conta Suspensa
@@ -228,10 +299,91 @@ export function OverviewPanel({
           </div>
           <p className="text-3xl font-extrabold text-[#0F1F18] tabular-nums">{totalOrders}</p>
           <p className="text-xs text-[#556960]">
-            {restaurant.settings?.whatsappNumber
-              ? `WhatsApp: ${restaurant.settings.whatsappNumber}`
-              : 'Configure o WhatsApp nos dados do restaurante'}
+            {!entitlements.whatsappCartOrders ? (
+              <button
+                type="button"
+                onClick={() => onRequestUpgrade('PRO')}
+                className="text-[#0B3B2B] font-semibold hover:underline cursor-pointer"
+              >
+                Disponível a partir do Plano Pro →
+              </button>
+            ) : restaurant.settings?.whatsappNumber ? (
+              `WhatsApp: ${restaurant.settings.whatsappNumber}`
+            ) : (
+              'Configure o WhatsApp nos dados do restaurante'
+            )}
           </p>
+        </div>
+      </div>
+
+      {/* Pilot Readiness Checklist */}
+      <div
+        data-testid="pilot-readiness-card"
+        className="bg-white border border-[#DDE4E0] rounded-xl p-6 space-y-4"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-lg bg-[#F0FDF4] border border-[#BBF7D0] text-[#16A34A] flex items-center justify-center shrink-0">
+              <Rocket className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-[#0F1F18]">
+                Checklist de Prontidão para Piloto
+              </h3>
+              <p className="text-xs text-[#556960]">
+                {pilotCompletedCount === pilotSteps.length
+                  ? 'Tudo pronto! O seu cardápio já está pronto para receber os primeiros clientes.'
+                  : 'Complete os passos essenciais abaixo para colocar o restaurante em operação.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            <span className="text-xs font-mono font-bold tabular-nums text-[#0B3B2B]">
+              {pilotCompletedCount}/{pilotSteps.length} concluídos
+            </span>
+            <div className="w-24 h-2 rounded-full bg-[#E7ECEA] overflow-hidden">
+              <div
+                className="h-full bg-[#16A34A] transition-all"
+                style={{ width: `${pilotPercent}%` }}
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {pilotSteps.map((step) => (
+            <div
+              key={step.id}
+              className={`rounded-lg border p-3.5 flex items-center justify-between gap-3 ${
+                step.done
+                  ? 'bg-[#F0FDF4]/60 border-[#BBF7D0]'
+                  : 'bg-[#F8FAF9] border-[#E9EEEC]'
+              }`}
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                {step.done ? (
+                  <CheckCircle2 className="w-4 h-4 text-[#16A34A] shrink-0 mt-0.5" />
+                ) : (
+                  <Circle className="w-4 h-4 text-[#86978E] shrink-0 mt-0.5" />
+                )}
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-[#0F1F18] truncate">{step.label}</p>
+                  <p className="text-[11px] text-[#556960] line-clamp-1">{step.hint}</p>
+                </div>
+              </div>
+
+              {!step.done && (
+                <button
+                  type="button"
+                  onClick={step.onAction}
+                  className="px-2.5 py-1 text-[11px] font-semibold text-[#0B3B2B] bg-white hover:bg-[#EFF3F1] border border-[#DDE4E0] rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {step.actionLabel}
+                </button>
+              )}
+            </div>
+          ))}
         </div>
       </div>
 
@@ -275,7 +427,12 @@ export function OverviewPanel({
           >
             <div className="flex items-center justify-between">
               <ShoppingBag className="w-5 h-5 text-[#0B3B2B]" />
-              <ArrowRight className="w-4 h-4 text-[#788A81] group-hover:text-[#0B3B2B]" />
+              <div className="flex items-center gap-2">
+                {!entitlements.whatsappCartOrders && (
+                  <span className="text-[11px] font-bold text-[#556960]">Requer Pro</span>
+                )}
+                <ArrowRight className="w-4 h-4 text-[#788A81] group-hover:text-[#0B3B2B]" />
+              </div>
             </div>
             <p className="text-sm font-bold text-[#0F1F18]">Pedidos</p>
             <p className="text-xs text-[#556960]">
@@ -290,7 +447,12 @@ export function OverviewPanel({
           >
             <div className="flex items-center justify-between">
               <Palette className="w-5 h-5 text-[#0B3B2B]" />
-              <ArrowRight className="w-4 h-4 text-[#788A81] group-hover:text-[#0B3B2B]" />
+              <div className="flex items-center gap-2">
+                {!entitlements.themeBasicColors && (
+                  <span className="text-[11px] font-bold text-[#556960]">Requer Pro</span>
+                )}
+                <ArrowRight className="w-4 h-4 text-[#788A81] group-hover:text-[#0B3B2B]" />
+              </div>
             </div>
             <p className="text-sm font-bold text-[#0F1F18]">Personalização</p>
             <p className="text-xs text-[#556960]">

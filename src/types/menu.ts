@@ -2,6 +2,7 @@ import type {
   LoyaltyProgressEvaluation,
   RestaurantAnalyticsSummary,
 } from '../shared/growth.ts';
+import type { PlanTierId } from '../shared/health.ts';
 import type { FulfillmentType, OrderStatusValue } from '../shared/order.ts';
 import type { ProductOptionGroup } from '../shared/productOptions.ts';
 
@@ -97,6 +98,13 @@ export interface PublicMenuReviewRecord {
   createdAt: string;
 }
 
+export interface PublicMenuPlanCapabilities {
+  plan: PlanTierId;
+  canOrderOnline: boolean;
+  canUseTableCalls: boolean;
+  canUseLoyalty: boolean;
+}
+
 export interface PublicMenuResponse {
   restaurant: {
     id: string;
@@ -112,6 +120,7 @@ export interface PublicMenuResponse {
     isPublished: boolean;
     publishedAt: string | null;
   };
+  planCapabilities?: PublicMenuPlanCapabilities;
   theme: ThemeRecord;
   settings: {
     whatsappNumber: string | null;

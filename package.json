@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/shared/health.test.ts src/shared/subscription.test.ts src/shared/validation.test.ts src/shared/order.test.ts src/shared/productOptions.test.ts src/shared/growth.test.ts src/shared/geo.test.ts src/server/config/env.test.ts src/server/security/password.test.ts src/server/security/jwt.test.ts src/server/security/cloudinary.test.ts",
+    "test": "tsx --test src/shared/health.test.ts src/shared/planFeatures.test.ts src/shared/subscription.test.ts src/shared/validation.test.ts src/shared/order.test.ts src/shared/productOptions.test.ts src/shared/growth.test.ts src/shared/geo.test.ts src/server/config/env.test.ts src/server/db/prisma.test.ts src/server/security/password.test.ts src/server/security/jwt.test.ts src/server/security/cloudinary.test.ts src/server/middleware/planGate.test.ts",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy",
     "db:push": "prisma db push"

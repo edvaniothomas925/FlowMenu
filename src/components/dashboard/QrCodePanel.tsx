@@ -2,13 +2,18 @@ import { useEffect, useState } from 'react';
 import { Check, Copy, Download, ExternalLink, Grid, Printer } from 'lucide-react';
 import QRCode from 'qrcode';
 import { Link } from 'react-router-dom';
+import type { PlanTierId } from '../../shared/health.ts';
+import type { PlanEntitlements } from '../../shared/planFeatures.ts';
 import type { RestaurantSummary } from '../../types/auth.ts';
 import type { MenuRecord } from '../../types/menu.ts';
+import { PlanUpgradeNotice } from './PlanUpgradeNotice.tsx';
 
 interface QrCodePanelProps {
   restaurant: RestaurantSummary;
   menu: MenuRecord | null;
+  entitlements: PlanEntitlements;
   onNavigateOverview: () => void;
+  onRequestUpgrade: (targetPlan: PlanTierId) => void;
 }
 
 interface TableSheetCard {
@@ -18,7 +23,13 @@ interface TableSheetCard {
   dataUrl: string;
 }
 
-export function QrCodePanel({ restaurant, menu, onNavigateOverview }: QrCodePanelProps) {
+export function QrCodePanel({
+  restaurant,
+  menu,
+  entitlements,
+  onNavigateOverview,
+  onRequestUpgrade,
+}: QrCodePanelProps) {
   const [tableInput, setTableInput] = useState('');
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copied, setCopied] = useState(false);
@@ -27,7 +38,7 @@ export function QrCodePanel({ restaurant, menu, onNavigateOverview }: QrCodePane
   const [sheetCards, setSheetCards] = useState<TableSheetCard[]>([]);
   const [generatingSheet, setGeneratingSheet] = useState(false);
 
-  const cleanTable = tableInput.trim().slice(0, 30);
+  const cleanTable = entitlements.tableQrIndividual ? tableInput.trim().slice(0, 30) : '';
   const publicPath = cleanTable
     ? `/menu/${restaurant.slug}?mesa=${encodeURIComponent(cleanTable)}`
     : `/menu/${restaurant.slug}`;
@@ -159,20 +170,29 @@ export function QrCodePanel({ restaurant, menu, onNavigateOverview }: QrCodePane
           </div>
 
           <div className="print:hidden lg:col-span-7 bg-white border border-[#DDE4E0] rounded-xl p-6 space-y-5">
-            <div className="space-y-1.5">
-              <label htmlFor="qr-table-input" className="block text-xs font-semibold text-[#2A3B33]">
-                Número ou zona da mesa (opcional · ex.: 04, Esplanada 2)
-              </label>
-              <input
-                id="qr-table-input"
-                type="text"
-                maxLength={30}
-                value={tableInput}
-                onChange={(e) => setTableInput(e.target.value)}
-                placeholder="Deixe vazio para QR Code geral do balcão/redes"
-                className="w-full px-3.5 py-2 text-sm border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
+            {entitlements.tableQrIndividual ? (
+              <div className="space-y-1.5">
+                <label htmlFor="qr-table-input" className="block text-xs font-semibold text-[#2A3B33]">
+                  Número ou zona da mesa (opcional · ex.: 04, Esplanada 2)
+                </label>
+                <input
+                  id="qr-table-input"
+                  type="text"
+                  maxLength={30}
+                  value={tableInput}
+                  onChange={(e) => setTableInput(e.target.value)}
+                  placeholder="Deixe vazio para QR Code geral do balcão/redes"
+                  className="w-full px-3.5 py-2 text-sm border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
+                />
+              </div>
+            ) : (
+              <PlanUpgradeNotice
+                compact
+                feature="tableQrIndividual"
+                currentPlan={entitlements.plan}
+                onUpgrade={onRequestUpgrade}
               />
-            </div>
+            )}
 
             <div className="space-y-1.5">
               <label htmlFor="public-menu-url" className="block text-xs font-semibold text-[#2A3B33]">
@@ -228,41 +248,52 @@ export function QrCodePanel({ restaurant, menu, onNavigateOverview }: QrCodePane
               </button>
             </div>
 
-            <div className="pt-4 border-t border-[#E9EEEC] space-y-3">
-              <div>
-                <h3 className="text-sm font-bold text-[#0F1F18] flex items-center gap-1.5">
-                  <Grid className="w-4 h-4 text-[#16A34A]" />
-                  <span>Gerar Folha de Mesas em Lote (Impressão)</span>
-                </h3>
-                <p className="text-xs text-[#556960]">
-                  Crie de uma só vez os QR Codes numerados (Mesa 01 até N) prontos a imprimir e recortar.
-                </p>
-              </div>
+            {entitlements.tableQrBatch ? (
+              <div className="pt-4 border-t border-[#E9EEEC] space-y-3">
+                <div>
+                  <h3 className="text-sm font-bold text-[#0F1F18] flex items-center gap-1.5">
+                    <Grid className="w-4 h-4 text-[#16A34A]" />
+                    <span>Gerar Folha de Mesas em Lote (Impressão)</span>
+                  </h3>
+                  <p className="text-xs text-[#556960]">
+                    Crie de uma só vez os QR Codes numerados (Mesa 01 até N) prontos a imprimir e recortar.
+                  </p>
+                </div>
 
-              <div className="flex flex-wrap items-center gap-3">
-                <label htmlFor="sheet-count" className="text-xs font-semibold text-[#2A3B33]">
-                  Quantidade de mesas:
-                </label>
-                <input
-                  id="sheet-count"
-                  type="number"
-                  min={1}
-                  max={24}
-                  value={sheetCountInput}
-                  onChange={(e) => setSheetCountInput(e.target.value)}
-                  className="w-20 px-3 py-1.5 text-sm font-mono border border-[#DDE4E0] rounded-lg"
-                />
-                <button
-                  type="button"
-                  disabled={generatingSheet}
-                  onClick={() => void handleGenerateTableSheet()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-lg cursor-pointer disabled:opacity-60"
-                >
-                  <Grid className="w-3.5 h-3.5" />
-                  <span>{generatingSheet ? 'A gerar...' : 'Gerar Folha de Mesas'}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-3">
+                  <label htmlFor="sheet-count" className="text-xs font-semibold text-[#2A3B33]">
+                    Quantidade de mesas:
+                  </label>
+                  <input
+                    id="sheet-count"
+                    type="number"
+                    min={1}
+                    max={24}
+                    value={sheetCountInput}
+                    onChange={(e) => setSheetCountInput(e.target.value)}
+                    className="w-20 px-3 py-1.5 text-sm font-mono border border-[#DDE4E0] rounded-lg"
+                  />
+                  <button
+                    type="button"
+                    disabled={generatingSheet}
+                    onClick={() => void handleGenerateTableSheet()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-lg cursor-pointer disabled:opacity-60"
+                  >
+                    <Grid className="w-3.5 h-3.5" />
+                    <span>{generatingSheet ? 'A gerar...' : 'Gerar Folha de Mesas'}</span>
+                  </button>
+                </div>
               </div>
-            </div>
+            ) : (
+              <div className="pt-4 border-t border-[#E9EEEC]">
+                <PlanUpgradeNotice
+                  compact
+                  feature="tableQrBatch"
+                  currentPlan={entitlements.plan}
+                  onUpgrade={onRequestUpgrade}
+                />
+              </div>
+            )}
           </div>
         </div>
       )}

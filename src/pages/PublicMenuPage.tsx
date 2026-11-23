@@ -47,7 +47,11 @@ import {
   parseRepeatOrderItemsParam,
 } from '../shared/geo.ts';
 import { formatKz } from '../shared/health.ts';
-import { FULFILLMENT_LABELS, getContrastTextColor } from '../shared/order.ts';
+import {
+  FULFILLMENT_LABELS,
+  buildWhatsappClickToChatUrl,
+  getContrastTextColor,
+} from '../shared/order.ts';
 import type { FulfillmentType } from '../shared/order.ts';
 import {
   getEffectiveProductPriceKz,
@@ -196,6 +200,7 @@ export function PublicMenuPage() {
 
   useEffect(() => {
     if (!menuData || repeatLoadedSlug === menuData.restaurant.slug) return;
+    if (menuData.planCapabilities && !menuData.planCapabilities.canOrderOnline) return;
     const rawItemsParam = searchParams.get('itens');
     if (!rawItemsParam) return;
     const parsedItems = parseRepeatOrderItemsParam(rawItemsParam);
@@ -670,6 +675,15 @@ export function PublicMenuPage() {
   }
 
   const { restaurant, theme, settings, categories } = menuData;
+  const canOrderOnline = menuData.planCapabilities?.canOrderOnline ?? true;
+  const canUseTableCalls = menuData.planCapabilities?.canUseTableCalls ?? true;
+  const canUseLoyalty = menuData.planCapabilities?.canUseLoyalty ?? settings.loyaltyEnabled;
+  const consultativeWhatsappUrl = settings.whatsappNumber
+    ? buildWhatsappClickToChatUrl(
+        settings.whatsappNumber,
+        `Olá ${restaurant.name}, acabei de consultar o cardápio digital no FlowMenu e gostaria de falar com a equipa.`,
+      )
+    : null;
   const primaryFg = getContrastTextColor(theme.primaryColor);
   const accentFg = getContrastTextColor(theme.accentColor);
   const surfaceFg = getContrastTextColor(theme.surfaceColor);
@@ -888,17 +902,19 @@ export function PublicMenuPage() {
                 <ExternalLink className="w-3 h-3" />
               </a>
             )}
-            <button
-              type="button"
-              onClick={() => setCartOpen(true)}
-              className="hidden sm:inline-flex items-center gap-2 px-4 py-2.5 text-sm font-bold rounded-xl cursor-pointer transition-opacity hover:opacity-95"
-              style={{ backgroundColor: theme.accentColor, color: accentFg }}
-            >
-              <ShoppingBag className="w-4 h-4" />
-              <span className="tabular-nums">
-                Pedido ({cartSummary.totalItems})
-              </span>
-            </button>
+            {canOrderOnline && (
+              <button
+                type="button"
+                onClick={() => setCartOpen(true)}
+                className="hidden sm:inline-flex items-center gap-2 px-4 py-2.5 text-sm font-bold rounded-xl cursor-pointer transition-opacity hover:opacity-95"
+                style={{ backgroundColor: theme.accentColor, color: accentFg }}
+              >
+                <ShoppingBag className="w-4 h-4" />
+                <span className="tabular-nums">
+                  Pedido ({cartSummary.totalItems})
+                </span>
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -989,8 +1005,47 @@ export function PublicMenuPage() {
           </div>
         )}
 
+        {!canOrderOnline && (
+          <section
+            aria-label="Cardápio de Consulta"
+            data-testid="consultative-menu-banner"
+            className="bg-white text-[#0F1F18] border border-black/10 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+          >
+            <div className="space-y-1">
+              <p className="text-sm font-bold">Cardápio Digital de Consulta</p>
+              <p className="text-xs text-[#475850]">
+                Explore os pratos e preços abaixo e faça o seu pedido ao balcão, ao empregado ou por contacto directo.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {consultativeWhatsappUrl && (
+                <a
+                  href={consultativeWhatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-[#16A34A] hover:bg-[#15803D] inline-flex items-center gap-1.5"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>Falar no WhatsApp</span>
+                </a>
+              )}
+              {settings.phone && (
+                <a
+                  href={`tel:${settings.phone.replace(/\s+/g, '')}`}
+                  className="px-3.5 py-2 rounded-xl text-xs font-bold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] border border-[#DDE4E0] inline-flex items-center gap-1.5"
+                >
+                  <Phone className="w-3.5 h-3.5" />
+                  <span>{settings.phone}</span>
+                </a>
+              )}
+            </div>
+          </section>
+        )}
+
         {/* Table Quick Actions (?mesa= or toggle) */}
-        {showTableServiceBar ? (
+        {canUseTableCalls &&
+          (showTableServiceBar ? (
           <section
             aria-label="Atendimento na Mesa"
             className="bg-white text-[#0F1F18] border border-black/10 rounded-2xl p-4 sm:p-5 space-y-3"
@@ -1062,10 +1117,10 @@ export function PublicMenuPage() {
               Chamar empregado ou pedir conta →
             </button>
           </div>
-        )}
+        ))}
 
         {/* Loyalty Banner */}
-        {settings.loyaltyEnabled && (
+        {canUseLoyalty && settings.loyaltyEnabled && (
           <section
             aria-label="Programa de Fidelidade"
             className="bg-white text-[#0F1F18] border border-black/10 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
@@ -1082,11 +1137,15 @@ export function PublicMenuPage() {
                   {settings.loyaltyRewardText?.trim() ||
                     'Prato ou bebida de oferta no próximo pedido'}
                 </p>
-                {menuData.loyalty && (
+                {isAuthenticated && menuData.loyalty ? (
                   <p className="text-xs font-semibold text-[#15803D] pt-0.5">
                     {menuData.loyalty.rewardReady
                       ? `Tem ${menuData.loyalty.stampsCount}/${menuData.loyalty.targetOrders} carimbos! O seu prémio está pronto a resgatar no balcão ou com o restaurante.`
                       : `Os seus carimbos: ${menuData.loyalty.stampsCount}/${menuData.loyalty.targetOrders} · faltam ${menuData.loyalty.remainingOrders} ${menuData.loyalty.remainingOrders === 1 ? 'pedido concluído' : 'pedidos concluídos'}.`}
+                  </p>
+                ) : (
+                  <p className="text-xs font-medium text-[#15803D] pt-0.5">
+                    Entre na sua conta para acumular carimbos a cada pedido concluído.
                   </p>
                 )}
               </div>
@@ -1130,6 +1189,7 @@ export function PublicMenuPage() {
                   qty={qtyByProductId.get(prod.id) ?? 0}
                   accentColor={theme.accentColor}
                   accentFg={accentFg}
+                  canOrderOnline={canOrderOnline}
                   onAdd={() => handleProductAddClick(prod)}
                   onChangeQty={(delta) => updateQuantity(prod.id, delta)}
                 />
@@ -1165,6 +1225,7 @@ export function PublicMenuPage() {
                     qty={qtyByProductId.get(prod.id) ?? 0}
                     accentColor={theme.accentColor}
                     accentFg={accentFg}
+                    canOrderOnline={canOrderOnline}
                     onAdd={() => handleProductAddClick(prod)}
                     onChangeQty={(delta) => updateQuantity(prod.id, delta)}
                   />
@@ -1227,7 +1288,7 @@ export function PublicMenuPage() {
         </footer>
       </main>
 
-      {cartSummary.totalItems > 0 && (
+      {canOrderOnline && cartSummary.totalItems > 0 && (
         <div className="fixed bottom-0 left-0 right-0 z-30 p-3 bg-white/95 backdrop-blur-md border-t border-[#DDE4E0] sm:hidden">
           <button
             type="button"
@@ -1244,7 +1305,7 @@ export function PublicMenuPage() {
         </div>
       )}
 
-      {cartOpen && (
+      {canOrderOnline && cartOpen && (
         <div
           role="dialog"
           aria-modal="true"
@@ -1880,7 +1941,7 @@ export function PublicMenuPage() {
         </div>
       )}
 
-      {optionsModalProduct && (
+      {canOrderOnline && optionsModalProduct && (
         <div
           role="dialog"
           aria-modal="true"
@@ -1987,6 +2048,7 @@ interface PublicProductCardProps {
   qty: number;
   accentColor: string;
   accentFg: string;
+  canOrderOnline: boolean;
   onAdd: () => void;
   onChangeQty: (delta: number) => void;
 }
@@ -1996,6 +2058,7 @@ function PublicProductCard({
   qty,
   accentColor,
   accentFg,
+  canOrderOnline,
   onAdd,
   onChangeQty,
 }: PublicProductCardProps) {
@@ -2057,7 +2120,7 @@ function PublicProductCard({
 
         {!product.isAvailable ? (
           <span className="text-xs font-semibold text-[#DC2626]">Esgotado</span>
-        ) : hasOptions ? (
+        ) : !canOrderOnline ? null : hasOptions ? (
           <button
             type="button"
             onClick={onAdd}

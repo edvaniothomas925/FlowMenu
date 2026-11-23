@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseServerEnv } from './env.ts';
+import { getPilotBillingInfo, parseServerEnv } from './env.ts';
 
 test('parseServerEnv flags missing DATABASE_URL without throwing', () => {
   const config = parseServerEnv({
@@ -36,3 +36,27 @@ test('parseServerEnv accepts valid Neon PostgreSQL URL', () => {
   assert.equal(config.databaseConfigured, true);
   assert.equal(config.databaseValidationMessage, null);
 });
+
+test('getPilotBillingInfo returns configured=false when FlowBusiness payment env vars are absent', () => {
+  const info = getPilotBillingInfo({});
+  assert.equal(info.configured, false);
+  assert.equal(info.iban, null);
+  assert.equal(info.multicaixaPhone, null);
+});
+
+test('getPilotBillingInfo exposes configured payment coordinates cleanly', () => {
+  const info = getPilotBillingInfo({
+    FLOWBUSINESS_PAYMENT_BANK: 'BAI',
+    FLOWBUSINESS_PAYMENT_IBAN: 'AO06 0040 0000 1234 5678 9012 3',
+    FLOWBUSINESS_PAYMENT_HOLDER: 'FlowBusiness Lda',
+    FLOWBUSINESS_MULTICAIXA_PHONE: '923000000',
+    FLOWBUSINESS_SUPPORT_WHATSAPP: '244923000000',
+  });
+
+  assert.equal(info.configured, true);
+  assert.equal(info.bankName, 'BAI');
+  assert.equal(info.accountHolder, 'FlowBusiness Lda');
+  assert.equal(info.multicaixaPhone, '923000000');
+  assert.equal(info.supportWhatsapp, '244923000000');
+});
+

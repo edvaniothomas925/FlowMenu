@@ -271,7 +271,7 @@ export function createAuthRouter(): Router {
             candidateSlug = `${baseSlug}-${Math.random().toString(36).slice(2, 6)}`;
           }
 
-          const startPlanSpec = getCommercialPlanSpec('START');
+          const proPlanSpec = getCommercialPlanSpec('PRO');
           const trialNow = new Date();
           const trialExpiresAt = new Date(
             trialNow.getTime() + FREE_TRIAL_DAYS * 24 * 60 * 60 * 1000,
@@ -290,14 +290,14 @@ export function createAuthRouter(): Router {
               settings: { create: { city: 'Luanda' } },
               subscriptions: {
                 create: {
-                  plan: 'START',
+                  plan: 'PRO',
                   status: 'ACTIVE',
                   billingCycle: 'MONTHLY',
                   setupFeeKz: '0.00',
-                  monthlyFeeKz: startPlanSpec.monthlyFeeKz.toFixed(2),
+                  monthlyFeeKz: proPlanSpec.monthlyFeeKz.toFixed(2),
                   startsAt: trialNow,
                   expiresAt: trialExpiresAt,
-                  notes: `Teste gratuito de ${FREE_TRIAL_DAYS} dias (Autogestão · 0 Kz implantação)`,
+                  notes: `Teste piloto gratuito de ${FREE_TRIAL_DAYS} dias (Plano Pro · 0 Kz implantação)`,
                 },
               },
             },

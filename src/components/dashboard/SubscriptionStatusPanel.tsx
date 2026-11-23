@@ -2,9 +2,11 @@ import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
   AlertTriangle,
+  Building,
   Check,
   Copy,
   CreditCard,
+  MessageCircle,
   Send,
   ShieldAlert,
   ShieldCheck,
@@ -37,12 +39,13 @@ import {
 } from '../../shared/subscription.ts';
 import type { SubscriptionEvaluationResult } from '../../shared/subscription.ts';
 import { createRenewalRequestSchema } from '../../shared/validation.ts';
+import { buildWhatsappClickToChatUrl } from '../../shared/order.ts';
 import type {
   RenewalRequestRecord,
   RenewalRequestStatus,
   RestaurantSubscriptionSummary,
 } from '../../types/admin.ts';
-import type { RestaurantStatus } from '../../types/auth.ts';
+import type { PilotBillingInfo, RestaurantStatus } from '../../types/auth.ts';
 
 interface SubscriptionStatusPanelProps {
   token: string;
@@ -52,6 +55,8 @@ interface SubscriptionStatusPanelProps {
   restaurantStatus: RestaurantStatus;
   subscription: RestaurantSubscriptionSummary | null;
   billingStatus?: SubscriptionEvaluationResult;
+  preferredPlan?: PlanTierId | null;
+  billingInfo?: PilotBillingInfo | null;
   loading: boolean;
   onNotify?: (type: 'success' | 'error', text: string) => void;
 }
@@ -77,12 +82,17 @@ export function SubscriptionStatusPanel({
   restaurantStatus,
   subscription,
   billingStatus,
+  preferredPlan,
+  billingInfo,
   loading,
   onNotify,
 }: SubscriptionStatusPanelProps) {
   const [copiedRenewal, setCopiedRenewal] = useState(false);
+  const [copiedField, setCopiedField] = useState<'iban' | 'mcx' | null>(null);
 
-  const [selectedPlan, setSelectedPlan] = useState<PlanTierId>(subscription?.plan ?? 'PRO');
+  const [selectedPlan, setSelectedPlan] = useState<PlanTierId>(
+    preferredPlan ?? subscription?.plan ?? 'PRO',
+  );
   const [selectedCycle, setSelectedCycle] = useState<BillingCycleId>(
     subscription?.billingCycle ?? 'QUARTERLY',
   );
@@ -97,13 +107,15 @@ export function SubscriptionStatusPanel({
   const [loadingRequests, setLoadingRequests] = useState(false);
 
   useEffect(() => {
-    if (subscription?.plan) {
+    if (preferredPlan) {
+      setSelectedPlan(preferredPlan);
+    } else if (subscription?.plan) {
       setSelectedPlan(subscription.plan);
     }
     if (subscription?.billingCycle) {
       setSelectedCycle(subscription.billingCycle);
     }
-  }, [subscription?.plan, subscription?.billingCycle]);
+  }, [preferredPlan, subscription?.plan, subscription?.billingCycle]);
 
   const loadRequests = useCallback(async () => {
     if (!token || !restaurantId) return;
@@ -155,6 +167,16 @@ export function SubscriptionStatusPanel({
       window.setTimeout(() => setCopiedRenewal(false), 2400);
     } catch {
       setCopiedRenewal(false);
+    }
+  }
+
+  async function handleCopyCoordinate(field: 'iban' | 'mcx', value: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedField(field);
+      window.setTimeout(() => setCopiedField(null), 2000);
+    } catch {
+      setCopiedField(null);
     }
   }
 
@@ -329,6 +351,88 @@ export function SubscriptionStatusPanel({
             O seu estabelecimento está no período experimental ou aguarda activação comercial. Escolha abaixo o plano e ciclo para enviar o comprovativo de pagamento.
           </p>
         )}
+
+        {/* FlowBusiness Angola Payment Coordinates */}
+        <div className="bg-[#F8FAF9] border border-[#E9EEEC] rounded-xl p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Building className="w-4 h-4 text-[#0B3B2B]" />
+              <h3 className="text-xs font-bold uppercase tracking-wider text-[#0B3B2B]">
+                Coordenadas de Pagamento FlowBusiness (Angola)
+              </h3>
+            </div>
+            {billingInfo?.supportWhatsapp && (
+              <a
+                href={
+                  buildWhatsappClickToChatUrl(
+                    billingInfo.supportWhatsapp,
+                    `Olá equipa FlowBusiness, envio o comprovativo do restaurante "${restaurantName}" (/menu/${restaurantSlug}) para o plano ${PLAN_LABELS[selectedPlan]}.`,
+                  ) ?? undefined
+                }
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#16A34A] hover:bg-[#15803D] rounded-lg"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                <span>Suporte WhatsApp</span>
+              </a>
+            )}
+          </div>
+
+          {billingInfo?.configured ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+              {(billingInfo.bankName || billingInfo.accountHolder) && (
+                <div className="bg-white border border-[#DDE4E0] rounded-lg p-3 space-y-0.5">
+                  <p className="text-[11px] font-semibold text-[#556960]">Banco / Titular</p>
+                  {billingInfo.bankName && (
+                    <p className="font-bold text-[#0F1F18]">{billingInfo.bankName}</p>
+                  )}
+                  {billingInfo.accountHolder && (
+                    <p className="text-[#475850]">{billingInfo.accountHolder}</p>
+                  )}
+                </div>
+              )}
+
+              {billingInfo.iban && (
+                <div className="bg-white border border-[#DDE4E0] rounded-lg p-3 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-semibold text-[#556960]">IBAN Transferência</p>
+                    <p className="font-mono font-bold text-[#0F1F18] truncate">{billingInfo.iban}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyCoordinate('iban', billingInfo.iban!)}
+                    className="px-2.5 py-1 text-[11px] font-semibold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] rounded border border-[#DDE4E0] shrink-0 cursor-pointer"
+                  >
+                    {copiedField === 'iban' ? 'Copiado' : 'Copiar'}
+                  </button>
+                </div>
+              )}
+
+              {billingInfo.multicaixaPhone && (
+                <div className="bg-white border border-[#DDE4E0] rounded-lg p-3 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-semibold text-[#556960]">Multicaixa Express</p>
+                    <p className="font-mono font-bold text-[#0F1F18] truncate">
+                      {billingInfo.multicaixaPhone}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyCoordinate('mcx', billingInfo.multicaixaPhone!)}
+                    className="px-2.5 py-1 text-[11px] font-semibold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] rounded border border-[#DDE4E0] shrink-0 cursor-pointer"
+                  >
+                    {copiedField === 'mcx' ? 'Copiado' : 'Copiar'}
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <p className="text-xs text-[#475850] leading-relaxed">
+              Efectue o pagamento por Multicaixa Express ou Transferência Bancária junto do seu gestor FlowBusiness e submeta abaixo o número da referência para activação imediata do plano escolhido.
+            </p>
+          )}
+        </div>
 
         {/* Multi-Month Renewal Proof Form */}
         <form

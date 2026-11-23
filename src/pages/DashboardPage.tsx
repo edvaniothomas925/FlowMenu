@@ -35,6 +35,7 @@ import { OrdersPanel } from '../components/dashboard/OrdersPanel.tsx';
 import { OverviewPanel } from '../components/dashboard/OverviewPanel.tsx';
 import type { DashboardSectionKey } from '../components/dashboard/OverviewPanel.tsx';
 import { ProductsPanel } from '../components/dashboard/ProductsPanel.tsx';
+import { PlanUpgradeNotice } from '../components/dashboard/PlanUpgradeNotice.tsx';
 import { QrCodePanel } from '../components/dashboard/QrCodePanel.tsx';
 import { SubscriptionStatusPanel } from '../components/dashboard/SubscriptionStatusPanel.tsx';
 import { ThemePanel } from '../components/dashboard/ThemePanel.tsx';
@@ -80,6 +81,7 @@ import {
   putUpdateTheme,
 } from '../services/api.ts';
 import { ANGOLA_CITIES_SUGGESTIONS } from '../shared/geo.ts';
+import { PLAN_LABELS } from '../shared/health.ts';
 import type {
   BillingCycleId,
   PaymentMethodId,
@@ -87,6 +89,8 @@ import type {
   SubscriptionStatusId,
 } from '../shared/health.ts';
 import type { OrderStatusValue } from '../shared/order.ts';
+import { getPlanEntitlements, resolveEffectivePlan } from '../shared/planFeatures.ts';
+import type { PlanEntitlements } from '../shared/planFeatures.ts';
 import type { ProductOptionGroup } from '../shared/productOptions.ts';
 import { evaluateSubscriptionAccess } from '../shared/subscription.ts';
 import type { SubscriptionEvaluationResult } from '../shared/subscription.ts';
@@ -108,6 +112,7 @@ import type {
 } from '../types/admin.ts';
 import type {
   GlobalRole,
+  PilotBillingInfo,
   RestaurantRole,
   RestaurantStatus,
   RestaurantSummary,
@@ -188,6 +193,8 @@ export function DashboardPage() {
   const [restaurantSub, setRestaurantSub] = useState<RestaurantSubscriptionSummary | null>(null);
   const [restaurantBillingStatus, setRestaurantBillingStatus] =
     useState<SubscriptionEvaluationResult | null>(null);
+  const [billingInfo, setBillingInfo] = useState<PilotBillingInfo | null>(null);
+  const [preferredUpgradePlan, setPreferredUpgradePlan] = useState<PlanTierId | null>(null);
   const [loadingRestaurantSub, setLoadingRestaurantSub] = useState(false);
 
   const [adminOverview, setAdminOverview] = useState<AdminOverviewResponse | null>(null);
@@ -293,6 +300,18 @@ export function DashboardPage() {
   const canManageOrdersSelected = Boolean(
     canAdminSelected || selectedRestaurant?.myMembership?.canManageOrders,
   );
+
+  const currentPlan: PlanTierId =
+    selectedRestaurant?.effectivePlan ??
+    resolveEffectivePlan(selectedRestaurant?.currentSubscription);
+
+  const entitlements: PlanEntitlements =
+    selectedRestaurant?.entitlements ?? getPlanEntitlements(currentPlan);
+
+  const handleRequestUpgrade = useCallback((targetPlan: PlanTierId) => {
+    setPreferredUpgradePlan(targetPlan);
+    setSection('billing');
+  }, []);
 
   const loadRestaurants = useCallback(async () => {
     if (!token) return;
@@ -455,7 +474,12 @@ export function DashboardPage() {
   }, [section, loadMemberships]);
 
   const loadOrders = useCallback(async () => {
-    if (!token || !selectedRestaurant || !canManageOrdersSelected) {
+    if (
+      !token ||
+      !selectedRestaurant ||
+      !canManageOrdersSelected ||
+      !entitlements.whatsappCartOrders
+    ) {
       setOrders([]);
       return;
     }
@@ -471,7 +495,13 @@ export function DashboardPage() {
     } finally {
       setLoadingOrders(false);
     }
-  }, [token, selectedRestaurant, canManageOrdersSelected, orderStatusFilter]);
+  }, [
+    token,
+    selectedRestaurant,
+    canManageOrdersSelected,
+    entitlements.whatsappCartOrders,
+    orderStatusFilter,
+  ]);
 
   useEffect(() => {
     if (section === 'orders') {
@@ -508,6 +538,7 @@ export function DashboardPage() {
     if (!token || !selectedRestaurant) {
       setRestaurantSub(null);
       setRestaurantBillingStatus(null);
+      setBillingInfo(null);
       return;
     }
     setLoadingRestaurantSub(true);
@@ -515,6 +546,7 @@ export function DashboardPage() {
       const res = await fetchRestaurantSubscription(token, selectedRestaurant.id);
       setRestaurantSub(res.subscription);
       setRestaurantBillingStatus(res.billingStatus ?? null);
+      setBillingInfo(res.billingInfo ?? null);
     } catch (err: unknown) {
       setFeedback({
         type: 'error',
@@ -768,8 +800,12 @@ export function DashboardPage() {
       name: editName,
       slug: editSlug,
       description: editDescription.trim() || null,
-      logoUrl: editLogoUrl.trim() || null,
-      coverUrl: editCoverUrl.trim() || null,
+      logoUrl: entitlements.brandImages
+        ? editLogoUrl.trim() || null
+        : (selectedRestaurant.logoUrl ?? null),
+      coverUrl: entitlements.brandImages
+        ? editCoverUrl.trim() || null
+        : (selectedRestaurant.coverUrl ?? null),
       whatsappNumber: editWhatsapp.trim() || null,
       phone: editPhone.trim() || null,
       address: editAddress.trim() || null,
@@ -785,7 +821,7 @@ export function DashboardPage() {
       instagramUrl: editInstagramUrl.trim() || null,
       facebookUrl: editFacebookUrl.trim() || null,
       acceptsDelivery: editDelivery,
-      loyaltyEnabled: editLoyaltyEnabled,
+      loyaltyEnabled: entitlements.loyaltyProgram ? editLoyaltyEnabled : false,
       loyaltyTargetOrders: Number.isFinite(parsedLoyaltyTarget) ? parsedLoyaltyTarget : 8,
       loyaltyRewardText: editLoyaltyRewardText.trim() || null,
     });
@@ -1879,11 +1915,13 @@ export function DashboardPage() {
               menu={primaryMenu}
               categories={categories}
               products={products}
+              entitlements={entitlements}
               canAdmin={canAdminSelected}
               busyAction={busyAction}
               onTogglePublish={handleToggleMenuPublish}
               onToggleOpenNow={handleToggleOpenNow}
               onNavigateSection={(next) => setSection(next)}
+              onRequestUpgrade={handleRequestUpgrade}
             />
           )}
 
@@ -1896,6 +1934,8 @@ export function DashboardPage() {
               restaurantStatus={selectedRestaurant.status}
               subscription={restaurantSub}
               billingStatus={restaurantBillingStatus ?? selectedBillingStatus ?? undefined}
+              preferredPlan={preferredUpgradePlan}
+              billingInfo={billingInfo}
               loading={loadingRestaurantSub}
               onNotify={(type, text) => setFeedback({ type, text })}
             />
@@ -1907,6 +1947,7 @@ export function DashboardPage() {
               restaurantId={selectedRestaurant.id}
               restaurantName={selectedRestaurant.name}
               whatsappNumber={selectedRestaurant.settings?.whatsappNumber}
+              entitlements={entitlements}
               orders={orders}
               loading={loadingOrders}
               canManageOrders={canManageOrdersSelected}
@@ -1915,6 +1956,7 @@ export function DashboardPage() {
               onStatusFilterChange={setOrderStatusFilter}
               onRefresh={() => void loadOrders()}
               onUpdateOrderStatus={handleUpdateOrderStatus}
+              onRequestUpgrade={handleRequestUpgrade}
               onNotify={(type, text) => setFeedback({ type, text })}
             />
           )}
@@ -1923,11 +1965,13 @@ export function DashboardPage() {
             <ThemePanel
               restaurant={selectedRestaurant}
               theme={theme}
+              entitlements={entitlements}
               loading={loadingTheme}
               canAdmin={canAdminSelected}
               busyAction={busyAction}
               onSaveTheme={handleSaveTheme}
               onValidationError={(msg) => setFeedback({ type: 'error', text: msg })}
+              onRequestUpgrade={handleRequestUpgrade}
             />
           )}
 
@@ -1935,7 +1979,9 @@ export function DashboardPage() {
             <QrCodePanel
               restaurant={selectedRestaurant}
               menu={primaryMenu}
+              entitlements={entitlements}
               onNavigateOverview={() => setSection('overview')}
+              onRequestUpgrade={handleRequestUpgrade}
             />
           )}
 
@@ -1964,6 +2010,7 @@ export function DashboardPage() {
               accentColor={theme?.accentColor ?? '#16A34A'}
               categories={categories}
               products={products}
+              entitlements={entitlements}
               loading={loadingProducts}
               canAdmin={canAdminSelected}
               canToggleAvailability={canToggleAvailabilitySelected}
@@ -1979,6 +2026,7 @@ export function DashboardPage() {
               onRequestDeleteProduct={(prod) => setConfirmState({ kind: 'delete_product', product: prod })}
               onNavigateCategories={() => setSection('categories')}
               onValidationError={(msg) => setFeedback({ type: 'error', text: msg })}
+              onRequestUpgrade={handleRequestUpgrade}
             />
           )}
 
@@ -2188,29 +2236,42 @@ export function DashboardPage() {
                   />
                 </div>
 
-                <div className="sm:col-span-2">
-                  <ImageUploader
-                    token={token}
-                    restaurantId={selectedRestaurant.id}
-                    assetType="logo"
-                    label="Logótipo do estabelecimento"
-                    value={editLogoUrl}
-                    disabled={!canAdminSelected}
-                    onChange={setEditLogoUrl}
-                  />
-                </div>
+                {entitlements.brandImages ? (
+                  <>
+                    <div className="sm:col-span-2">
+                      <ImageUploader
+                        token={token}
+                        restaurantId={selectedRestaurant.id}
+                        assetType="logo"
+                        label="Logótipo do estabelecimento"
+                        value={editLogoUrl}
+                        disabled={!canAdminSelected}
+                        onChange={setEditLogoUrl}
+                      />
+                    </div>
 
-                <div className="sm:col-span-2">
-                  <ImageUploader
-                    token={token}
-                    restaurantId={selectedRestaurant.id}
-                    assetType="cover"
-                    label="Imagem de capa do cardápio"
-                    value={editCoverUrl}
-                    disabled={!canAdminSelected}
-                    onChange={setEditCoverUrl}
-                  />
-                </div>
+                    <div className="sm:col-span-2">
+                      <ImageUploader
+                        token={token}
+                        restaurantId={selectedRestaurant.id}
+                        assetType="cover"
+                        label="Imagem de capa do cardápio"
+                        value={editCoverUrl}
+                        disabled={!canAdminSelected}
+                        onChange={setEditCoverUrl}
+                      />
+                    </div>
+                  </>
+                ) : (
+                  <div className="sm:col-span-2">
+                    <PlanUpgradeNotice
+                      compact
+                      feature="brandImages"
+                      currentPlan={entitlements.plan}
+                      onUpgrade={handleRequestUpgrade}
+                    />
+                  </div>
+                )}
 
                 <div className="space-y-1.5">
                   <label htmlFor="edit-whatsapp" className="block text-xs font-semibold text-[#2A3B33]">
@@ -2436,70 +2497,81 @@ export function DashboardPage() {
                 </div>
 
                 {/* Loyalty Program Settings */}
-                <div className="sm:col-span-2 bg-[#F8FAF9] border border-[#E9EEEC] rounded-xl p-4 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="text-xs font-bold text-[#0F1F18]">
-                        Programa de Fidelidade (Cartão de Carimbos)
-                      </p>
-                      <p className="text-[11px] text-[#556960]">
-                        Clientes com conta ganham +1 carimbo por cada pedido concluído para fidelização recorrente.
-                      </p>
+                {entitlements.loyaltyProgram ? (
+                  <div className="sm:col-span-2 bg-[#F8FAF9] border border-[#E9EEEC] rounded-xl p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-bold text-[#0F1F18]">
+                          Programa de Fidelidade (Cartão de Carimbos)
+                        </p>
+                        <p className="text-[11px] text-[#556960]">
+                          Clientes com conta ganham +1 carimbo por cada pedido concluído para fidelização recorrente.
+                        </p>
+                      </div>
+                      <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#0B3B2B] cursor-pointer">
+                        <input
+                          id="edit-loyalty-enabled"
+                          type="checkbox"
+                          disabled={!canAdminSelected}
+                          checked={editLoyaltyEnabled}
+                          onChange={(e) => setEditLoyaltyEnabled(e.target.checked)}
+                          className="rounded border-[#DDE4E0]"
+                        />
+                        <span>Activar fidelidade</span>
+                      </label>
                     </div>
-                    <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#0B3B2B] cursor-pointer">
-                      <input
-                        id="edit-loyalty-enabled"
-                        type="checkbox"
-                        disabled={!canAdminSelected}
-                        checked={editLoyaltyEnabled}
-                        onChange={(e) => setEditLoyaltyEnabled(e.target.checked)}
-                        className="rounded border-[#DDE4E0]"
-                      />
-                      <span>Activar fidelidade</span>
-                    </label>
-                  </div>
 
-                  {editLoyaltyEnabled && (
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <div className="space-y-1">
-                        <label
-                          htmlFor="edit-loyalty-target"
-                          className="block text-xs font-semibold text-[#2A3B33]"
-                        >
-                          Pedidos para prémio (2–30)
-                        </label>
-                        <input
-                          id="edit-loyalty-target"
-                          type="number"
-                          min={2}
-                          max={30}
-                          disabled={!canAdminSelected}
-                          value={editLoyaltyTargetOrders}
-                          onChange={(e) => setEditLoyaltyTargetOrders(e.target.value)}
-                          className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
-                        />
+                    {editLoyaltyEnabled && (
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div className="space-y-1">
+                          <label
+                            htmlFor="edit-loyalty-target"
+                            className="block text-xs font-semibold text-[#2A3B33]"
+                          >
+                            Pedidos para prémio (2–30)
+                          </label>
+                          <input
+                            id="edit-loyalty-target"
+                            type="number"
+                            min={2}
+                            max={30}
+                            disabled={!canAdminSelected}
+                            value={editLoyaltyTargetOrders}
+                            onChange={(e) => setEditLoyaltyTargetOrders(e.target.value)}
+                            className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
+                          />
+                        </div>
+                        <div className="sm:col-span-2 space-y-1">
+                          <label
+                            htmlFor="edit-loyalty-reward"
+                            className="block text-xs font-semibold text-[#2A3B33]"
+                          >
+                            Prémio oferecido ao cliente
+                          </label>
+                          <input
+                            id="edit-loyalty-reward"
+                            type="text"
+                            maxLength={160}
+                            disabled={!canAdminSelected}
+                            value={editLoyaltyRewardText}
+                            onChange={(e) => setEditLoyaltyRewardText(e.target.value)}
+                            placeholder="Ex.: 1 Hambúrguer Clássico ou Bebida Grátis"
+                            className="w-full px-3 py-2 text-xs bg-white border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
+                          />
+                        </div>
                       </div>
-                      <div className="sm:col-span-2 space-y-1">
-                        <label
-                          htmlFor="edit-loyalty-reward"
-                          className="block text-xs font-semibold text-[#2A3B33]"
-                        >
-                          Prémio oferecido ao cliente
-                        </label>
-                        <input
-                          id="edit-loyalty-reward"
-                          type="text"
-                          maxLength={160}
-                          disabled={!canAdminSelected}
-                          value={editLoyaltyRewardText}
-                          onChange={(e) => setEditLoyaltyRewardText(e.target.value)}
-                          placeholder="Ex.: 1 Hambúrguer Clássico ou Bebida Grátis"
-                          className="w-full px-3 py-2 text-xs bg-white border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="sm:col-span-2">
+                    <PlanUpgradeNotice
+                      compact
+                      feature="loyaltyProgram"
+                      currentPlan={entitlements.plan}
+                      onUpgrade={handleRequestUpgrade}
+                    />
+                  </div>
+                )}
 
                 <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-4 pt-2">
                   <div className="flex flex-wrap items-center gap-5">
@@ -2543,7 +2615,39 @@ export function DashboardPage() {
 
           {section === 'memberships' && selectedRestaurant && (
             <section className="space-y-6">
-              {canAdminSelected && (
+              <div className="bg-white border border-[#DDE4E0] rounded-xl px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <p className="text-xs font-bold text-[#0F1F18]">
+                    Quota de Equipa — Plano {PLAN_LABELS[entitlements.plan]}
+                  </p>
+                  <p className="text-xs text-[#556960]">
+                    {entitlements.maxTeamMembers === null
+                      ? 'Membros ilimitados disponíveis no seu plano.'
+                      : `O seu plano permite até ${entitlements.maxTeamMembers} ${
+                          entitlements.maxTeamMembers === 1 ? 'utilizador' : 'utilizadores'
+                        } na equipa.`}
+                  </p>
+                </div>
+                <span className="font-mono text-xs font-bold tabular-nums px-3 py-1 rounded-lg bg-[#F4F6F5] border border-[#DDE4E0] text-[#0B3B2B]">
+                  {memberships.length} /{' '}
+                  {entitlements.maxTeamMembers === null ? '∞' : entitlements.maxTeamMembers}
+                </span>
+              </div>
+
+              {canAdminSelected &&
+                (entitlements.maxTeamMembers !== null &&
+                memberships.length >= entitlements.maxTeamMembers ? (
+                  <PlanUpgradeNotice
+                    compact
+                    title="Limite de Membros na Equipa Atingido"
+                    description={`Atingiu o limite de ${entitlements.maxTeamMembers} ${
+                      entitlements.maxTeamMembers === 1 ? 'utilizador' : 'utilizadores'
+                    } do plano ${PLAN_LABELS[entitlements.plan]}. Actualize o plano para adicionar mais colaboradores.`}
+                    currentPlan={entitlements.plan}
+                    requiredPlan={entitlements.plan === 'START' ? 'PRO' : 'PREMIUM'}
+                    onUpgrade={handleRequestUpgrade}
+                  />
+                ) : (
                 <div className="bg-white border border-[#DDE4E0] rounded-xl p-6 space-y-4">
                   <h2 className="text-base font-bold text-[#0F1F18]">
                     Associar Utilizador a {selectedRestaurant.name}
@@ -2610,7 +2714,7 @@ export function DashboardPage() {
                     </div>
                   </form>
                 </div>
-              )}
+              ))}
 
               <div className="bg-white border border-[#DDE4E0] rounded-xl overflow-hidden">
                 {loadingMemberships ? (

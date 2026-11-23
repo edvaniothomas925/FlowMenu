@@ -12,9 +12,12 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { Lock } from 'lucide-react';
 import QRCode from 'qrcode';
 import { formatKz } from '../../shared/health.ts';
+import type { PlanTierId } from '../../shared/health.ts';
 import { getContrastTextColor } from '../../shared/order.ts';
+import type { PlanEntitlements } from '../../shared/planFeatures.ts';
 import {
   getEffectiveProductPriceKz,
   hasActiveProductPromo,
@@ -23,6 +26,7 @@ import type { ProductOptionChoice, ProductOptionGroup } from '../../shared/produ
 import { createProductSchema, updateProductSchema } from '../../shared/validation.ts';
 import type { CategoryRecord, ProductRecord } from '../../types/menu.ts';
 import { ImageUploader } from '../ImageUploader.tsx';
+import { PlanUpgradeNotice } from './PlanUpgradeNotice.tsx';
 
 interface ProductsPanelProps {
   token: string;
@@ -33,6 +37,7 @@ interface ProductsPanelProps {
   accentColor?: string;
   categories: CategoryRecord[];
   products: ProductRecord[];
+  entitlements: PlanEntitlements;
   loading: boolean;
   canAdmin: boolean;
   canToggleAvailability: boolean;
@@ -76,6 +81,7 @@ interface ProductsPanelProps {
   onRequestDeleteProduct: (product: ProductRecord) => void;
   onNavigateCategories: () => void;
   onValidationError: (message: string) => void;
+  onRequestUpgrade: (targetPlan: PlanTierId) => void;
 }
 
 function makeShortId(prefix: string): string {
@@ -338,6 +344,7 @@ export function ProductsPanel({
   accentColor = '#16A34A',
   categories,
   products,
+  entitlements,
   loading,
   canAdmin,
   canToggleAvailability,
@@ -353,6 +360,7 @@ export function ProductsPanel({
   onRequestDeleteProduct,
   onNavigateCategories,
   onValidationError,
+  onRequestUpgrade,
 }: ProductsPanelProps) {
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -549,15 +557,32 @@ export function ProductsPanel({
       })),
     }));
 
+    const promoPayload = entitlements.promoPricing
+      ? { promoPriceKz: numericPromo, promoLabel: promoLabel.trim() || null }
+      : editingId
+        ? {}
+        : { promoPriceKz: null, promoLabel: null };
+
+    const imagePayload = entitlements.productImages
+      ? { imageUrl: imageUrl.trim() || null }
+      : editingId
+        ? {}
+        : { imageUrl: null };
+
+    const optionsPayload = entitlements.productOptions
+      ? { optionsJson: sanitizedGroups.length > 0 ? sanitizedGroups : null }
+      : editingId
+        ? {}
+        : { optionsJson: null };
+
     const basePayload = {
       categoryId,
       name,
       description: description.trim() || null,
       priceKz: numericPrice,
-      promoPriceKz: numericPromo,
-      promoLabel: promoLabel.trim() || null,
-      optionsJson: sanitizedGroups.length > 0 ? sanitizedGroups : null,
-      imageUrl: imageUrl.trim() || null,
+      ...promoPayload,
+      ...optionsPayload,
+      ...imagePayload,
       isAvailable,
       isFeatured,
       sortOrder,
@@ -731,36 +756,49 @@ export function ProductsPanel({
               />
             </div>
 
-            <div className="space-y-1.5">
-              <label htmlFor="prod-promo-price" className="block text-xs font-semibold text-[#2A3B33]">
-                Preço promocional (Kz · opcional)
-              </label>
-              <input
-                id="prod-promo-price"
-                type="number"
-                min={0}
-                step="0.01"
-                value={promoPriceKzInput}
-                onChange={(e) => setPromoPriceKzInput(e.target.value)}
-                placeholder="Ex.: 5200 (vazio = sem promoção)"
-                className="w-full px-3.5 py-2 text-sm font-mono tabular-nums border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
-              />
-            </div>
+            {entitlements.promoPricing ? (
+              <>
+                <div className="space-y-1.5">
+                  <label htmlFor="prod-promo-price" className="block text-xs font-semibold text-[#2A3B33]">
+                    Preço promocional (Kz · opcional)
+                  </label>
+                  <input
+                    id="prod-promo-price"
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={promoPriceKzInput}
+                    onChange={(e) => setPromoPriceKzInput(e.target.value)}
+                    placeholder="Ex.: 5200 (vazio = sem promoção)"
+                    className="w-full px-3.5 py-2 text-sm font-mono tabular-nums border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
+                  />
+                </div>
 
-            <div className="space-y-1.5">
-              <label htmlFor="prod-promo-label" className="block text-xs font-semibold text-[#2A3B33]">
-                Etiqueta da promoção (opcional)
-              </label>
-              <input
-                id="prod-promo-label"
-                type="text"
-                maxLength={40}
-                value={promoLabel}
-                onChange={(e) => setPromoLabel(e.target.value)}
-                placeholder="Ex.: Prato do Dia, Happy Hour -20%"
-                className="w-full px-3.5 py-2 text-sm border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
-              />
-            </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="prod-promo-label" className="block text-xs font-semibold text-[#2A3B33]">
+                    Etiqueta da promoção (opcional)
+                  </label>
+                  <input
+                    id="prod-promo-label"
+                    type="text"
+                    maxLength={40}
+                    value={promoLabel}
+                    onChange={(e) => setPromoLabel(e.target.value)}
+                    placeholder="Ex.: Prato do Dia, Happy Hour -20%"
+                    className="w-full px-3.5 py-2 text-sm border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
+                  />
+                </div>
+              </>
+            ) : (
+              <div className="sm:col-span-2">
+                <PlanUpgradeNotice
+                  compact
+                  feature="promoPricing"
+                  currentPlan={entitlements.plan}
+                  onUpgrade={onRequestUpgrade}
+                />
+              </div>
+            )}
 
             <div className="sm:col-span-2 space-y-1.5">
               <label htmlFor="prod-desc" className="block text-xs font-semibold text-[#2A3B33]">
@@ -777,17 +815,27 @@ export function ProductsPanel({
             </div>
 
             <div className="sm:col-span-2">
-              <ImageUploader
-                token={token}
-                restaurantId={restaurantId}
-                assetType="product"
-                label="Fotografia do produto (Cloudinary ou URL https://)"
-                value={imageUrl}
-                onChange={setImageUrl}
-              />
+              {entitlements.productImages ? (
+                <ImageUploader
+                  token={token}
+                  restaurantId={restaurantId}
+                  assetType="product"
+                  label="Fotografia do produto (Cloudinary ou URL https://)"
+                  value={imageUrl}
+                  onChange={setImageUrl}
+                />
+              ) : (
+                <PlanUpgradeNotice
+                  compact
+                  feature="productImages"
+                  currentPlan={entitlements.plan}
+                  onUpgrade={onRequestUpgrade}
+                />
+              )}
             </div>
 
             {/* Variações e Extras */}
+            {entitlements.productOptions ? (
             <div className="sm:col-span-2 border-t border-[#E9EEEC] pt-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -921,6 +969,16 @@ export function ProductsPanel({
                 </div>
               )}
             </div>
+            ) : (
+              <div className="sm:col-span-2 border-t border-[#E9EEEC] pt-4">
+                <PlanUpgradeNotice
+                  compact
+                  feature="productOptions"
+                  currentPlan={entitlements.plan}
+                  onUpgrade={onRequestUpgrade}
+                />
+              </div>
+            )}
 
             <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-[#E9EEEC]">
               <div className="flex flex-wrap items-center gap-6">
@@ -1147,15 +1205,27 @@ export function ProductsPanel({
                       </td>
 
                       <td className="py-3.5 px-6 text-right whitespace-nowrap space-x-1">
-                        <button
-                          type="button"
-                          onClick={() => setPosterProduct(prod)}
-                          aria-label={`Gerar cartaz 9:16 para ${prod.name}`}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] rounded-lg cursor-pointer"
-                        >
-                          <Share2 className="w-3.5 h-3.5" />
-                          <span>Cartaz 9:16</span>
-                        </button>
+                        {entitlements.storyPoster9x16 ? (
+                          <button
+                            type="button"
+                            onClick={() => setPosterProduct(prod)}
+                            aria-label={`Gerar cartaz 9:16 para ${prod.name}`}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] rounded-lg cursor-pointer"
+                          >
+                            <Share2 className="w-3.5 h-3.5" />
+                            <span>Cartaz 9:16</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onRequestUpgrade('PRO')}
+                            aria-label={`Desbloquear cartaz 9:16 para ${prod.name}`}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#556960] bg-[#F8FAF9] hover:bg-[#EFF3F1] border border-[#DDE4E0] rounded-lg cursor-pointer"
+                          >
+                            <Lock className="w-3 h-3" />
+                            <span>Cartaz (Pro)</span>
+                          </button>
+                        )}
                         {canAdmin && (
                           <>
                             <button

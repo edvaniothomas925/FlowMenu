@@ -314,11 +314,11 @@ export function HomePage() {
                     Autogestão — Comece Hoje
                   </p>
                   <span className="font-mono text-xs font-bold text-[#15803D]">
-                    0 Kz implantação · {FREE_TRIAL_DAYS} dias grátis
+                    0 Kz implantação · {FREE_TRIAL_DAYS} dias grátis (Pro)
                   </span>
                 </div>
                 <p className="text-xs text-[#475850] leading-relaxed">
-                  Crie a sua conta, monte as categorias, adicione fotos, configure QR Codes por mesa e comece a receber pedidos no WhatsApp de imediato sem custo inicial.
+                  Novos estabelecimentos começam com {FREE_TRIAL_DAYS} dias grátis no plano Pro: fotos, promoções, QR Codes por mesa e pedidos no WhatsApp sem custo inicial.
                 </p>
               </div>
 

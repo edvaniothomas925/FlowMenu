@@ -377,7 +377,7 @@ export function AuthPage() {
                 />
                 <p className="text-xs text-[#15803D] font-medium leading-relaxed">
                   Autogestão imediata: <strong>0 Kz de implantação</strong> e{' '}
-                  <strong>{FREE_TRIAL_DAYS} dias grátis</strong> no plano Start ao indicar o nome do restaurante.
+                  <strong>{FREE_TRIAL_DAYS} dias grátis</strong> no plano Pro ao indicar o nome do restaurante.
                 </p>
               </div>
             )}

@@ -8,10 +8,20 @@ import {
 } from '../middleware/auth.ts';
 import type { AuthenticatedRequest } from '../middleware/auth.ts';
 import {
-  checkRestaurantBillingAccess,
+  requirePlanTeamQuota,
+  requireRestaurantPlanContext,
+} from '../middleware/planGate.ts';
+import { getPilotBillingInfo } from '../config/env.ts';
+import {
+  buildPlanUpgradeErrorBody,
   syncExpiredSubscriptions,
 } from '../services/subscriptionEnforcement.ts';
-import { computeBillingCyclePricing, getCommercialPlanSpec } from '../../shared/health.ts';
+import {
+  computeBillingCyclePricing,
+  FREE_TRIAL_DAYS,
+  getCommercialPlanSpec,
+} from '../../shared/health.ts';
+import { getPlanEntitlements, resolveEffectivePlan } from '../../shared/planFeatures.ts';
 import { evaluateSubscriptionAccess } from '../../shared/subscription.ts';
 import {
   addMembershipSchema,
@@ -151,6 +161,8 @@ export function createRestaurantsRouter(): Router {
             subscription: latestSub,
             now,
           });
+          const effectivePlan = resolveEffectivePlan(latestSub);
+          const entitlements = getPlanEntitlements(effectivePlan);
 
           return {
             ...item,
@@ -165,6 +177,8 @@ export function createRestaurantsRouter(): Router {
               : null,
             currentSubscription: latestSub,
             billingStatus,
+            effectivePlan,
+            entitlements,
             subscriptions: undefined,
             myMembership: item.memberships[0] ?? null,
             memberships: undefined,
@@ -232,13 +246,20 @@ export function createRestaurantsRouter(): Router {
         return;
       }
 
+      const proPlanSpec = getCommercialPlanSpec('PRO');
+      const trialNow = new Date();
+      const trialExpiresAt = new Date(
+        trialNow.getTime() + FREE_TRIAL_DAYS * 24 * 60 * 60 * 1000,
+      );
+      trialExpiresAt.setUTCHours(23, 59, 59, 999);
+
       const created = await prisma.$transaction(async (tx) => {
         const restaurant = await tx.restaurant.create({
           data: {
             name: data.name,
             slug: requestedSlug,
             description: data.description ?? null,
-            status: auth.globalRole === 'SUPER_ADMIN' ? 'ACTIVE' : 'DRAFT',
+            status: 'ACTIVE',
             menus: {
               create: {
                 title: 'Cardápio Principal',
@@ -256,6 +277,18 @@ export function createRestaurantsRouter(): Router {
                 neighborhood: data.neighborhood ?? null,
                 city: data.city ?? 'Luanda',
                 openingHours: data.openingHours ?? null,
+              },
+            },
+            subscriptions: {
+              create: {
+                plan: 'PRO',
+                status: 'ACTIVE',
+                billingCycle: 'MONTHLY',
+                setupFeeKz: '0.00',
+                monthlyFeeKz: proPlanSpec.monthlyFeeKz.toFixed(2),
+                startsAt: trialNow,
+                expiresAt: trialExpiresAt,
+                notes: `Teste piloto gratuito de ${FREE_TRIAL_DAYS} dias (Plano Pro · 0 Kz implantação)`,
               },
             },
           },
@@ -328,6 +361,14 @@ export function createRestaurantsRouter(): Router {
                 orders: true,
               },
             },
+            subscriptions: {
+              orderBy: { createdAt: 'desc' },
+              take: 1,
+              select: {
+                plan: true,
+                status: true,
+              },
+            },
           },
         });
 
@@ -339,9 +380,13 @@ export function createRestaurantsRouter(): Router {
           return;
         }
 
+        const effectivePlan = resolveEffectivePlan(restaurant.subscriptions[0]);
+        const entitlements = getPlanEntitlements(effectivePlan);
+
         res.status(200).json({
           restaurant: {
             ...restaurant,
+            subscriptions: undefined,
             settings: restaurant.settings
               ? {
                   ...restaurant.settings,
@@ -353,6 +398,8 @@ export function createRestaurantsRouter(): Router {
               : null,
           },
           myMembership: req.restaurantMembership ?? null,
+          effectivePlan,
+          entitlements,
         });
       } catch {
         res.status(503).json({
@@ -365,7 +412,11 @@ export function createRestaurantsRouter(): Router {
 
   router.put(
     '/:id',
-    requireRestaurantAccess(['RESTAURANT_ADMIN']),
+    requireRestaurantPlanContext({
+      source: 'params',
+      allowedRoles: ['RESTAURANT_ADMIN'],
+      requireActiveBilling: true,
+    }),
     async (req: AuthenticatedRequest, res: Response) => {
       const restaurantId = String(req.params.id);
       const parsed = updateRestaurantSchema.safeParse(req.body);
@@ -378,19 +429,45 @@ export function createRestaurantsRouter(): Router {
       }
 
       const data = parsed.data;
+      const billing = req.restaurantBilling!;
 
       try {
         const prisma = getPrismaClient();
-        const billing = await checkRestaurantBillingAccess(prisma, restaurantId);
-        if (!billing.allowed) {
-          res.status(403).json({
-            error: 'SUBSCRIPTION_SUSPENDED',
-            message:
-              billing.evaluation.message ??
-              'Conta suspensa por falta de renovação da mensalidade.',
-          });
+        const currentRecord = await prisma.restaurant.findUnique({
+          where: { id: restaurantId },
+          select: {
+            logoUrl: true,
+            coverUrl: true,
+            settings: { select: { loyaltyEnabled: true } },
+          },
+        });
+
+        if (!billing.entitlements.brandImages) {
+          const logoChanged =
+            data.logoUrl !== undefined &&
+            Boolean(data.logoUrl) &&
+            data.logoUrl !== (currentRecord?.logoUrl ?? '');
+          const coverChanged =
+            data.coverUrl !== undefined &&
+            Boolean(data.coverUrl) &&
+            data.coverUrl !== (currentRecord?.coverUrl ?? '');
+          if (logoChanged || coverChanged) {
+            res.status(403).json(buildPlanUpgradeErrorBody('brandImages', billing.effectivePlan));
+            return;
+          }
+        }
+
+        if (
+          !billing.entitlements.loyaltyProgram &&
+          data.loyaltyEnabled === true &&
+          !currentRecord?.settings?.loyaltyEnabled
+        ) {
+          res
+            .status(403)
+            .json(buildPlanUpgradeErrorBody('loyaltyProgram', billing.effectivePlan));
           return;
         }
+
         if (data.slug) {
           const existingSlug = await prisma.restaurant.findFirst({
             where: {
@@ -587,7 +664,12 @@ export function createRestaurantsRouter(): Router {
 
   router.post(
     '/:id/memberships',
-    requireRestaurantAccess(['RESTAURANT_ADMIN']),
+    requireRestaurantPlanContext({
+      source: 'params',
+      allowedRoles: ['RESTAURANT_ADMIN'],
+      requireActiveBilling: true,
+    }),
+    requirePlanTeamQuota(),
     async (req: AuthenticatedRequest, res: Response) => {
       const restaurantId = String(req.params.id);
       const parsed = addMembershipSchema.safeParse(req.body);
@@ -601,16 +683,6 @@ export function createRestaurantsRouter(): Router {
 
       try {
         const prisma = getPrismaClient();
-        const billing = await checkRestaurantBillingAccess(prisma, restaurantId);
-        if (!billing.allowed) {
-          res.status(403).json({
-            error: 'SUBSCRIPTION_SUSPENDED',
-            message:
-              billing.evaluation.message ??
-              'Conta suspensa por falta de renovação da mensalidade.',
-          });
-          return;
-        }
         const targetUser = await prisma.user.findUnique({
           where: { email: parsed.data.email },
           select: { id: true, name: true, email: true, isActive: true },
@@ -689,7 +761,11 @@ export function createRestaurantsRouter(): Router {
 
   router.patch(
     '/:id/memberships/:membershipId',
-    requireRestaurantAccess(['RESTAURANT_ADMIN']),
+    requireRestaurantPlanContext({
+      source: 'params',
+      allowedRoles: ['RESTAURANT_ADMIN'],
+      requireActiveBilling: true,
+    }),
     async (req: AuthenticatedRequest, res: Response) => {
       const restaurantId = String(req.params.id);
       const membershipCheck = uuidParamSchema.safeParse(req.params.membershipId);
@@ -706,16 +782,6 @@ export function createRestaurantsRouter(): Router {
 
       try {
         const prisma = getPrismaClient();
-        const billing = await checkRestaurantBillingAccess(prisma, restaurantId);
-        if (!billing.allowed) {
-          res.status(403).json({
-            error: 'SUBSCRIPTION_SUSPENDED',
-            message:
-              billing.evaluation.message ??
-              'Conta suspensa por falta de renovação da mensalidade.',
-          });
-          return;
-        }
         const existing = await prisma.membership.findFirst({
           where: {
             id: membershipCheck.data,
@@ -784,7 +850,11 @@ export function createRestaurantsRouter(): Router {
 
   router.delete(
     '/:id/memberships/:membershipId',
-    requireRestaurantAccess(['RESTAURANT_ADMIN']),
+    requireRestaurantPlanContext({
+      source: 'params',
+      allowedRoles: ['RESTAURANT_ADMIN'],
+      requireActiveBilling: true,
+    }),
     async (req: AuthenticatedRequest, res: Response) => {
       const restaurantId = String(req.params.id);
       const membershipCheck = uuidParamSchema.safeParse(req.params.membershipId);
@@ -795,16 +865,6 @@ export function createRestaurantsRouter(): Router {
 
       try {
         const prisma = getPrismaClient();
-        const billing = await checkRestaurantBillingAccess(prisma, restaurantId);
-        if (!billing.allowed) {
-          res.status(403).json({
-            error: 'SUBSCRIPTION_SUSPENDED',
-            message:
-              billing.evaluation.message ??
-              'Conta suspensa por falta de renovação da mensalidade.',
-          });
-          return;
-        }
         const existing = await prisma.membership.findFirst({
           where: {
             id: membershipCheck.data,
@@ -900,10 +960,16 @@ export function createRestaurantsRouter(): Router {
           restaurantStatus: restaurantRecord?.status ?? 'ACTIVE',
           subscription: serializedSub,
         });
+        const effectivePlan = resolveEffectivePlan(serializedSub);
+        const entitlements = getPlanEntitlements(effectivePlan);
+        const billingInfo = getPilotBillingInfo(process.env);
 
         res.status(200).json({
           subscription: serializedSub,
           billingStatus,
+          effectivePlan,
+          entitlements,
+          billingInfo,
         });
       } catch {
         res.status(503).json({

@@ -40,13 +40,15 @@ const passwordSchema = z
   .min(8, 'A palavra-passe deve ter pelo menos 8 caracteres.')
   .max(128, 'A palavra-passe não pode exceder 128 caracteres.');
 
+export const SLUG_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
 const slugSchema = z
   .string()
   .trim()
   .toLowerCase()
   .min(3, 'O identificador público (slug) deve ter pelo menos 3 caracteres.')
   .max(60, 'O slug não pode exceder 60 caracteres.')
-  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'O slug deve conter apenas letras minúsculas, números e hífenes.');
+  .regex(SLUG_REGEX, 'O slug deve conter apenas letras minúsculas, números e hífenes.');
 
 export const registerSchema = z.object({
   name: z.string().trim().min(2, 'O nome deve ter pelo menos 2 caracteres.').max(120),

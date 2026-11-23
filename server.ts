@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -31,11 +32,15 @@ async function syncPrismaMigrations(): Promise<void> {
 async function startServer(): Promise<void> {
   const env = parseServerEnv(process.env);
   const app = createApiApp();
+  const httpServer = http.createServer(app);
 
   if (env.nodeEnv !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -52,7 +57,7 @@ async function startServer(): Promise<void> {
     });
   }
 
-  app.listen(env.port, '0.0.0.0', () => {
+  httpServer.listen(env.port, '0.0.0.0', () => {
     console.log(`[FlowMenu] Servidor activo na porta ${env.port} (${env.nodeEnv})`);
     if (env.databaseConfigured) {
       void syncPrismaMigrations();
