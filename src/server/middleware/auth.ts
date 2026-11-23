@@ -1,0 +1,200 @@
+import type { NextFunction, Request, Response } from 'express';
+import { getJwtSecret, parseServerEnv } from '../config/env.ts';
+import { getPrismaClient } from '../db/prisma.ts';
+import { verifyAccessToken } from '../security/jwt.ts';
+import type { GlobalRoleValue } from '../security/jwt.ts';
+import { uuidParamSchema } from '../../shared/validation.ts';
+
+export type RestaurantRoleValue = 'RESTAURANT_ADMIN' | 'STAFF';
+
+export interface AuthMembershipContext {
+  id: string;
+  restaurantId: string;
+  role: RestaurantRoleValue;
+  canManageOrders: boolean;
+  canManageAvailability: boolean;
+}
+
+export interface AuthContext {
+  userId: string;
+  name: string;
+  email: string;
+  phone: string | null;
+  globalRole: GlobalRoleValue;
+  tokenJti: string;
+  tokenExp: number;
+  memberships: AuthMembershipContext[];
+}
+
+export interface AuthenticatedRequest extends Request {
+  auth?: AuthContext;
+  restaurantMembership?: AuthMembershipContext | null;
+}
+
+export function requireDatabaseConfigured(_req: Request, res: Response, next: NextFunction): void {
+  const env = parseServerEnv(process.env);
+  if (!env.databaseConfigured) {
+    res.status(503).json({
+      error: 'DATABASE_UNCONFIGURED',
+      message:
+        'Base de dados PostgreSQL por configurar. Defina DATABASE_URL (Neon) e execute npm run db:push.',
+    });
+    return;
+  }
+  next();
+}
+
+export function extractBearerToken(req: Request): string | null {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) {
+    return null;
+  }
+  const token = header.slice('Bearer '.length).trim();
+  return token || null;
+}
+
+export async function requireAuth(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  const env = parseServerEnv(process.env);
+  if (!env.databaseConfigured) {
+    res.status(503).json({
+      error: 'DATABASE_UNCONFIGURED',
+      message: 'Base de dados PostgreSQL por configurar no servidor.',
+    });
+    return;
+  }
+
+  const token = extractBearerToken(req);
+  if (!token) {
+    res.status(401).json({
+      error: 'UNAUTHORIZED',
+      message: 'Autenticação necessária para aceder a este recurso.',
+    });
+    return;
+  }
+
+  const decoded = verifyAccessToken(token, getJwtSecret());
+  if (!decoded) {
+    res.status(401).json({
+      error: 'INVALID_TOKEN',
+      message: 'Sessão inválida ou expirada. Inicie sessão novamente.',
+    });
+    return;
+  }
+
+  try {
+    const prisma = getPrismaClient();
+    const user = await prisma.user.findUnique({
+      where: { id: decoded.sub },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        phone: true,
+        globalRole: true,
+        isActive: true,
+        memberships: {
+          select: {
+            id: true,
+            restaurantId: true,
+            role: true,
+            canManageOrders: true,
+            canManageAvailability: true,
+          },
+        },
+      },
+    });
+
+    if (!user || !user.isActive) {
+      res.status(401).json({
+        error: 'ACCOUNT_DISABLED',
+        message: 'Conta de utilizador inexistente ou desactivada.',
+      });
+      return;
+    }
+
+    req.auth = {
+      userId: user.id,
+      name: user.name,
+      email: user.email,
+      phone: user.phone,
+      globalRole: user.globalRole,
+      tokenJti: decoded.jti,
+      tokenExp: decoded.exp,
+      memberships: user.memberships,
+    };
+
+    next();
+  } catch (error: unknown) {
+    console.error('[FlowMenu Auth] Erro ao validar utilizador:', error instanceof Error ? error.message : 'DB_ERROR');
+    res.status(503).json({
+      error: 'DATABASE_UNAVAILABLE',
+      message: 'Não foi possível verificar a sessão na base de dados PostgreSQL.',
+    });
+  }
+}
+
+export function requireSuperAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  if (!req.auth) {
+    res.status(401).json({ error: 'UNAUTHORIZED', message: 'Autenticação necessária.' });
+    return;
+  }
+  if (req.auth.globalRole !== 'SUPER_ADMIN') {
+    res.status(403).json({
+      error: 'FORBIDDEN',
+      message: 'Acesso reservado à equipa Super Admin da FlowBusiness.',
+    });
+    return;
+  }
+  next();
+}
+
+export function getAuthorizedRestaurantMembership(
+  auth: AuthContext,
+  restaurantId: string,
+  allowedRoles: readonly RestaurantRoleValue[],
+): { allowed: boolean; membership: AuthMembershipContext | null } {
+  if (auth.globalRole === 'SUPER_ADMIN') {
+    return { allowed: true, membership: null };
+  }
+
+  const membership = auth.memberships.find((m) => m.restaurantId === restaurantId);
+  if (!membership || !allowedRoles.includes(membership.role)) {
+    return { allowed: false, membership: null };
+  }
+
+  return { allowed: true, membership };
+}
+
+export function requireRestaurantAccess(allowedRoles: readonly RestaurantRoleValue[]) {
+  return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
+    if (!req.auth) {
+      res.status(401).json({ error: 'UNAUTHORIZED', message: 'Autenticação necessária.' });
+      return;
+    }
+
+    const parsedId = uuidParamSchema.safeParse(req.params.id);
+    if (!parsedId.success) {
+      res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: 'Identificador do restaurante inválido.',
+      });
+      return;
+    }
+
+    const check = getAuthorizedRestaurantMembership(req.auth, parsedId.data, allowedRoles);
+    if (!check.allowed) {
+      res.status(403).json({
+        error: 'TENANT_ACCESS_DENIED',
+        message: 'Não tem permissão para aceder ou alterar este estabelecimento.',
+      });
+      return;
+    }
+
+    req.restaurantMembership = check.membership;
+    next();
+  };
+}

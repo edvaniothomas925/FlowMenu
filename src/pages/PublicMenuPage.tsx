@@ -1,0 +1,2104 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { FormEvent } from 'react';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
+import {
+  AlertCircle,
+  Award,
+  Bell,
+  BellRing,
+  Check,
+  Clock,
+  Copy,
+  Crosshair,
+  ExternalLink,
+  Heart,
+  MapPin,
+  MessageCircle,
+  Minus,
+  Phone,
+  Plus,
+  QrCode,
+  Receipt,
+  Search,
+  Share2,
+  ShoppingBag,
+  Sparkles,
+  Star,
+  Store,
+  Truck,
+  UserCheck,
+  Utensils,
+  UtensilsCrossed,
+  X,
+} from 'lucide-react';
+import { PWAInstallButton } from '../components/PWAInstallButton.tsx';
+import { QrScannerModal } from '../components/QrScannerModal.tsx';
+import { useAuth } from '../context/AuthContext.tsx';
+import {
+  ApiError,
+  deleteFavoriteRestaurant,
+  fetchPublicMenu,
+  postAddFavoriteRestaurant,
+  postPublicOrder,
+  postPublicTableCall,
+} from '../services/api.ts';
+import {
+  buildGoogleMapsDirectionsUrl,
+  parseRepeatOrderItemsParam,
+} from '../shared/geo.ts';
+import { formatKz } from '../shared/health.ts';
+import { FULFILLMENT_LABELS, getContrastTextColor } from '../shared/order.ts';
+import type { FulfillmentType } from '../shared/order.ts';
+import {
+  getEffectiveProductPriceKz,
+  hasActiveProductPromo,
+} from '../shared/productOptions.ts';
+import type { ProductOptionGroup } from '../shared/productOptions.ts';
+import {
+  createPublicOrderSchema,
+  isSafeHttpUrl,
+  loginSchema,
+  registerSchema,
+} from '../shared/validation.ts';
+import type {
+  CreatePublicOrderResponse,
+  PublicMenuProduct,
+  PublicMenuResponse,
+  TableCallType,
+} from '../types/menu.ts';
+
+interface CartEntry {
+  key: string;
+  product: PublicMenuProduct;
+  quantity: number;
+  selectedOptionIds: string[];
+  selectedOptionsSummary: string | null;
+  unitPriceKz: number;
+}
+
+function buildCartEntryKey(productId: string, optionIds: readonly string[]): string {
+  if (optionIds.length === 0) return productId;
+  return `${productId}::${[...optionIds].sort().join('|')}`;
+}
+
+export function PublicMenuPage() {
+  const { slug = '' } = useParams<{ slug: string }>();
+  const [searchParams] = useSearchParams();
+  const {
+    token,
+    user,
+    isAuthenticated,
+    unreadNotificationsCount,
+    login,
+    register,
+    refreshNotifications,
+  } = useAuth();
+
+  const [menuData, setMenuData] = useState<PublicMenuResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string>('');
+  const [cart, setCart] = useState<Record<string, CartEntry>>({});
+  const [cartOpen, setCartOpen] = useState(false);
+  const [qrOpen, setQrOpen] = useState(false);
+  const [sharedCopied, setSharedCopied] = useState(false);
+  const [repeatLoadedSlug, setRepeatLoadedSlug] = useState<string | null>(null);
+
+  const mesaParam = (searchParams.get('mesa') ?? '').trim().slice(0, 40);
+  const [tableLabel, setTableLabel] = useState(mesaParam);
+  const [showTableServiceBar, setShowTableServiceBar] = useState(Boolean(mesaParam));
+  const [tableCallBusy, setTableCallBusy] = useState(false);
+  const [tableCallFeedback, setTableCallFeedback] = useState<string | null>(null);
+  const [tableCallError, setTableCallError] = useState<string | null>(null);
+
+  const [isFavorite, setIsFavorite] = useState(false);
+  const [favoriteBusy, setFavoriteBusy] = useState(false);
+
+  const [optionsModalProduct, setOptionsModalProduct] = useState<PublicMenuProduct | null>(null);
+  const [selectedOptionsByGroup, setSelectedOptionsByGroup] = useState<Record<string, string[]>>({});
+  const [optionsModalError, setOptionsModalError] = useState<string | null>(null);
+
+  const [checkoutTab, setCheckoutTab] = useState<'guest' | 'account'>('guest');
+  const [authMode, setAuthMode] = useState<'register' | 'login'>('register');
+  const [authName, setAuthName] = useState('');
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPhone, setAuthPhone] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [customerName, setCustomerName] = useState('');
+  const [customerPhone, setCustomerPhone] = useState('');
+  const [fulfillmentType, setFulfillmentType] = useState<FulfillmentType>(
+    mesaParam ? 'MESA' : 'ENTREGA',
+  );
+  const [deliveryAddress, setDeliveryAddress] = useState('');
+  const [customerLocation, setCustomerLocation] = useState<{
+    latitude: number;
+    longitude: number;
+  } | null>(null);
+  const [gpsLoading, setGpsLoading] = useState(false);
+  const [gpsError, setGpsError] = useState<string | null>(null);
+  const [notes, setNotes] = useState('');
+  const [submittingOrder, setSubmittingOrder] = useState(false);
+  const [orderError, setOrderError] = useState<string | null>(null);
+  const [orderResult, setOrderResult] = useState<CreatePublicOrderResponse | null>(null);
+  const [copiedMessage, setCopiedMessage] = useState(false);
+
+  useEffect(() => {
+    if (mesaParam) {
+      setTableLabel(mesaParam);
+      setShowTableServiceBar(true);
+      setFulfillmentType('MESA');
+    }
+  }, [mesaParam]);
+
+  useEffect(() => {
+    if (user) {
+      setCustomerName((prev) => prev || user.name);
+      if (user.phone) {
+        setCustomerPhone((prev) => prev || user.phone || '');
+      }
+    }
+  }, [user]);
+
+  const loadMenu = useCallback(async () => {
+    if (!slug) {
+      setLoadError('Cardápio não encontrado.');
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const data = await fetchPublicMenu(slug, token);
+      setMenuData(data);
+      setIsFavorite(Boolean(data.isFavorite));
+      if (!mesaParam && !data.settings.acceptsDelivery) {
+        setFulfillmentType((prev) => (prev === 'ENTREGA' ? 'RETIRADA' : prev));
+      }
+    } catch (err: unknown) {
+      setLoadError(
+        err instanceof ApiError
+          ? err.message
+          : 'Não foi possível carregar este cardápio digital.',
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [slug, token, mesaParam]);
+
+  useEffect(() => {
+    void loadMenu();
+  }, [loadMenu]);
+
+  useEffect(() => {
+    if (!menuData || repeatLoadedSlug === menuData.restaurant.slug) return;
+    const rawItemsParam = searchParams.get('itens');
+    if (!rawItemsParam) return;
+    const parsedItems = parseRepeatOrderItemsParam(rawItemsParam);
+    if (parsedItems.length === 0) return;
+
+    const availableProducts = new Map<string, PublicMenuProduct>();
+    for (const cat of menuData.categories) {
+      for (const prod of cat.products) {
+        if (prod.isAvailable && prod.optionsJson.length === 0) {
+          availableProducts.set(prod.id, prod);
+        }
+      }
+    }
+
+    const nextCart: Record<string, CartEntry> = {};
+    for (const entry of parsedItems) {
+      const matched = availableProducts.get(entry.productId);
+      if (matched) {
+        const unitPriceKz = getEffectiveProductPriceKz(matched.priceKz, matched.promoPriceKz);
+        nextCart[matched.id] = {
+          key: matched.id,
+          product: matched,
+          quantity: entry.quantity,
+          selectedOptionIds: [],
+          selectedOptionsSummary: null,
+          unitPriceKz,
+        };
+      }
+    }
+
+    setRepeatLoadedSlug(menuData.restaurant.slug);
+    if (Object.keys(nextCart).length > 0) {
+      setCart(nextCart);
+      setCartOpen(true);
+    }
+  }, [menuData, repeatLoadedSlug, searchParams]);
+
+  const cartItems = useMemo(() => Object.values(cart), [cart]);
+
+  const cartSummary = useMemo(() => {
+    let totalItems = 0;
+    let totalKz = 0;
+    for (const entry of cartItems) {
+      totalItems += entry.quantity;
+      totalKz += entry.unitPriceKz * entry.quantity;
+    }
+    return { totalItems, totalKz: Math.round(totalKz * 100) / 100 };
+  }, [cartItems]);
+
+  const qtyByProductId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const entry of cartItems) {
+      map.set(entry.product.id, (map.get(entry.product.id) ?? 0) + entry.quantity);
+    }
+    return map;
+  }, [cartItems]);
+
+  const activeDeliveryFeeKz = useMemo(() => {
+    if (
+      !menuData ||
+      fulfillmentType !== 'ENTREGA' ||
+      !menuData.settings.acceptsDelivery ||
+      menuData.settings.deliveryFeeKz == null
+    ) {
+      return 0;
+    }
+    return Math.max(0, menuData.settings.deliveryFeeKz);
+  }, [menuData, fulfillmentType]);
+
+  const grandTotalKz = useMemo(
+    () => Math.round((cartSummary.totalKz + activeDeliveryFeeKz) * 100) / 100,
+    [cartSummary.totalKz, activeDeliveryFeeKz],
+  );
+
+  function addEntryToCart(
+    product: PublicMenuProduct,
+    selectedOptionIds: string[] = [],
+    selectedOptionsSummary: string | null = null,
+    overrideUnitPriceKz?: number,
+  ): void {
+    if (!product.isAvailable) return;
+    setOrderResult(null);
+    setOrderError(null);
+    const key = buildCartEntryKey(product.id, selectedOptionIds);
+    const unitPriceKz =
+      overrideUnitPriceKz ?? getEffectiveProductPriceKz(product.priceKz, product.promoPriceKz);
+
+    setCart((prev) => {
+      const existing = prev[key];
+      const nextQty = existing ? Math.min(99, existing.quantity + 1) : 1;
+      return {
+        ...prev,
+        [key]: {
+          key,
+          product,
+          quantity: nextQty,
+          selectedOptionIds: [...selectedOptionIds].sort(),
+          selectedOptionsSummary,
+          unitPriceKz,
+        },
+      };
+    });
+  }
+
+  function handleProductAddClick(product: PublicMenuProduct): void {
+    if (!product.isAvailable) return;
+    if (product.optionsJson.length === 0) {
+      addEntryToCart(product);
+      return;
+    }
+
+    const initial: Record<string, string[]> = {};
+    for (const group of product.optionsJson) {
+      if (group.required && group.choices.length === 1) {
+        initial[group.id] = [group.choices[0].id];
+      } else {
+        initial[group.id] = [];
+      }
+    }
+    setSelectedOptionsByGroup(initial);
+    setOptionsModalError(null);
+    setOptionsModalProduct(product);
+  }
+
+  function handleToggleOptionChoice(group: ProductOptionGroup, choiceId: string): void {
+    setOptionsModalError(null);
+    setSelectedOptionsByGroup((prev) => {
+      const current = prev[group.id] ?? [];
+      if (group.maxSelect === 1) {
+        if (current.includes(choiceId) && !group.required) {
+          return { ...prev, [group.id]: [] };
+        }
+        return { ...prev, [group.id]: [choiceId] };
+      }
+
+      if (current.includes(choiceId)) {
+        return { ...prev, [group.id]: current.filter((id) => id !== choiceId) };
+      }
+
+      if (current.length >= group.maxSelect) {
+        setOptionsModalError(
+          `Pode escolher no máximo ${group.maxSelect} opções em "${group.name}".`,
+        );
+        return prev;
+      }
+
+      return { ...prev, [group.id]: [...current, choiceId] };
+    });
+  }
+
+  function computeModalUnitPrice(product: PublicMenuProduct): number {
+    const base = getEffectiveProductPriceKz(product.priceKz, product.promoPriceKz);
+    let delta = 0;
+    for (const group of product.optionsJson) {
+      const picked = selectedOptionsByGroup[group.id] ?? [];
+      for (const choice of group.choices) {
+        if (picked.includes(choice.id)) {
+          delta += choice.priceDeltaKz;
+        }
+      }
+    }
+    return Math.round((base + delta) * 100) / 100;
+  }
+
+  function handleConfirmOptionsModal(): void {
+    if (!optionsModalProduct) return;
+    const optionIds: string[] = [];
+    const optionNames: string[] = [];
+
+    for (const group of optionsModalProduct.optionsJson) {
+      const picked = selectedOptionsByGroup[group.id] ?? [];
+      if (group.required && picked.length === 0) {
+        setOptionsModalError(`Escolha uma opção obrigatória em "${group.name}".`);
+        return;
+      }
+      for (const choice of group.choices) {
+        if (picked.includes(choice.id)) {
+          optionIds.push(choice.id);
+          optionNames.push(choice.name);
+        }
+      }
+    }
+
+    const unitPriceKz = computeModalUnitPrice(optionsModalProduct);
+    addEntryToCart(
+      optionsModalProduct,
+      optionIds,
+      optionNames.length > 0 ? optionNames.join(', ') : null,
+      unitPriceKz,
+    );
+    setOptionsModalProduct(null);
+    setOptionsModalError(null);
+  }
+
+  function updateQuantity(entryKey: string, delta: number): void {
+    setCart((prev) => {
+      const existing = prev[entryKey];
+      if (!existing) return prev;
+      const nextQty = existing.quantity + delta;
+      if (nextQty <= 0) {
+        const copy = { ...prev };
+        delete copy[entryKey];
+        return copy;
+      }
+      return {
+        ...prev,
+        [entryKey]: { ...existing, quantity: Math.min(99, nextQty) },
+      };
+    });
+  }
+
+  async function handleTableCall(callType: TableCallType): Promise<void> {
+    if (!menuData) return;
+    const trimmedTable = tableLabel.trim();
+    if (!trimmedTable) {
+      setTableCallError('Indique o número da sua mesa antes de chamar a equipa.');
+      return;
+    }
+
+    setTableCallBusy(true);
+    setTableCallError(null);
+    setTableCallFeedback(null);
+    try {
+      await postPublicTableCall(menuData.restaurant.slug, {
+        tableLabel: trimmedTable,
+        callType,
+      });
+      setTableCallFeedback(
+        callType === 'PEDIR_CONTA'
+          ? `Pedido de conta enviado para a Mesa ${trimmedTable}.`
+          : `Empregado chamado para a Mesa ${trimmedTable}.`,
+      );
+    } catch (err: unknown) {
+      setTableCallError(
+        err instanceof ApiError ? err.message : 'Não foi possível enviar a chamada de mesa.',
+      );
+    } finally {
+      setTableCallBusy(false);
+    }
+  }
+
+  async function handleToggleFavorite(): Promise<void> {
+    if (!menuData || !token || favoriteBusy) return;
+    setFavoriteBusy(true);
+    const nextState = !isFavorite;
+    setIsFavorite(nextState);
+    try {
+      if (nextState) {
+        await postAddFavoriteRestaurant(token, menuData.restaurant.id);
+      } else {
+        await deleteFavoriteRestaurant(token, menuData.restaurant.id);
+      }
+    } catch {
+      setIsFavorite(!nextState);
+    } finally {
+      setFavoriteBusy(false);
+    }
+  }
+
+  async function handleInlineAuth(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    setAuthError(null);
+
+    if (authMode === 'login') {
+      const parsed = loginSchema.safeParse({ email: authEmail, password: authPassword });
+      if (!parsed.success) {
+        setAuthError(parsed.error.issues[0]?.message ?? 'Credenciais inválidas.');
+        return;
+      }
+      setAuthSubmitting(true);
+      try {
+        const loggedUser = await login(parsed.data);
+        setCustomerName(loggedUser.name);
+        if (loggedUser.phone) setCustomerPhone(loggedUser.phone);
+      } catch (err: unknown) {
+        setAuthError(err instanceof ApiError ? err.message : 'Erro ao iniciar sessão.');
+      } finally {
+        setAuthSubmitting(false);
+      }
+      return;
+    }
+
+    const parsed = registerSchema.safeParse({
+      name: authName,
+      email: authEmail,
+      phone: authPhone.trim() || undefined,
+      password: authPassword,
+    });
+    if (!parsed.success) {
+      setAuthError(parsed.error.issues[0]?.message ?? 'Verifique os dados de registo.');
+      return;
+    }
+    setAuthSubmitting(true);
+    try {
+      const createdUser = await register(parsed.data);
+      setCustomerName(createdUser.name);
+      if (createdUser.phone) setCustomerPhone(createdUser.phone);
+    } catch (err: unknown) {
+      setAuthError(err instanceof ApiError ? err.message : 'Erro ao criar conta.');
+    } finally {
+      setAuthSubmitting(false);
+    }
+  }
+
+  function handleCaptureCustomerGps(): void {
+    setGpsError(null);
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+      setGpsError('O seu navegador não suporta partilha de GPS.');
+      return;
+    }
+    setGpsLoading(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setCustomerLocation({
+          latitude: Number(pos.coords.latitude.toFixed(6)),
+          longitude: Number(pos.coords.longitude.toFixed(6)),
+        });
+        setGpsLoading(false);
+      },
+      () => {
+        setGpsError('Não foi possível obter a localização GPS. Escreva a morada ou referência.');
+        setGpsLoading(false);
+      },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 },
+    );
+  }
+
+  async function handleSubmitOrder(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    if (!menuData || cartItems.length === 0) return;
+    if (!menuData.settings.isOpenNow) {
+      setOrderError('Este estabelecimento encontra-se em pausa de pedidos neste momento.');
+      return;
+    }
+    if (fulfillmentType === 'MESA' && !tableLabel.trim()) {
+      setOrderError('Indique o número da sua mesa antes de concluir o pedido.');
+      return;
+    }
+
+    setOrderError(null);
+    const parsed = createPublicOrderSchema.safeParse({
+      customerName,
+      customerPhone: customerPhone.trim() || null,
+      fulfillmentType,
+      tableLabel: fulfillmentType === 'MESA' ? tableLabel.trim() || null : null,
+      deliveryAddress: fulfillmentType === 'MESA' ? null : deliveryAddress.trim() || null,
+      customerLocation: fulfillmentType === 'ENTREGA' ? customerLocation : null,
+      notes: notes.trim() || null,
+      items: cartItems.map((entry) => ({
+        productId: entry.product.id,
+        quantity: entry.quantity,
+        ...(entry.selectedOptionIds.length > 0
+          ? { selectedOptionIds: entry.selectedOptionIds }
+          : {}),
+      })),
+    });
+
+    if (!parsed.success) {
+      setOrderError(parsed.error.issues[0]?.message ?? 'Verifique os dados do pedido.');
+      return;
+    }
+
+    setSubmittingOrder(true);
+    try {
+      const res = await postPublicOrder(token ?? null, menuData.restaurant.slug, parsed.data);
+      setOrderResult(res);
+      setCart({});
+      setNotes('');
+      setCustomerLocation(null);
+      if (token) {
+        void refreshNotifications();
+      }
+    } catch (err: unknown) {
+      setOrderError(
+        err instanceof ApiError ? err.message : 'Erro ao registar o pedido. Tente novamente.',
+      );
+    } finally {
+      setSubmittingOrder(false);
+    }
+  }
+
+  async function handleShareCurrentMenu(): Promise<void> {
+    if (!menuData) return;
+    const url = `${window.location.origin}/menu/${menuData.restaurant.slug}`;
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: `${menuData.restaurant.name} — Cardápio Digital`,
+          text: `Veja o cardápio de ${menuData.restaurant.name} no FlowMenu.`,
+          url,
+        });
+        return;
+      } catch {
+        // Fallback to clipboard copy
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      setSharedCopied(true);
+      window.setTimeout(() => setSharedCopied(false), 2200);
+    } catch {
+      setSharedCopied(false);
+    }
+  }
+
+  async function handleCopyWhatsappMessage(): Promise<void> {
+    if (!orderResult) return;
+    try {
+      await navigator.clipboard.writeText(orderResult.whatsappMessage);
+      setCopiedMessage(true);
+      window.setTimeout(() => setCopiedMessage(false), 2000);
+    } catch {
+      setCopiedMessage(false);
+    }
+  }
+
+  const filteredCategories = useMemo(() => {
+    if (!menuData) return [];
+    const term = searchQuery.trim().toLowerCase();
+    return menuData.categories
+      .filter((cat) => !selectedCategoryId || cat.id === selectedCategoryId)
+      .map((cat) => ({
+        ...cat,
+        products: term
+          ? cat.products.filter(
+              (p) =>
+                p.name.toLowerCase().includes(term) ||
+                (p.description?.toLowerCase().includes(term) ?? false),
+            )
+          : cat.products,
+      }))
+      .filter((cat) => cat.products.length > 0);
+  }, [menuData, searchQuery, selectedCategoryId]);
+
+  const featuredProducts = useMemo(() => {
+    if (!menuData || searchQuery.trim() || selectedCategoryId) return [];
+    return menuData.categories.flatMap((cat) =>
+      cat.products.filter((p) => p.isFeatured && p.isAvailable),
+    );
+  }, [menuData, searchQuery, selectedCategoryId]);
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-[#F4F6F5] flex items-center justify-center p-6">
+        <div className="bg-white border border-[#DDE4E0] rounded-xl px-6 py-5 text-sm font-medium text-[#475850]">
+          A carregar cardápio digital...
+        </div>
+      </div>
+    );
+  }
+
+  if (loadError || !menuData) {
+    return (
+      <div className="min-h-screen bg-[#F4F6F5] flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white border border-[#DDE4E0] rounded-2xl p-8 text-center space-y-4">
+          <div className="mx-auto w-12 h-12 rounded-xl bg-[#F4F6F5] flex items-center justify-center text-[#0B3B2B]">
+            <UtensilsCrossed className="w-6 h-6" />
+          </div>
+          <h1 className="text-xl font-bold text-[#0F1F18]">Cardápio indisponível</h1>
+          <p className="text-sm text-[#556960]">
+            {loadError ?? 'Não foi possível localizar este estabelecimento.'}
+          </p>
+          <Link
+            to="/"
+            className="inline-flex items-center justify-center px-5 py-2.5 text-sm font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-lg"
+          >
+            Voltar ao FlowMenu
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  const { restaurant, theme, settings, categories } = menuData;
+  const primaryFg = getContrastTextColor(theme.primaryColor);
+  const accentFg = getContrastTextColor(theme.accentColor);
+  const surfaceFg = getContrastTextColor(theme.surfaceColor);
+
+  const fontClass =
+    theme.fontPreset === 'serif-editorial'
+      ? 'font-serif'
+      : theme.fontPreset === 'dm-sans'
+        ? 'font-sans'
+        : 'font-sans tracking-tight';
+
+  const safeInstagram =
+    settings.instagramUrl && isSafeHttpUrl(settings.instagramUrl) ? settings.instagramUrl : null;
+  const safeFacebook =
+    settings.facebookUrl && isSafeHttpUrl(settings.facebookUrl) ? settings.facebookUrl : null;
+  const directionsUrl = buildGoogleMapsDirectionsUrl({
+    googleMapsUrl: settings.googleMapsUrl,
+    latitude: settings.latitude,
+    longitude: settings.longitude,
+    address: settings.address,
+    neighborhood: settings.neighborhood,
+    city: settings.city,
+    name: restaurant.name,
+  });
+
+  const fullLocationLabel = [settings.address, settings.neighborhood, settings.city]
+    .filter((v): v is string => Boolean(v && v.trim()))
+    .join(', ');
+
+  return (
+    <div
+      className={`min-h-screen pb-24 ${fontClass}`}
+      style={{ backgroundColor: theme.surfaceColor, color: surfaceFg }}
+    >
+      {theme.showCoverImage && restaurant.coverUrl && (
+        <div className="h-44 sm:h-60 w-full bg-black/10 overflow-hidden">
+          <img
+            src={restaurant.coverUrl}
+            alt={`Capa de ${restaurant.name}`}
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover"
+          />
+        </div>
+      )}
+
+      <header
+        className="border-b border-black/10"
+        style={{ backgroundColor: theme.primaryColor, color: primaryFg }}
+      >
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-4 min-w-0">
+            {restaurant.logoUrl ? (
+              <img
+                src={restaurant.logoUrl}
+                alt={`Logótipo de ${restaurant.name}`}
+                referrerPolicy="no-referrer"
+                className="w-16 h-16 rounded-2xl border border-white/20 object-cover shrink-0 bg-white"
+              />
+            ) : (
+              <div className="w-16 h-16 rounded-2xl border border-white/20 bg-white/15 flex items-center justify-center font-bold text-xl shrink-0">
+                {restaurant.name.slice(0, 2).toUpperCase()}
+              </div>
+            )}
+
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h1 className="text-2xl sm:text-3xl font-extrabold leading-tight">
+                  {restaurant.name}
+                </h1>
+                <span
+                  className={`text-xs font-semibold px-2.5 py-0.5 rounded-md ${
+                    settings.isOpenNow
+                      ? 'bg-white/15 text-white'
+                      : 'bg-[#FEF3C7] text-[#92400E]'
+                  }`}
+                >
+                  {settings.isOpenNow ? 'Aberto' : 'Em Pausa'}
+                </span>
+              </div>
+              {restaurant.description && (
+                <p className="text-sm opacity-90 max-w-2xl leading-relaxed">
+                  {restaurant.description}
+                </p>
+              )}
+              <div className="pt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs opacity-85">
+                {fullLocationLabel && (
+                  <span className="inline-flex items-center gap-1">
+                    <MapPin className="w-3.5 h-3.5 shrink-0" />
+                    <span>{fullLocationLabel}</span>
+                  </span>
+                )}
+                {settings.openingHours && (
+                  <span className="inline-flex items-center gap-1">
+                    <Clock className="w-3.5 h-3.5 shrink-0" />
+                    <span>{settings.openingHours}</span>
+                  </span>
+                )}
+                {settings.estimatedPrepMinutes != null && (
+                  <span className="inline-flex items-center gap-1">
+                    <Utensils className="w-3.5 h-3.5 shrink-0" />
+                    <span>Preparação ~{settings.estimatedPrepMinutes} min</span>
+                  </span>
+                )}
+                {settings.acceptsDelivery && settings.deliveryFeeKz != null && (
+                  <span className="inline-flex items-center gap-1">
+                    <Truck className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {settings.deliveryFeeKz === 0
+                        ? 'Entrega grátis'
+                        : `Taxa entrega: ${formatKz(settings.deliveryFeeKz)}`}
+                    </span>
+                  </span>
+                )}
+                {settings.phone && (
+                  <span className="inline-flex items-center gap-1">
+                    <Phone className="w-3.5 h-3.5 shrink-0" />
+                    <span>{settings.phone}</span>
+                  </span>
+                )}
+                {menuData.reviewsSummary.average !== null && menuData.reviewsSummary.count > 0 && (
+                  <span className="inline-flex items-center gap-1 font-mono font-bold">
+                    <Star className="w-3.5 h-3.5 fill-[#FBBF24] text-[#FBBF24]" />
+                    <span>{menuData.reviewsSummary.average.toFixed(1)}</span>
+                    <span className="font-normal opacity-80">
+                      ({menuData.reviewsSummary.count})
+                    </span>
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-center">
+            {isAuthenticated && (
+              <button
+                type="button"
+                onClick={() => void handleToggleFavorite()}
+                disabled={favoriteBusy}
+                aria-pressed={isFavorite}
+                className="px-3 py-2 text-xs font-semibold rounded-lg bg-white/15 hover:bg-white/25 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Heart className={`w-3.5 h-3.5 ${isFavorite ? 'fill-[#F87171] text-[#F87171]' : ''}`} />
+                <span>{isFavorite ? 'Favorito' : 'Guardar'}</span>
+              </button>
+            )}
+
+            {directionsUrl && (
+              <a
+                href={directionsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-2 text-xs font-semibold rounded-lg bg-white/15 hover:bg-white/25 transition-colors inline-flex items-center gap-1.5"
+              >
+                <MapPin className="w-3.5 h-3.5" />
+                <span>Como Chegar</span>
+              </a>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setQrOpen(true)}
+              className="px-3 py-2 text-xs font-semibold rounded-lg bg-white/15 hover:bg-white/25 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <QrCode className="w-3.5 h-3.5" />
+              <span>Ler QR</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleShareCurrentMenu()}
+              className="px-3 py-2 text-xs font-semibold rounded-lg bg-white/15 hover:bg-white/25 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              {sharedCopied ? <Check className="w-3.5 h-3.5" /> : <Share2 className="w-3.5 h-3.5" />}
+              <span>{sharedCopied ? 'Link Copiado' : 'Partilhar'}</span>
+            </button>
+
+            {isAuthenticated ? (
+              <Link
+                to="/meus-pedidos"
+                className="px-3 py-2 text-xs font-semibold rounded-lg bg-white/15 hover:bg-white/25 transition-colors inline-flex items-center gap-1.5"
+              >
+                <Bell className="w-3.5 h-3.5" />
+                <span>Os Meus Pedidos</span>
+                {unreadNotificationsCount > 0 && (
+                  <span className="font-mono font-bold">({unreadNotificationsCount})</span>
+                )}
+              </Link>
+            ) : (
+              <Link
+                to={`/entrar?tipo=cliente&redirect=${encodeURIComponent(`/menu/${restaurant.slug}`)}`}
+                className="px-3 py-2 text-xs font-semibold rounded-lg bg-white/15 hover:bg-white/25 transition-colors inline-flex items-center gap-1.5"
+              >
+                <Bell className="w-3.5 h-3.5" />
+                <span>Entrar / Alertas</span>
+              </Link>
+            )}
+            {safeInstagram && (
+              <a
+                href={safeInstagram}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-2 text-xs font-semibold rounded-lg bg-white/15 hover:bg-white/25 transition-colors inline-flex items-center gap-1"
+              >
+                <span>Instagram</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+            {safeFacebook && (
+              <a
+                href={safeFacebook}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-2 text-xs font-semibold rounded-lg bg-white/15 hover:bg-white/25 transition-colors inline-flex items-center gap-1"
+              >
+                <span>Facebook</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => setCartOpen(true)}
+              className="hidden sm:inline-flex items-center gap-2 px-4 py-2.5 text-sm font-bold rounded-xl cursor-pointer transition-opacity hover:opacity-95"
+              style={{ backgroundColor: theme.accentColor, color: accentFg }}
+            >
+              <ShoppingBag className="w-4 h-4" />
+              <span className="tabular-nums">
+                Pedido ({cartSummary.totalItems})
+              </span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div className="sticky top-0 z-20 border-b border-black/10 backdrop-blur-md bg-white/90 text-[#0F1F18]">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-3 space-y-2.5">
+          <div className="relative">
+            <label htmlFor="public-menu-search" className="sr-only">
+              Pesquisar pratos ou bebidas
+            </label>
+            <Search className="w-4 h-4 text-[#556960] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              id="public-menu-search"
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Pesquisar pratos, bebidas ou ingredientes..."
+              className="w-full pl-10 pr-4 py-2 text-sm bg-[#F4F6F5] border border-[#DDE4E0] rounded-xl focus:outline-2 focus:outline-[#16A34A]"
+            />
+          </div>
+
+          {categories.length > 0 && (
+            <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+              <button
+                type="button"
+                onClick={() => setSelectedCategoryId('')}
+                className="px-3.5 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer transition-colors border"
+                style={
+                  selectedCategoryId === ''
+                    ? {
+                        backgroundColor: theme.primaryColor,
+                        color: primaryFg,
+                        borderColor: theme.primaryColor,
+                      }
+                    : {
+                        backgroundColor: '#FFFFFF',
+                        color: '#2A3B33',
+                        borderColor: '#DDE4E0',
+                      }
+                }
+              >
+                Todos
+              </button>
+              {categories.map((cat) => {
+                const active = selectedCategoryId === cat.id;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setSelectedCategoryId(cat.id)}
+                    className="px-3.5 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer transition-colors border"
+                    style={
+                      active
+                        ? {
+                            backgroundColor: theme.primaryColor,
+                            color: primaryFg,
+                            borderColor: theme.primaryColor,
+                          }
+                        : {
+                            backgroundColor: '#FFFFFF',
+                            color: '#2A3B33',
+                            borderColor: '#DDE4E0',
+                          }
+                    }
+                  >
+                    {cat.name}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <main className="max-w-5xl mx-auto px-4 sm:px-6 py-8 space-y-8">
+        {!settings.isOpenNow && (
+          <div
+            role="status"
+            className="p-4 rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E] flex items-start gap-3"
+          >
+            <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
+            <div className="text-xs sm:text-sm space-y-0.5">
+              <p className="font-bold">Estabelecimento em pausa temporária de pedidos</p>
+              <p>
+                Pode consultar livremente os pratos e preços, mas os novos pedidos encontram-se temporariamente suspensos pelo restaurante.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Table Quick Actions (?mesa= or toggle) */}
+        {showTableServiceBar ? (
+          <section
+            aria-label="Atendimento na Mesa"
+            className="bg-white text-[#0F1F18] border border-black/10 rounded-2xl p-4 sm:p-5 space-y-3"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <Utensils className="w-4 h-4 text-[#16A34A]" />
+                <span className="text-sm font-bold">Atendimento na Mesa</span>
+                <div className="inline-flex items-center gap-1.5">
+                  <label htmlFor="public-table-label" className="text-xs text-[#556960]">
+                    Mesa:
+                  </label>
+                  <input
+                    id="public-table-label"
+                    type="text"
+                    value={tableLabel}
+                    onChange={(e) => {
+                      setTableLabel(e.target.value);
+                      setTableCallError(null);
+                    }}
+                    placeholder="Ex.: 04"
+                    className="w-24 px-2.5 py-1 text-xs font-mono font-bold border border-[#DDE4E0] rounded-lg bg-[#F8FAF9] focus:outline-2 focus:outline-[#16A34A]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={tableCallBusy}
+                  onClick={() => void handleTableCall('CHAMAR_EMPREGADO')}
+                  className="px-3.5 py-2 text-xs font-bold rounded-xl bg-[#0B3B2B] hover:bg-[#104E3A] text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <BellRing className="w-3.5 h-3.5" />
+                  <span>Chamar Empregado</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={tableCallBusy}
+                  onClick={() => void handleTableCall('PEDIR_CONTA')}
+                  className="px-3.5 py-2 text-xs font-bold rounded-xl bg-[#F4F6F5] hover:bg-[#E7ECEA] text-[#0B3B2B] border border-[#DDE4E0] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <Receipt className="w-3.5 h-3.5" />
+                  <span>Pedir a Conta</span>
+                </button>
+              </div>
+            </div>
+
+            {tableCallFeedback && (
+              <p className="text-xs font-semibold text-[#15803D]">{tableCallFeedback}</p>
+            )}
+            {tableCallError && (
+              <p role="alert" className="text-xs font-semibold text-[#DC2626]">
+                {tableCallError}
+              </p>
+            )}
+          </section>
+        ) : (
+          <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-white/80 text-[#0F1F18] border border-black/10 text-xs">
+            <span>Está sentado numa mesa do restaurante?</span>
+            <button
+              type="button"
+              onClick={() => {
+                setShowTableServiceBar(true);
+                setFulfillmentType('MESA');
+              }}
+              className="font-bold text-[#0B3B2B] hover:underline cursor-pointer shrink-0"
+            >
+              Chamar empregado ou pedir conta →
+            </button>
+          </div>
+        )}
+
+        {/* Loyalty Banner */}
+        {settings.loyaltyEnabled && (
+          <section
+            aria-label="Programa de Fidelidade"
+            className="bg-white text-[#0F1F18] border border-black/10 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-[#F0FDF4] text-[#16A34A] flex items-center justify-center shrink-0">
+                <Award className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <p className="text-sm font-bold">
+                  Cartão de Fidelidade — {settings.loyaltyTargetOrders} pedidos = Prémio
+                </p>
+                <p className="text-xs text-[#475850]">
+                  {settings.loyaltyRewardText?.trim() ||
+                    'Prato ou bebida de oferta no próximo pedido'}
+                </p>
+                {menuData.loyalty && (
+                  <p className="text-xs font-semibold text-[#15803D] pt-0.5">
+                    {menuData.loyalty.rewardReady
+                      ? `Tem ${menuData.loyalty.stampsCount}/${menuData.loyalty.targetOrders} carimbos! O seu prémio está pronto a resgatar no balcão ou com o restaurante.`
+                      : `Os seus carimbos: ${menuData.loyalty.stampsCount}/${menuData.loyalty.targetOrders} · faltam ${menuData.loyalty.remainingOrders} ${menuData.loyalty.remainingOrders === 1 ? 'pedido concluído' : 'pedidos concluídos'}.`}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {isAuthenticated && menuData.loyalty ? (
+              <div className="w-full sm:w-44 shrink-0 space-y-1">
+                <div className="flex justify-between text-xs font-mono font-bold tabular-nums text-[#0B3B2B]">
+                  <span>{menuData.loyalty.stampsCount} carimbos</span>
+                  <span>{menuData.loyalty.targetOrders}</span>
+                </div>
+                <div className="h-2 rounded-full bg-[#E7ECEA] overflow-hidden">
+                  <div
+                    className="h-full bg-[#16A34A] rounded-full transition-all"
+                    style={{ width: `${menuData.loyalty.progressPercent}%` }}
+                  />
+                </div>
+              </div>
+            ) : (
+              <Link
+                to={`/entrar?tipo=cliente&redirect=${encodeURIComponent(`/menu/${restaurant.slug}`)}`}
+                className="px-3.5 py-2 rounded-xl text-xs font-bold text-[#0B3B2B] bg-[#F0FDF4] hover:bg-[#DCFCE7] border border-[#BBF7D0] shrink-0 text-center"
+              >
+                Entrar para Acumular Carimbos
+              </Link>
+            )}
+          </section>
+        )}
+
+        {featuredProducts.length > 0 && (
+          <section className="space-y-4">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4" style={{ color: theme.accentColor }} />
+              <h2 className="text-lg font-bold">Destaques da Casa</h2>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {featuredProducts.map((prod) => (
+                <PublicProductCard
+                  key={`feat-${prod.id}`}
+                  product={prod}
+                  qty={qtyByProductId.get(prod.id) ?? 0}
+                  accentColor={theme.accentColor}
+                  accentFg={accentFg}
+                  onAdd={() => handleProductAddClick(prod)}
+                  onChangeQty={(delta) => updateQuantity(prod.id, delta)}
+                />
+              ))}
+            </div>
+          </section>
+        )}
+
+        {filteredCategories.length === 0 ? (
+          <div className="bg-white text-[#0F1F18] border border-[#DDE4E0] rounded-2xl p-10 text-center space-y-2">
+            <p className="text-base font-bold">Nenhum item encontrado</p>
+            <p className="text-sm text-[#556960]">
+              {categories.length === 0
+                ? 'Este cardápio ainda não tem produtos disponíveis.'
+                : 'Experimente outro termo de pesquisa ou seleccione outra categoria.'}
+            </p>
+          </div>
+        ) : (
+          filteredCategories.map((cat) => (
+            <section key={cat.id} className="space-y-4">
+              <div className="border-b border-black/10 pb-2">
+                <h2 className="text-xl font-extrabold">{cat.name}</h2>
+                {cat.description && (
+                  <p className="text-xs opacity-75 mt-0.5">{cat.description}</p>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {cat.products.map((prod) => (
+                  <PublicProductCard
+                    key={prod.id}
+                    product={prod}
+                    qty={qtyByProductId.get(prod.id) ?? 0}
+                    accentColor={theme.accentColor}
+                    accentFg={accentFg}
+                    onAdd={() => handleProductAddClick(prod)}
+                    onChangeQty={(delta) => updateQuantity(prod.id, delta)}
+                  />
+                ))}
+              </div>
+            </section>
+          ))
+        )}
+
+        {menuData.reviewsSummary.recent.length > 0 && (
+          <section className="space-y-4 pt-4 border-t border-black/10">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-lg font-extrabold">Avaliações de Clientes</h2>
+              {menuData.reviewsSummary.average !== null && (
+                <span className="inline-flex items-center gap-1.5 text-sm font-mono font-bold">
+                  <Star className="w-4 h-4 fill-[#F59E0B] text-[#F59E0B]" />
+                  <span>{menuData.reviewsSummary.average.toFixed(1)}</span>
+                  <span className="text-xs font-normal opacity-75">
+                    ({menuData.reviewsSummary.count} avaliações)
+                  </span>
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {menuData.reviewsSummary.recent.map((rev) => (
+                <article
+                  key={rev.id}
+                  className="bg-white text-[#0F1F18] border border-black/10 rounded-xl p-4 space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-bold">{rev.authorName}</span>
+                    <span className="font-mono font-bold text-[#B45309]">
+                      {'★'.repeat(rev.rating)}
+                      <span className="text-[#CBD5D0]">{'★'.repeat(5 - rev.rating)}</span>
+                    </span>
+                  </div>
+                  {rev.tag && (
+                    <p className="text-[11px] font-semibold text-[#15803D]">{rev.tag}</p>
+                  )}
+                  {rev.comment && <p className="text-xs text-[#475850]">{rev.comment}</p>}
+                </article>
+              ))}
+            </div>
+          </section>
+        )}
+
+        <footer className="pt-8 border-t border-black/10 text-xs opacity-80 flex flex-col sm:flex-row items-center justify-between gap-3">
+          <span>{restaurant.name} · Cardápio Digital</span>
+          <div className="flex flex-wrap items-center gap-4">
+            <PWAInstallButton variant="subtle" label="Instalar App" />
+            <span>
+              Plataforma{' '}
+              <Link to="/" className="underline font-semibold">
+                FlowMenu
+              </Link>{' '}
+              (FlowBusiness)
+            </span>
+          </div>
+        </footer>
+      </main>
+
+      {cartSummary.totalItems > 0 && (
+        <div className="fixed bottom-0 left-0 right-0 z-30 p-3 bg-white/95 backdrop-blur-md border-t border-[#DDE4E0] sm:hidden">
+          <button
+            type="button"
+            onClick={() => setCartOpen(true)}
+            className="w-full h-12 px-5 rounded-xl font-bold text-sm flex items-center justify-between cursor-pointer"
+            style={{ backgroundColor: theme.accentColor, color: accentFg }}
+          >
+            <span className="inline-flex items-center gap-2">
+              <ShoppingBag className="w-4 h-4" />
+              <span className="tabular-nums">Ver Pedido ({cartSummary.totalItems})</span>
+            </span>
+            <span className="font-mono tabular-nums">{formatKz(cartSummary.totalKz)}</span>
+          </button>
+        </div>
+      )}
+
+      {cartOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="cart-drawer-title"
+          className="fixed inset-0 z-50 bg-black/50 flex justify-end"
+        >
+          <div className="w-full max-w-lg bg-white text-[#0F1F18] h-full flex flex-col shadow-xl">
+            <div className="px-6 py-4 border-b border-[#DDE4E0] flex items-center justify-between gap-4">
+              <div>
+                <h2 id="cart-drawer-title" className="text-lg font-bold">
+                  {orderResult ? 'Pedido Registado' : 'O Seu Pedido'}
+                </h2>
+                <p className="text-xs text-[#556960]">{restaurant.name}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCartOpen(false)}
+                aria-label="Fechar carrinho"
+                className="p-2 rounded-lg text-[#556960] hover:bg-[#F4F6F5] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-6 space-y-6">
+              {orderResult ? (
+                <div className="space-y-5">
+                  <div className="bg-[#F0FDF4] border border-[#BBF7D0] rounded-xl p-4 space-y-1">
+                    <p className="text-sm font-bold text-[#166534]">
+                      Pedido #{orderResult.order.orderNumber} confirmado
+                    </p>
+                    <p className="text-xs text-[#166534]">
+                      {orderResult.order.fulfillmentType
+                        ? `${FULFILLMENT_LABELS[orderResult.order.fulfillmentType]} · `
+                        : ''}
+                      O restaurante já recebeu os detalhes. Conclua o envio pelo WhatsApp abaixo.
+                    </p>
+                  </div>
+
+                  <div className="border border-[#DDE4E0] rounded-xl p-4 space-y-3">
+                    <ul className="divide-y divide-[#EEF2F0] text-sm">
+                      {orderResult.order.items.map((item) => (
+                        <li key={item.id} className="py-2 flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <p>
+                              <strong className="font-mono tabular-nums">{item.quantity}x</strong>{' '}
+                              {item.productName}
+                            </p>
+                            {item.selectedOptionsSummary && (
+                              <p className="text-xs text-[#556960]">
+                                {item.selectedOptionsSummary}
+                              </p>
+                            )}
+                          </div>
+                          <span className="font-mono font-semibold tabular-nums shrink-0">
+                            {formatKz(item.subtotalKz)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                    {orderResult.order.tableLabel && (
+                      <p className="text-xs font-semibold text-[#0B3B2B]">
+                        Mesa: {orderResult.order.tableLabel}
+                      </p>
+                    )}
+                    {orderResult.order.deliveryFeeKz && orderResult.order.deliveryFeeKz > 0 ? (
+                      <div className="pt-2 border-t border-[#E9EEEC] flex items-center justify-between text-xs text-[#475850]">
+                        <span>Taxa de entrega</span>
+                        <span className="font-mono font-semibold tabular-nums">
+                          {formatKz(orderResult.order.deliveryFeeKz)}
+                        </span>
+                      </div>
+                    ) : null}
+                    <div className="pt-2 border-t border-[#E9EEEC] flex items-center justify-between font-bold">
+                      <span>Total</span>
+                      <span className="font-mono tabular-nums text-base">
+                        {formatKz(orderResult.order.totalKz)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {orderResult.whatsappUrl ? (
+                      <a
+                        href={orderResult.whatsappUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full h-12 px-5 rounded-xl font-bold text-sm text-white bg-[#16A34A] hover:bg-[#15803D] flex items-center justify-center gap-2 transition-colors"
+                      >
+                        <MessageCircle className="w-5 h-5" />
+                        <span>Enviar Pedido no WhatsApp</span>
+                      </a>
+                    ) : (
+                      <p className="text-xs text-[#556960]">
+                        Número WhatsApp não configurado neste estabelecimento. Copie o resumo abaixo.
+                      </p>
+                    )}
+
+                    {orderResult.order.hasCustomerAccount ? (
+                      <Link
+                        to="/meus-pedidos"
+                        onClick={() => setCartOpen(false)}
+                        className="w-full h-11 px-4 rounded-xl text-sm font-bold text-white bg-[#0B3B2B] hover:bg-[#104E3A] flex items-center justify-center gap-2"
+                      >
+                        <Bell className="w-4 h-4" />
+                        <span>Acompanhar Estado e Alertas</span>
+                      </Link>
+                    ) : (
+                      <div className="p-3.5 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-xs text-[#92400E] space-y-2">
+                        <p className="font-semibold">
+                          Pedido enviado sem conta (acompanhamento limitado)
+                        </p>
+                        <p className="leading-relaxed">
+                          Como pediu sem sessão iniciada, não receberá alertas automáticos na aplicação quando o restaurante actualizar o estado. Utilize o WhatsApp para acompanhar ou crie uma conta gratuita para próximos pedidos.
+                        </p>
+                        <Link
+                          to={`/entrar?modo=registar&tipo=cliente&redirect=${encodeURIComponent('/meus-pedidos')}`}
+                          onClick={() => setCartOpen(false)}
+                          className="inline-block font-bold underline"
+                        >
+                          Criar conta gratuita para receber alertas
+                        </Link>
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyWhatsappMessage()}
+                      className="w-full h-11 px-4 rounded-xl text-sm font-semibold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] border border-[#DDE4E0] flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      {copiedMessage ? (
+                        <>
+                          <Check className="w-4 h-4 text-[#16A34A]" />
+                          <span className="text-[#16A34A]">Resumo Copiado</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-4 h-4" />
+                          <span>Copiar Resumo do Pedido</span>
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOrderResult(null);
+                        setCartOpen(false);
+                      }}
+                      className="w-full py-2.5 text-xs font-semibold text-[#556960] hover:text-[#0F1F18] cursor-pointer"
+                    >
+                      Voltar ao Cardápio
+                    </button>
+                  </div>
+                </div>
+              ) : cartItems.length === 0 ? (
+                <div className="py-12 text-center space-y-2">
+                  <ShoppingBag className="w-8 h-8 text-[#788A81] mx-auto" />
+                  <p className="text-sm font-bold text-[#0F1F18]">O seu pedido está vazio</p>
+                  <p className="text-xs text-[#556960]">
+                    Seleccione pratos e bebidas do cardápio para enviar ao restaurante.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <ul className="divide-y divide-[#EEF2F0]">
+                    {cartItems.map((entry) => (
+                      <li key={entry.key} className="py-3.5 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-[#0F1F18] truncate">
+                            {entry.product.name}
+                          </p>
+                          {entry.selectedOptionsSummary && (
+                            <p className="text-xs text-[#475850]">
+                              {entry.selectedOptionsSummary}
+                            </p>
+                          )}
+                          <p className="text-xs font-mono tabular-nums text-[#556960]">
+                            {formatKz(entry.unitPriceKz)} un. · Subtotal{' '}
+                            {formatKz(entry.unitPriceKz * entry.quantity)}
+                          </p>
+                        </div>
+
+                        <div className="inline-flex items-center gap-1 border border-[#DDE4E0] rounded-lg p-0.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => updateQuantity(entry.key, -1)}
+                            aria-label={`Diminuir quantidade de ${entry.product.name}`}
+                            className="w-9 h-9 flex items-center justify-center rounded-md hover:bg-[#F4F6F5] cursor-pointer"
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <span className="w-7 text-center font-mono text-sm font-bold tabular-nums">
+                            {entry.quantity}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => updateQuantity(entry.key, 1)}
+                            aria-label={`Aumentar quantidade de ${entry.product.name}`}
+                            className="w-9 h-9 flex items-center justify-center rounded-md hover:bg-[#F4F6F5] cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+
+                  <div className="space-y-2">
+                    <span className="block text-xs font-semibold text-[#2A3B33]">
+                      Como deseja receber o pedido?
+                    </span>
+                    <div className="grid grid-cols-3 gap-2">
+                      <button
+                        type="button"
+                        disabled={!settings.acceptsDelivery}
+                        onClick={() => setFulfillmentType('ENTREGA')}
+                        className={`p-2.5 rounded-xl border text-xs font-semibold flex flex-col items-center gap-1 cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                          fulfillmentType === 'ENTREGA'
+                            ? 'bg-[#0B3B2B] text-white border-[#0B3B2B]'
+                            : 'bg-white text-[#2A3B33] border-[#DDE4E0] hover:bg-[#F8FAF9]'
+                        }`}
+                      >
+                        <Truck className="w-4 h-4" />
+                        <span>Entrega</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setFulfillmentType('RETIRADA')}
+                        className={`p-2.5 rounded-xl border text-xs font-semibold flex flex-col items-center gap-1 cursor-pointer transition-colors ${
+                          fulfillmentType === 'RETIRADA'
+                            ? 'bg-[#0B3B2B] text-white border-[#0B3B2B]'
+                            : 'bg-white text-[#2A3B33] border-[#DDE4E0] hover:bg-[#F8FAF9]'
+                        }`}
+                      >
+                        <Store className="w-4 h-4" />
+                        <span>Levantamento</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setFulfillmentType('MESA')}
+                        className={`p-2.5 rounded-xl border text-xs font-semibold flex flex-col items-center gap-1 cursor-pointer transition-colors ${
+                          fulfillmentType === 'MESA'
+                            ? 'bg-[#0B3B2B] text-white border-[#0B3B2B]'
+                            : 'bg-white text-[#2A3B33] border-[#DDE4E0] hover:bg-[#F8FAF9]'
+                        }`}
+                      >
+                        <Utensils className="w-4 h-4" />
+                        <span>Na Mesa</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="bg-[#F8FAF9] border border-[#DDE4E0] rounded-xl p-4 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs text-[#475850]">
+                      <span>Subtotal dos itens</span>
+                      <span className="font-mono font-semibold tabular-nums">
+                        {formatKz(cartSummary.totalKz)}
+                      </span>
+                    </div>
+                    {fulfillmentType === 'ENTREGA' && settings.acceptsDelivery && (
+                      <div className="flex items-center justify-between text-xs text-[#475850]">
+                        <span>Taxa de entrega</span>
+                        <span className="font-mono font-semibold tabular-nums">
+                          {activeDeliveryFeeKz > 0 ? formatKz(activeDeliveryFeeKz) : 'Grátis / A combinar'}
+                        </span>
+                      </div>
+                    )}
+                    <div className="pt-1.5 border-t border-[#E9EEEC] flex items-center justify-between">
+                      <span className="text-sm font-semibold text-[#2A3B33]">Total Estimado</span>
+                      <span className="font-mono text-lg font-extrabold tabular-nums text-[#0B3B2B]">
+                        {formatKz(grandTotalKz)}
+                      </span>
+                    </div>
+                  </div>
+
+                  {!isAuthenticated && (
+                    <div className="grid grid-cols-2 gap-1 p-1 bg-[#E7ECEA] rounded-xl">
+                      <button
+                        type="button"
+                        onClick={() => setCheckoutTab('guest')}
+                        className={`py-2 px-2 text-xs font-semibold rounded-lg cursor-pointer ${
+                          checkoutTab === 'guest'
+                            ? 'bg-white text-[#0B3B2B] shadow-xs'
+                            : 'text-[#475850]'
+                        }`}
+                      >
+                        Pedir Sem Conta
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCheckoutTab('account')}
+                        className={`py-2 px-2 text-xs font-semibold rounded-lg cursor-pointer ${
+                          checkoutTab === 'account'
+                            ? 'bg-white text-[#0B3B2B] shadow-xs'
+                            : 'text-[#475850]'
+                        }`}
+                      >
+                        Entrar / Conta (Alertas)
+                      </button>
+                    </div>
+                  )}
+
+                  {!isAuthenticated && checkoutTab === 'account' ? (
+                    <div className="border border-[#DDE4E0] bg-[#F8FAF9] rounded-xl p-4 space-y-4">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2 text-[#0B3B2B]">
+                          <Bell className="w-4 h-4 shrink-0" />
+                          <h3 className="text-sm font-bold">
+                            Conta Única para Vários Restaurantes
+                          </h3>
+                        </div>
+                        <p className="text-xs text-[#556960] leading-relaxed">
+                          Entre ou crie a sua conta para receber alertas automáticos de preparação e entrega em qualquer restaurante FlowMenu.
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-1 p-1 bg-[#E7ECEA] rounded-lg">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAuthMode('register');
+                            setAuthError(null);
+                          }}
+                          className={`py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
+                            authMode === 'register'
+                              ? 'bg-white text-[#0B3B2B] shadow-xs'
+                              : 'text-[#475850]'
+                          }`}
+                        >
+                          Criar Conta Rápida
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAuthMode('login');
+                            setAuthError(null);
+                          }}
+                          className={`py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
+                            authMode === 'login'
+                              ? 'bg-white text-[#0B3B2B] shadow-xs'
+                              : 'text-[#475850]'
+                          }`}
+                        >
+                          Já Tenho Conta
+                        </button>
+                      </div>
+
+                      {authError && (
+                        <div
+                          role="alert"
+                          className="p-3 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#991B1B] font-medium"
+                        >
+                          {authError}
+                        </div>
+                      )}
+
+                      <form onSubmit={(e) => void handleInlineAuth(e)} className="space-y-3">
+                        {authMode === 'register' && (
+                          <div className="space-y-1">
+                            <label
+                              htmlFor="drawer-auth-name"
+                              className="block text-xs font-semibold text-[#2A3B33]"
+                            >
+                              O seu nome *
+                            </label>
+                            <input
+                              id="drawer-auth-name"
+                              type="text"
+                              required
+                              value={authName}
+                              onChange={(e) => setAuthName(e.target.value)}
+                              placeholder="Ex.: Carlos Manuel"
+                              className="w-full px-3 py-2 text-sm bg-white border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
+                            />
+                          </div>
+                        )}
+
+                        <div className="space-y-1">
+                          <label
+                            htmlFor="drawer-auth-email"
+                            className="block text-xs font-semibold text-[#2A3B33]"
+                          >
+                            Email *
+                          </label>
+                          <input
+                            id="drawer-auth-email"
+                            type="email"
+                            required
+                            value={authEmail}
+                            onChange={(e) => setAuthEmail(e.target.value)}
+                            placeholder="cliente@email.ao"
+                            className="w-full px-3 py-2 text-sm bg-white border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
+                          />
+                        </div>
+
+                        {authMode === 'register' && (
+                          <div className="space-y-1">
+                            <label
+                              htmlFor="drawer-auth-phone"
+                              className="block text-xs font-semibold text-[#2A3B33]"
+                            >
+                              Telefone / WhatsApp
+                            </label>
+                            <input
+                              id="drawer-auth-phone"
+                              type="tel"
+                              value={authPhone}
+                              onChange={(e) => setAuthPhone(e.target.value)}
+                              placeholder="+244 923 000 000"
+                              className="w-full px-3 py-2 text-sm bg-white border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
+                            />
+                          </div>
+                        )}
+
+                        <div className="space-y-1">
+                          <label
+                            htmlFor="drawer-auth-password"
+                            className="block text-xs font-semibold text-[#2A3B33]"
+                          >
+                            Palavra-passe *
+                          </label>
+                          <input
+                            id="drawer-auth-password"
+                            type="password"
+                            required
+                            value={authPassword}
+                            onChange={(e) => setAuthPassword(e.target.value)}
+                            placeholder={authMode === 'register' ? 'Mínimo 8 caracteres' : '••••••••'}
+                            className="w-full px-3 py-2 text-sm bg-white border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
+                          />
+                        </div>
+
+                        <button
+                          type="submit"
+                          disabled={authSubmitting}
+                          className="w-full h-11 px-4 rounded-xl font-bold text-sm text-white bg-[#0B3B2B] hover:bg-[#104E3A] disabled:opacity-60 cursor-pointer"
+                        >
+                          {authSubmitting
+                            ? 'A autenticar...'
+                            : authMode === 'register'
+                              ? 'Criar Conta e Continuar Pedido'
+                              : 'Entrar e Continuar Pedido'}
+                        </button>
+                      </form>
+                    </div>
+                  ) : (
+                    <>
+                      {isAuthenticated ? (
+                        <div className="px-3.5 py-2.5 rounded-xl bg-[#F0FDF4] border border-[#BBF7D0] text-xs text-[#166534] flex items-center gap-2">
+                          <UserCheck className="w-4 h-4 shrink-0" />
+                          <span>
+                            Conta activa: <strong>{user?.name}</strong> — receberá alertas em tempo real quando o pedido mudar de estado.
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="px-3.5 py-2.5 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-xs text-[#92400E] space-y-1">
+                          <p className="font-semibold">Pedido rápido sem conta (controlo limitado)</p>
+                          <p className="leading-relaxed">
+                            Sem conta não terá histórico nem alertas automáticos na aplicação quando o estado mudar. Pode enviar pelo WhatsApp ou{' '}
+                            <button
+                              type="button"
+                              onClick={() => setCheckoutTab('account')}
+                              className="font-bold underline cursor-pointer"
+                            >
+                              entrar/criar conta
+                            </button>{' '}
+                            para controlo completo.
+                          </p>
+                        </div>
+                      )}
+
+                      {orderError && (
+                        <div
+                          role="alert"
+                          className="p-3.5 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#991B1B] font-medium"
+                        >
+                          {orderError}
+                        </div>
+                      )}
+
+                      <form onSubmit={(e) => void handleSubmitOrder(e)} className="space-y-3.5">
+                        <div className="space-y-1">
+                          <label htmlFor="order-name" className="block text-xs font-semibold text-[#2A3B33]">
+                            O seu nome *
+                          </label>
+                          <input
+                            id="order-name"
+                            type="text"
+                            required
+                            value={customerName}
+                            onChange={(e) => setCustomerName(e.target.value)}
+                            placeholder="Ex.: Carlos Manuel"
+                            className="w-full px-3.5 py-2.5 text-sm border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <label htmlFor="order-phone" className="block text-xs font-semibold text-[#2A3B33]">
+                            Telefone / WhatsApp
+                          </label>
+                          <input
+                            id="order-phone"
+                            type="tel"
+                            value={customerPhone}
+                            onChange={(e) => setCustomerPhone(e.target.value)}
+                            placeholder="+244 923 000 000"
+                            className="w-full px-3.5 py-2.5 text-sm border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
+                          />
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label
+                            htmlFor={fulfillmentType === 'MESA' ? 'order-table-label' : 'order-address'}
+                            className="block text-xs font-semibold text-[#2A3B33]"
+                          >
+                            {fulfillmentType === 'MESA'
+                              ? 'Número da mesa *'
+                              : fulfillmentType === 'RETIRADA'
+                                ? 'Referência ou hora de levantamento (opcional)'
+                                : 'Morada de entrega / ponto de referência'}
+                          </label>
+                          {fulfillmentType === 'MESA' ? (
+                            <input
+                              id="order-table-label"
+                              type="text"
+                              required
+                              value={tableLabel}
+                              onChange={(e) => setTableLabel(e.target.value)}
+                              placeholder="Ex.: Mesa 04 (Esplanada)"
+                              className="w-full px-3.5 py-2.5 text-sm border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
+                            />
+                          ) : (
+                            <input
+                              id="order-address"
+                              type="text"
+                              value={deliveryAddress}
+                              onChange={(e) => setDeliveryAddress(e.target.value)}
+                              placeholder={
+                                fulfillmentType === 'RETIRADA'
+                                  ? 'Ex.: Levanto em 20 min'
+                                  : 'Ex.: Talatona, junto ao Condomínio X'
+                              }
+                              className="w-full px-3.5 py-2.5 text-sm border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
+                            />
+                          )}
+
+                          {fulfillmentType === 'ENTREGA' && (
+                            <div className="pt-1 space-y-1.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={handleCaptureCustomerGps}
+                                  disabled={gpsLoading}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] border border-[#DDE4E0] rounded-lg cursor-pointer"
+                                >
+                                  <Crosshair className="w-3.5 h-3.5 text-[#16A34A]" />
+                                  <span>
+                                    {gpsLoading
+                                      ? 'A obter GPS...'
+                                      : customerLocation
+                                        ? 'Actualizar pino GPS'
+                                        : 'Partilhar a minha localização GPS'}
+                                  </span>
+                                </button>
+                                {customerLocation && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setCustomerLocation(null)}
+                                    className="text-xs font-medium text-[#556960] hover:text-[#DC2626] cursor-pointer"
+                                  >
+                                    Remover GPS
+                                  </button>
+                                )}
+                              </div>
+                              {customerLocation && (
+                                <p className="text-[11px] font-mono text-[#166534]">
+                                  Pin GPS anexado ao pedido ({customerLocation.latitude.toFixed(4)},{' '}
+                                  {customerLocation.longitude.toFixed(4)})
+                                </p>
+                              )}
+                              {gpsError && (
+                                <p className="text-[11px] text-[#B45309]">{gpsError}</p>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="space-y-1">
+                          <label htmlFor="order-notes" className="block text-xs font-semibold text-[#2A3B33]">
+                            Observações (opcional)
+                          </label>
+                          <textarea
+                            id="order-notes"
+                            rows={2}
+                            value={notes}
+                            onChange={(e) => setNotes(e.target.value)}
+                            placeholder="Sem cebola, bem passado, pagamento por TPA..."
+                            className="w-full px-3.5 py-2 text-sm border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
+                          />
+                        </div>
+
+                        {!settings.isOpenNow && (
+                          <p className="text-xs font-semibold text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] rounded-lg p-3">
+                            O estabelecimento pausou novos pedidos temporariamente.
+                          </p>
+                        )}
+
+                        <button
+                          type="submit"
+                          disabled={submittingOrder || !settings.isOpenNow}
+                          className="w-full h-12 px-5 rounded-xl font-bold text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-opacity hover:opacity-95"
+                          style={{ backgroundColor: theme.accentColor, color: accentFg }}
+                        >
+                          <MessageCircle className="w-4 h-4" />
+                          <span>
+                            {submittingOrder
+                              ? 'A registar pedido...'
+                              : isAuthenticated
+                                ? `Finalizar Pedido · ${formatKz(grandTotalKz)}`
+                                : `Pedir Sem Conta · ${formatKz(grandTotalKz)}`}
+                          </span>
+                        </button>
+                      </form>
+                    </>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {optionsModalProduct && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="product-options-modal-title"
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md bg-white text-[#0F1F18] border border-[#DDE4E0] rounded-2xl overflow-hidden shadow-xl flex flex-col max-h-[90vh]">
+            <div className="px-5 py-4 border-b border-[#DDE4E0] flex items-start justify-between gap-3">
+              <div>
+                <h2 id="product-options-modal-title" className="text-base font-bold">
+                  {optionsModalProduct.name}
+                </h2>
+                <p className="text-xs text-[#556960]">
+                  Personalize o prato antes de adicionar ao pedido
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setOptionsModalProduct(null);
+                  setOptionsModalError(null);
+                }}
+                aria-label="Fechar opções do prato"
+                className="p-1.5 rounded-lg text-[#556960] hover:bg-[#F4F6F5] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-5">
+              {optionsModalProduct.optionsJson.map((group) => {
+                const picked = selectedOptionsByGroup[group.id] ?? [];
+                return (
+                  <div key={group.id} className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-bold text-[#0F1F18]">{group.name}</p>
+                      <span className="text-[11px] font-semibold text-[#556960]">
+                        {group.required ? 'Obrigatório' : 'Opcional'} · máx. {group.maxSelect}
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {group.choices.map((choice) => {
+                        const checked = picked.includes(choice.id);
+                        return (
+                          <button
+                            key={choice.id}
+                            type="button"
+                            onClick={() => handleToggleOptionChoice(group, choice.id)}
+                            aria-pressed={checked}
+                            className={`w-full px-3.5 py-2.5 rounded-xl border text-left text-xs flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                              checked
+                                ? 'bg-[#F0FDF4] border-[#16A34A] text-[#0B3B2B] font-bold'
+                                : 'bg-white border-[#DDE4E0] text-[#2A3B33] hover:bg-[#F8FAF9]'
+                            }`}
+                          >
+                            <span>{choice.name}</span>
+                            <span className="font-mono tabular-nums">
+                              {choice.priceDeltaKz > 0
+                                ? `+ ${formatKz(choice.priceDeltaKz)}`
+                                : 'Incluído'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {optionsModalError && (
+                <p
+                  role="alert"
+                  className="p-3 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-xs font-semibold text-[#991B1B]"
+                >
+                  {optionsModalError}
+                </p>
+              )}
+            </div>
+
+            <div className="px-5 py-4 border-t border-[#DDE4E0] bg-[#F8FAF9]">
+              <button
+                type="button"
+                onClick={handleConfirmOptionsModal}
+                className="w-full h-11 px-4 rounded-xl text-sm font-bold flex items-center justify-between cursor-pointer"
+                style={{ backgroundColor: theme.accentColor, color: accentFg }}
+              >
+                <span>Adicionar ao Pedido</span>
+                <span className="font-mono tabular-nums">
+                  {formatKz(computeModalUnitPrice(optionsModalProduct))}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <QrScannerModal open={qrOpen} onClose={() => setQrOpen(false)} />
+    </div>
+  );
+}
+
+interface PublicProductCardProps {
+  product: PublicMenuProduct;
+  qty: number;
+  accentColor: string;
+  accentFg: string;
+  onAdd: () => void;
+  onChangeQty: (delta: number) => void;
+}
+
+function PublicProductCard({
+  product,
+  qty,
+  accentColor,
+  accentFg,
+  onAdd,
+  onChangeQty,
+}: PublicProductCardProps) {
+  const onPromo = hasActiveProductPromo(product.priceKz, product.promoPriceKz);
+  const effectivePrice = getEffectiveProductPriceKz(product.priceKz, product.promoPriceKz);
+  const hasOptions = product.optionsJson.length > 0;
+
+  return (
+    <article className="bg-white text-[#0F1F18] border border-black/10 rounded-2xl overflow-hidden flex flex-col justify-between transition-transform duration-150 hover:-translate-y-0.5">
+      <div>
+        <div className="aspect-[16/10] w-full bg-[#F4F6F5] overflow-hidden flex items-center justify-center relative">
+          {product.imageUrl ? (
+            <img
+              src={product.imageUrl}
+              alt={product.name}
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover"
+            />
+          ) : (
+            <UtensilsCrossed className="w-8 h-8 text-[#93A49B]" />
+          )}
+        </div>
+
+        <div className="p-4 space-y-1.5">
+          {onPromo && product.promoLabel && (
+            <p className="text-[11px] font-bold uppercase tracking-wide text-[#B45309]">
+              {product.promoLabel}
+            </p>
+          )}
+          <h3 className="text-base font-bold text-[#0F1F18] leading-snug">{product.name}</h3>
+          {product.description && (
+            <p className="text-xs text-[#556960] line-clamp-2 leading-relaxed">
+              {product.description}
+            </p>
+          )}
+          {hasOptions && (
+            <p className="text-[11px] font-medium text-[#0B3B2B]">
+              Permite escolher variações / extras
+            </p>
+          )}
+        </div>
+      </div>
+
+      <div className="px-4 pb-4 pt-2 flex items-center justify-between gap-3">
+        <div className="flex flex-col">
+          {onPromo && (
+            <span className="font-mono text-xs line-through text-[#86978E] tabular-nums">
+              {formatKz(product.priceKz)}
+            </span>
+          )}
+          <span
+            className={`font-mono text-base font-extrabold tabular-nums ${
+              onPromo ? 'text-[#15803D]' : 'text-[#0F1F18]'
+            }`}
+          >
+            {formatKz(effectivePrice)}
+          </span>
+        </div>
+
+        {!product.isAvailable ? (
+          <span className="text-xs font-semibold text-[#DC2626]">Esgotado</span>
+        ) : hasOptions ? (
+          <button
+            type="button"
+            onClick={onAdd}
+            className="min-h-[44px] px-4 py-2 text-xs font-bold rounded-xl inline-flex items-center gap-1.5 cursor-pointer transition-opacity hover:opacity-95"
+            style={{ backgroundColor: accentColor, color: accentFg }}
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>{qty > 0 ? `Escolher (${qty})` : 'Escolher'}</span>
+          </button>
+        ) : qty > 0 ? (
+          <div className="inline-flex items-center border border-[#DDE4E0] rounded-xl p-0.5">
+            <button
+              type="button"
+              onClick={() => onChangeQty(-1)}
+              aria-label={`Remover 1 ${product.name}`}
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg hover:bg-[#F4F6F5] cursor-pointer"
+            >
+              <Minus className="w-4 h-4" />
+            </button>
+            <span className="w-7 text-center font-mono text-sm font-bold tabular-nums">{qty}</span>
+            <button
+              type="button"
+              onClick={() => onChangeQty(1)}
+              aria-label={`Adicionar mais 1 ${product.name}`}
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg hover:bg-[#F4F6F5] cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={onAdd}
+            className="min-h-[44px] px-4 py-2 text-xs font-bold rounded-xl inline-flex items-center gap-1.5 cursor-pointer transition-opacity hover:opacity-95"
+            style={{ backgroundColor: accentColor, color: accentFg }}
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Adicionar</span>
+          </button>
+        )}
+      </div>
+    </article>
+  );
+}

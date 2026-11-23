@@ -1,0 +1,1045 @@
+import { Router } from 'express';
+import type { Response } from 'express';
+import { getPrismaClient } from '../db/prisma.ts';
+import {
+  requireAuth,
+  requireRestaurantAccess,
+  requireSuperAdmin,
+} from '../middleware/auth.ts';
+import type { AuthenticatedRequest } from '../middleware/auth.ts';
+import {
+  checkRestaurantBillingAccess,
+  syncExpiredSubscriptions,
+} from '../services/subscriptionEnforcement.ts';
+import { computeBillingCyclePricing, getCommercialPlanSpec } from '../../shared/health.ts';
+import { evaluateSubscriptionAccess } from '../../shared/subscription.ts';
+import {
+  addMembershipSchema,
+  createRenewalRequestSchema,
+  createRestaurantSchema,
+  slugifyRestaurantName,
+  updateMembershipSchema,
+  updateRestaurantSchema,
+  updateRestaurantStatusSchema,
+  uuidParamSchema,
+} from '../../shared/validation.ts';
+
+export function createRestaurantsRouter(): Router {
+  const router = Router();
+
+  router.use(requireAuth);
+
+  router.get('/', async (req: AuthenticatedRequest, res: Response) => {
+    const auth = req.auth!;
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    const statusParam = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+
+    try {
+      const prisma = getPrismaClient();
+      await syncExpiredSubscriptions(prisma);
+      const whereClause: Record<string, unknown> = {};
+
+      if (auth.globalRole !== 'SUPER_ADMIN') {
+        whereClause.memberships = {
+          some: { userId: auth.userId },
+        };
+      }
+
+      if (statusParam === 'DRAFT' || statusParam === 'ACTIVE' || statusParam === 'SUSPENDED') {
+        whereClause.status = statusParam;
+      }
+
+      if (search) {
+        whereClause.OR = [
+          { name: { contains: search, mode: 'insensitive' } },
+          { slug: { contains: search, mode: 'insensitive' } },
+        ];
+      }
+
+      const restaurants = await prisma.restaurant.findMany({
+        where: whereClause,
+        orderBy: { createdAt: 'desc' },
+        select: {
+          id: true,
+          name: true,
+          slug: true,
+          description: true,
+          logoUrl: true,
+          coverUrl: true,
+          status: true,
+          isSponsoredFeature: true,
+          sponsoredUntil: true,
+          createdAt: true,
+          updatedAt: true,
+          settings: {
+            select: {
+              whatsappNumber: true,
+              phone: true,
+              address: true,
+              neighborhood: true,
+              city: true,
+              latitude: true,
+              longitude: true,
+              googleMapsUrl: true,
+              openingHours: true,
+              estimatedPrepMinutes: true,
+              deliveryFeeKz: true,
+              isOpenNow: true,
+              instagramUrl: true,
+              facebookUrl: true,
+              acceptsDelivery: true,
+              loyaltyEnabled: true,
+              loyaltyTargetOrders: true,
+              loyaltyRewardText: true,
+            },
+          },
+          menus: {
+            orderBy: { createdAt: 'asc' },
+            take: 1,
+            select: {
+              id: true,
+              title: true,
+              isPublished: true,
+              publishedAt: true,
+            },
+          },
+          _count: {
+            select: {
+              memberships: true,
+              categories: true,
+              products: true,
+              orders: true,
+            },
+          },
+          subscriptions: {
+            orderBy: { createdAt: 'desc' },
+            take: 1,
+            select: {
+              id: true,
+              plan: true,
+              status: true,
+              billingCycle: true,
+              monthlyFeeKz: true,
+              startsAt: true,
+              expiresAt: true,
+            },
+          },
+          memberships: {
+            where: { userId: auth.userId },
+            select: {
+              id: true,
+              role: true,
+              canManageOrders: true,
+              canManageAvailability: true,
+            },
+          },
+        },
+      });
+
+      const now = new Date();
+
+      res.status(200).json({
+        restaurants: restaurants.map((item) => {
+          const latestSub = item.subscriptions[0]
+            ? {
+                ...item.subscriptions[0],
+                monthlyFeeKz: Number(item.subscriptions[0].monthlyFeeKz),
+              }
+            : null;
+          const billingStatus = evaluateSubscriptionAccess({
+            restaurantStatus: item.status,
+            subscription: latestSub,
+            now,
+          });
+
+          return {
+            ...item,
+            settings: item.settings
+              ? {
+                  ...item.settings,
+                  deliveryFeeKz:
+                    item.settings.deliveryFeeKz !== null
+                      ? Number(item.settings.deliveryFeeKz)
+                      : null,
+                }
+              : null,
+            currentSubscription: latestSub,
+            billingStatus,
+            subscriptions: undefined,
+            myMembership: item.memberships[0] ?? null,
+            memberships: undefined,
+          };
+        }),
+      });
+    } catch (error: unknown) {
+      console.error('[FlowMenu Restaurants List] Erro:', error instanceof Error ? error.message : 'ERROR');
+      res.status(503).json({
+        error: 'DATABASE_ERROR',
+        message: 'Não foi possível listar os estabelecimentos.',
+      });
+    }
+  });
+
+  router.post('/', async (req: AuthenticatedRequest, res: Response) => {
+    const auth = req.auth!;
+    const parsed = createRestaurantSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? 'Dados do restaurante inválidos.',
+      });
+      return;
+    }
+
+    const data = parsed.data;
+    const requestedSlug = data.slug || slugifyRestaurantName(data.name) || 'restaurante';
+
+    try {
+      const prisma = getPrismaClient();
+
+      let targetOwnerId = auth.userId;
+      if (data.ownerEmail) {
+        if (auth.globalRole !== 'SUPER_ADMIN') {
+          res.status(403).json({
+            error: 'FORBIDDEN',
+            message: 'Apenas o Super Admin da FlowBusiness pode criar restaurantes para outro utilizador.',
+          });
+          return;
+        }
+        const targetUser = await prisma.user.findUnique({
+          where: { email: data.ownerEmail },
+          select: { id: true, isActive: true },
+        });
+        if (!targetUser || !targetUser.isActive) {
+          res.status(404).json({
+            error: 'OWNER_NOT_FOUND',
+            message: 'O utilizador indicado como administrador deve registar uma conta primeiro.',
+          });
+          return;
+        }
+        targetOwnerId = targetUser.id;
+      }
+
+      const existingSlug = await prisma.restaurant.findUnique({
+        where: { slug: requestedSlug },
+        select: { id: true },
+      });
+      if (existingSlug) {
+        res.status(409).json({
+          error: 'SLUG_TAKEN',
+          message: 'Já existe um restaurante com este identificador público (slug). Escolha outro.',
+        });
+        return;
+      }
+
+      const created = await prisma.$transaction(async (tx) => {
+        const restaurant = await tx.restaurant.create({
+          data: {
+            name: data.name,
+            slug: requestedSlug,
+            description: data.description ?? null,
+            status: auth.globalRole === 'SUPER_ADMIN' ? 'ACTIVE' : 'DRAFT',
+            menus: {
+              create: {
+                title: 'Cardápio Principal',
+                isPublished: false,
+              },
+            },
+            theme: {
+              create: {},
+            },
+            settings: {
+              create: {
+                whatsappNumber: data.whatsappNumber ?? null,
+                phone: data.phone ?? null,
+                address: data.address ?? null,
+                neighborhood: data.neighborhood ?? null,
+                city: data.city ?? 'Luanda',
+                openingHours: data.openingHours ?? null,
+              },
+            },
+          },
+          select: {
+            id: true,
+            name: true,
+            slug: true,
+            description: true,
+            status: true,
+            createdAt: true,
+            settings: true,
+          },
+        });
+
+        const shouldAttachMembership = auth.globalRole !== 'SUPER_ADMIN' || Boolean(data.ownerEmail);
+        if (shouldAttachMembership) {
+          await tx.membership.create({
+            data: {
+              userId: targetOwnerId,
+              restaurantId: restaurant.id,
+              role: 'RESTAURANT_ADMIN',
+              canManageOrders: true,
+              canManageAvailability: true,
+            },
+          });
+        }
+
+        return restaurant;
+      });
+
+      res.status(201).json({ restaurant: created });
+    } catch (error: unknown) {
+      console.error('[FlowMenu Create Restaurant] Erro:', error instanceof Error ? error.message : 'ERROR');
+      res.status(503).json({
+        error: 'DATABASE_ERROR',
+        message: 'Erro ao criar estabelecimento no PostgreSQL.',
+      });
+    }
+  });
+
+  router.get(
+    '/:id',
+    requireRestaurantAccess(['RESTAURANT_ADMIN', 'STAFF']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const restaurantId = String(req.params.id);
+      try {
+        const prisma = getPrismaClient();
+        await syncExpiredSubscriptions(prisma, { restaurantId, force: true });
+        const restaurant = await prisma.restaurant.findUnique({
+          where: { id: restaurantId },
+          select: {
+            id: true,
+            name: true,
+            slug: true,
+            description: true,
+            logoUrl: true,
+            coverUrl: true,
+            status: true,
+            isSponsoredFeature: true,
+            sponsoredUntil: true,
+            createdAt: true,
+            updatedAt: true,
+            settings: true,
+            theme: true,
+            _count: {
+              select: {
+                memberships: true,
+                categories: true,
+                products: true,
+                orders: true,
+              },
+            },
+          },
+        });
+
+        if (!restaurant) {
+          res.status(404).json({
+            error: 'NOT_FOUND',
+            message: 'Restaurante não encontrado.',
+          });
+          return;
+        }
+
+        res.status(200).json({
+          restaurant: {
+            ...restaurant,
+            settings: restaurant.settings
+              ? {
+                  ...restaurant.settings,
+                  deliveryFeeKz:
+                    restaurant.settings.deliveryFeeKz !== null
+                      ? Number(restaurant.settings.deliveryFeeKz)
+                      : null,
+                }
+              : null,
+          },
+          myMembership: req.restaurantMembership ?? null,
+        });
+      } catch {
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Não foi possível carregar os dados do restaurante.',
+        });
+      }
+    },
+  );
+
+  router.put(
+    '/:id',
+    requireRestaurantAccess(['RESTAURANT_ADMIN']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const restaurantId = String(req.params.id);
+      const parsed = updateRestaurantSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message: parsed.error.issues[0]?.message ?? 'Dados de actualização inválidos.',
+        });
+        return;
+      }
+
+      const data = parsed.data;
+
+      try {
+        const prisma = getPrismaClient();
+        const billing = await checkRestaurantBillingAccess(prisma, restaurantId);
+        if (!billing.allowed) {
+          res.status(403).json({
+            error: 'SUBSCRIPTION_SUSPENDED',
+            message:
+              billing.evaluation.message ??
+              'Conta suspensa por falta de renovação da mensalidade.',
+          });
+          return;
+        }
+        if (data.slug) {
+          const existingSlug = await prisma.restaurant.findFirst({
+            where: {
+              slug: data.slug,
+              NOT: { id: restaurantId },
+            },
+            select: { id: true },
+          });
+          if (existingSlug) {
+            res.status(409).json({
+              error: 'SLUG_TAKEN',
+              message: 'Este slug público já está em uso por outro restaurante.',
+            });
+            return;
+          }
+        }
+
+        const updated = await prisma.restaurant.update({
+          where: { id: restaurantId },
+          data: {
+            ...(data.name !== undefined ? { name: data.name } : {}),
+            ...(data.slug !== undefined ? { slug: data.slug } : {}),
+            ...(data.description !== undefined ? { description: data.description } : {}),
+            ...(data.logoUrl !== undefined ? { logoUrl: data.logoUrl ? data.logoUrl : null } : {}),
+            ...(data.coverUrl !== undefined ? { coverUrl: data.coverUrl ? data.coverUrl : null } : {}),
+            settings: {
+              upsert: {
+                create: {
+                  whatsappNumber: data.whatsappNumber ?? null,
+                  phone: data.phone ?? null,
+                  address: data.address ?? null,
+                  neighborhood: data.neighborhood ?? null,
+                  city: data.city ?? 'Luanda',
+                  latitude: data.latitude ?? null,
+                  longitude: data.longitude ?? null,
+                  googleMapsUrl: data.googleMapsUrl ? data.googleMapsUrl : null,
+                  openingHours: data.openingHours ?? null,
+                  estimatedPrepMinutes: data.estimatedPrepMinutes ?? null,
+                  deliveryFeeKz:
+                    data.deliveryFeeKz !== undefined && data.deliveryFeeKz !== null
+                      ? data.deliveryFeeKz.toFixed(2)
+                      : null,
+                  isOpenNow: data.isOpenNow ?? true,
+                  instagramUrl: data.instagramUrl ? data.instagramUrl : null,
+                  facebookUrl: data.facebookUrl ? data.facebookUrl : null,
+                  acceptsDelivery: data.acceptsDelivery ?? true,
+                  loyaltyEnabled: data.loyaltyEnabled ?? false,
+                  loyaltyTargetOrders: data.loyaltyTargetOrders ?? 8,
+                  loyaltyRewardText: data.loyaltyRewardText ?? null,
+                },
+                update: {
+                  ...(data.whatsappNumber !== undefined ? { whatsappNumber: data.whatsappNumber } : {}),
+                  ...(data.phone !== undefined ? { phone: data.phone } : {}),
+                  ...(data.address !== undefined ? { address: data.address } : {}),
+                  ...(data.neighborhood !== undefined ? { neighborhood: data.neighborhood } : {}),
+                  ...(data.city !== undefined ? { city: data.city } : {}),
+                  ...(data.latitude !== undefined ? { latitude: data.latitude } : {}),
+                  ...(data.longitude !== undefined ? { longitude: data.longitude } : {}),
+                  ...(data.googleMapsUrl !== undefined
+                    ? { googleMapsUrl: data.googleMapsUrl ? data.googleMapsUrl : null }
+                    : {}),
+                  ...(data.openingHours !== undefined ? { openingHours: data.openingHours } : {}),
+                  ...(data.estimatedPrepMinutes !== undefined
+                    ? { estimatedPrepMinutes: data.estimatedPrepMinutes }
+                    : {}),
+                  ...(data.deliveryFeeKz !== undefined
+                    ? {
+                        deliveryFeeKz:
+                          data.deliveryFeeKz !== null ? data.deliveryFeeKz.toFixed(2) : null,
+                      }
+                    : {}),
+                  ...(data.isOpenNow !== undefined ? { isOpenNow: data.isOpenNow } : {}),
+                  ...(data.instagramUrl !== undefined
+                    ? { instagramUrl: data.instagramUrl ? data.instagramUrl : null }
+                    : {}),
+                  ...(data.facebookUrl !== undefined
+                    ? { facebookUrl: data.facebookUrl ? data.facebookUrl : null }
+                    : {}),
+                  ...(data.acceptsDelivery !== undefined ? { acceptsDelivery: data.acceptsDelivery } : {}),
+                  ...(data.loyaltyEnabled !== undefined ? { loyaltyEnabled: data.loyaltyEnabled } : {}),
+                  ...(data.loyaltyTargetOrders !== undefined
+                    ? { loyaltyTargetOrders: data.loyaltyTargetOrders }
+                    : {}),
+                  ...(data.loyaltyRewardText !== undefined
+                    ? { loyaltyRewardText: data.loyaltyRewardText }
+                    : {}),
+                },
+              },
+            },
+          },
+          select: {
+            id: true,
+            name: true,
+            slug: true,
+            description: true,
+            logoUrl: true,
+            coverUrl: true,
+            status: true,
+            settings: true,
+            updatedAt: true,
+          },
+        });
+
+        res.status(200).json({
+          restaurant: {
+            ...updated,
+            settings: updated.settings
+              ? {
+                  ...updated.settings,
+                  deliveryFeeKz:
+                    updated.settings.deliveryFeeKz !== null
+                      ? Number(updated.settings.deliveryFeeKz)
+                      : null,
+                }
+              : null,
+          },
+        });
+      } catch {
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Erro ao actualizar estabelecimento.',
+        });
+      }
+    },
+  );
+
+  router.patch('/:id/status', requireSuperAdmin, async (req: AuthenticatedRequest, res: Response) => {
+    const idCheck = uuidParamSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', message: 'ID do restaurante inválido.' });
+      return;
+    }
+
+    const parsed = updateRestaurantStatusSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Estado inválido.' });
+      return;
+    }
+
+    try {
+      const prisma = getPrismaClient();
+      const updated = await prisma.restaurant.update({
+        where: { id: idCheck.data },
+        data: { status: parsed.data.status },
+        select: { id: true, name: true, slug: true, status: true },
+      });
+      res.status(200).json({ restaurant: updated });
+    } catch {
+      res.status(404).json({
+        error: 'NOT_FOUND',
+        message: 'Restaurante não encontrado ou erro ao actualizar estado.',
+      });
+    }
+  });
+
+  router.get(
+    '/:id/memberships',
+    requireRestaurantAccess(['RESTAURANT_ADMIN', 'STAFF']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const restaurantId = String(req.params.id);
+      try {
+        const prisma = getPrismaClient();
+        const memberships = await prisma.membership.findMany({
+          where: { restaurantId },
+          orderBy: { createdAt: 'asc' },
+          select: {
+            id: true,
+            restaurantId: true,
+            role: true,
+            canManageOrders: true,
+            canManageAvailability: true,
+            createdAt: true,
+            user: {
+              select: {
+                id: true,
+                name: true,
+                email: true,
+                globalRole: true,
+                isActive: true,
+              },
+            },
+          },
+        });
+
+        res.status(200).json({ memberships });
+      } catch {
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Não foi possível carregar os membros do restaurante.',
+        });
+      }
+    },
+  );
+
+  router.post(
+    '/:id/memberships',
+    requireRestaurantAccess(['RESTAURANT_ADMIN']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const restaurantId = String(req.params.id);
+      const parsed = addMembershipSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message: parsed.error.issues[0]?.message ?? 'Dados de membro inválidos.',
+        });
+        return;
+      }
+
+      try {
+        const prisma = getPrismaClient();
+        const billing = await checkRestaurantBillingAccess(prisma, restaurantId);
+        if (!billing.allowed) {
+          res.status(403).json({
+            error: 'SUBSCRIPTION_SUSPENDED',
+            message:
+              billing.evaluation.message ??
+              'Conta suspensa por falta de renovação da mensalidade.',
+          });
+          return;
+        }
+        const targetUser = await prisma.user.findUnique({
+          where: { email: parsed.data.email },
+          select: { id: true, name: true, email: true, isActive: true },
+        });
+
+        if (!targetUser) {
+          res.status(404).json({
+            error: 'USER_NOT_FOUND',
+            message: 'Nenhuma conta encontrada com este email. O colaborador deve criar conta primeiro.',
+          });
+          return;
+        }
+
+        if (!targetUser.isActive) {
+          res.status(400).json({
+            error: 'ACCOUNT_DISABLED',
+            message: 'A conta deste utilizador está desactivada.',
+          });
+          return;
+        }
+
+        const existing = await prisma.membership.findUnique({
+          where: {
+            userId_restaurantId: {
+              userId: targetUser.id,
+              restaurantId,
+            },
+          },
+          select: { id: true },
+        });
+
+        if (existing) {
+          res.status(409).json({
+            error: 'MEMBERSHIP_EXISTS',
+            message: 'Este utilizador já faz parte da equipa deste restaurante.',
+          });
+          return;
+        }
+
+        const membership = await prisma.membership.create({
+          data: {
+            userId: targetUser.id,
+            restaurantId,
+            role: parsed.data.role,
+            canManageOrders: parsed.data.canManageOrders,
+            canManageAvailability: parsed.data.canManageAvailability,
+          },
+          select: {
+            id: true,
+            restaurantId: true,
+            role: true,
+            canManageOrders: true,
+            canManageAvailability: true,
+            createdAt: true,
+            user: {
+              select: {
+                id: true,
+                name: true,
+                email: true,
+                globalRole: true,
+                isActive: true,
+              },
+            },
+          },
+        });
+
+        res.status(201).json({ membership });
+      } catch {
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Erro ao associar membro ao restaurante.',
+        });
+      }
+    },
+  );
+
+  router.patch(
+    '/:id/memberships/:membershipId',
+    requireRestaurantAccess(['RESTAURANT_ADMIN']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const restaurantId = String(req.params.id);
+      const membershipCheck = uuidParamSchema.safeParse(req.params.membershipId);
+      if (!membershipCheck.success) {
+        res.status(400).json({ error: 'VALIDATION_ERROR', message: 'ID de associação inválido.' });
+        return;
+      }
+
+      const parsed = updateMembershipSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Dados inválidos.' });
+        return;
+      }
+
+      try {
+        const prisma = getPrismaClient();
+        const billing = await checkRestaurantBillingAccess(prisma, restaurantId);
+        if (!billing.allowed) {
+          res.status(403).json({
+            error: 'SUBSCRIPTION_SUSPENDED',
+            message:
+              billing.evaluation.message ??
+              'Conta suspensa por falta de renovação da mensalidade.',
+          });
+          return;
+        }
+        const existing = await prisma.membership.findFirst({
+          where: {
+            id: membershipCheck.data,
+            restaurantId,
+          },
+          select: { id: true, role: true },
+        });
+
+        if (!existing) {
+          res.status(404).json({ error: 'NOT_FOUND', message: 'Associação não encontrada neste restaurante.' });
+          return;
+        }
+
+        if (existing.role === 'RESTAURANT_ADMIN' && parsed.data.role === 'STAFF') {
+          const adminCount = await prisma.membership.count({
+            where: { restaurantId, role: 'RESTAURANT_ADMIN' },
+          });
+          if (adminCount <= 1 && req.auth!.globalRole !== 'SUPER_ADMIN') {
+            res.status(400).json({
+              error: 'LAST_ADMIN_PROTECTED',
+              message: 'O restaurante deve manter pelo menos um administrador activo.',
+            });
+            return;
+          }
+        }
+
+        const updated = await prisma.membership.update({
+          where: { id: existing.id },
+          data: {
+            ...(parsed.data.role !== undefined ? { role: parsed.data.role } : {}),
+            ...(parsed.data.canManageOrders !== undefined
+              ? { canManageOrders: parsed.data.canManageOrders }
+              : {}),
+            ...(parsed.data.canManageAvailability !== undefined
+              ? { canManageAvailability: parsed.data.canManageAvailability }
+              : {}),
+          },
+          select: {
+            id: true,
+            restaurantId: true,
+            role: true,
+            canManageOrders: true,
+            canManageAvailability: true,
+            createdAt: true,
+            user: {
+              select: {
+                id: true,
+                name: true,
+                email: true,
+                globalRole: true,
+                isActive: true,
+              },
+            },
+          },
+        });
+
+        res.status(200).json({ membership: updated });
+      } catch {
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Erro ao actualizar permissões do membro.',
+        });
+      }
+    },
+  );
+
+  router.delete(
+    '/:id/memberships/:membershipId',
+    requireRestaurantAccess(['RESTAURANT_ADMIN']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const restaurantId = String(req.params.id);
+      const membershipCheck = uuidParamSchema.safeParse(req.params.membershipId);
+      if (!membershipCheck.success) {
+        res.status(400).json({ error: 'VALIDATION_ERROR', message: 'ID de associação inválido.' });
+        return;
+      }
+
+      try {
+        const prisma = getPrismaClient();
+        const billing = await checkRestaurantBillingAccess(prisma, restaurantId);
+        if (!billing.allowed) {
+          res.status(403).json({
+            error: 'SUBSCRIPTION_SUSPENDED',
+            message:
+              billing.evaluation.message ??
+              'Conta suspensa por falta de renovação da mensalidade.',
+          });
+          return;
+        }
+        const existing = await prisma.membership.findFirst({
+          where: {
+            id: membershipCheck.data,
+            restaurantId,
+          },
+          select: { id: true, role: true },
+        });
+
+        if (!existing) {
+          res.status(404).json({ error: 'NOT_FOUND', message: 'Membro não encontrado neste restaurante.' });
+          return;
+        }
+
+        if (existing.role === 'RESTAURANT_ADMIN') {
+          const adminCount = await prisma.membership.count({
+            where: { restaurantId, role: 'RESTAURANT_ADMIN' },
+          });
+          if (adminCount <= 1 && req.auth!.globalRole !== 'SUPER_ADMIN') {
+            res.status(400).json({
+              error: 'LAST_ADMIN_PROTECTED',
+              message: 'Não é possível remover o único administrador do restaurante.',
+            });
+            return;
+          }
+        }
+
+        await prisma.membership.delete({ where: { id: existing.id } });
+        res.status(200).json({ deleted: true });
+      } catch {
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Erro ao remover membro do restaurante.',
+        });
+      }
+    },
+  );
+
+  router.get(
+    '/:id/subscription',
+    requireRestaurantAccess(['RESTAURANT_ADMIN', 'STAFF']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const restaurantId = String(req.params.id);
+      try {
+        const prisma = getPrismaClient();
+        await syncExpiredSubscriptions(prisma, { restaurantId, force: true });
+        const [restaurantRecord, subscription] = await Promise.all([
+          prisma.restaurant.findUnique({
+            where: { id: restaurantId },
+            select: { status: true },
+          }),
+          prisma.subscription.findFirst({
+            where: { restaurantId },
+            orderBy: { createdAt: 'desc' },
+            select: {
+              id: true,
+              plan: true,
+              status: true,
+              billingCycle: true,
+              setupFeeKz: true,
+              monthlyFeeKz: true,
+              startsAt: true,
+              expiresAt: true,
+              notes: true,
+              createdAt: true,
+              payments: {
+                orderBy: { paidAt: 'desc' },
+                take: 10,
+                select: {
+                  id: true,
+                  amountKz: true,
+                  method: true,
+                  reference: true,
+                  paidAt: true,
+                },
+              },
+            },
+          }),
+        ]);
+
+        const serializedSub = subscription
+          ? {
+              ...subscription,
+              setupFeeKz: Number(subscription.setupFeeKz),
+              monthlyFeeKz: Number(subscription.monthlyFeeKz),
+              payments: subscription.payments.map((p) => ({
+                ...p,
+                amountKz: Number(p.amountKz),
+              })),
+            }
+          : null;
+
+        const billingStatus = evaluateSubscriptionAccess({
+          restaurantStatus: restaurantRecord?.status ?? 'ACTIVE',
+          subscription: serializedSub,
+        });
+
+        res.status(200).json({
+          subscription: serializedSub,
+          billingStatus,
+        });
+      } catch {
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Não foi possível carregar os dados do plano comercial.',
+        });
+      }
+    },
+  );
+
+  router.get(
+    '/:id/renewal-requests',
+    requireRestaurantAccess(['RESTAURANT_ADMIN', 'STAFF']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const restaurantId = String(req.params.id);
+      try {
+        const prisma = getPrismaClient();
+        const requests = await prisma.renewalRequest.findMany({
+          where: { restaurantId },
+          orderBy: { createdAt: 'desc' },
+          take: 20,
+          select: {
+            id: true,
+            plan: true,
+            billingCycle: true,
+            amountKz: true,
+            method: true,
+            reference: true,
+            proofUrl: true,
+            notes: true,
+            status: true,
+            reviewedAt: true,
+            createdAt: true,
+          },
+        });
+
+        res.status(200).json({
+          renewalRequests: requests.map((item) => ({
+            ...item,
+            amountKz: Number(item.amountKz),
+          })),
+        });
+      } catch {
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Não foi possível carregar o histórico de pedidos de renovação.',
+        });
+      }
+    },
+  );
+
+  // Nota: Permitido mesmo quando a conta está SUSPENDED para que o proprietário possa regularizar a assinatura.
+  router.post(
+    '/:id/renewal-requests',
+    requireRestaurantAccess(['RESTAURANT_ADMIN']),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const restaurantId = String(req.params.id);
+      const parsed = createRenewalRequestSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message: parsed.error.issues[0]?.message ?? 'Dados do comprovativo inválidos.',
+        });
+        return;
+      }
+
+      const data = parsed.data;
+      try {
+        const prisma = getPrismaClient();
+        const currentSub = await prisma.subscription.findFirst({
+          where: { restaurantId },
+          orderBy: { createdAt: 'desc' },
+          select: { id: true, plan: true, monthlyFeeKz: true },
+        });
+
+        const pendingCount = await prisma.renewalRequest.count({
+          where: { restaurantId, status: 'PENDING' },
+        });
+        if (pendingCount >= 3) {
+          res.status(429).json({
+            error: 'TOO_MANY_PENDING',
+            message:
+              'Já existem 3 pedidos de renovação pendentes para este restaurante. Aguarde a validação da FlowBusiness.',
+          });
+          return;
+        }
+
+        const planSpec = getCommercialPlanSpec(data.plan);
+        const authoritativeMonthly =
+          currentSub && currentSub.plan === data.plan && Number(currentSub.monthlyFeeKz) > 0
+            ? Number(currentSub.monthlyFeeKz)
+            : planSpec.monthlyFeeKz;
+        const pricing = computeBillingCyclePricing(authoritativeMonthly, data.billingCycle);
+
+        const created = await prisma.renewalRequest.create({
+          data: {
+            restaurantId,
+            subscriptionId: currentSub?.id ?? null,
+            plan: data.plan,
+            billingCycle: data.billingCycle,
+            amountKz: pricing.totalAmountKz.toFixed(2),
+            method: data.method,
+            reference: data.reference,
+            proofUrl: data.proofUrl ? data.proofUrl : null,
+            notes: data.notes ? data.notes : null,
+            status: 'PENDING',
+          },
+          select: {
+            id: true,
+            plan: true,
+            billingCycle: true,
+            amountKz: true,
+            method: true,
+            reference: true,
+            proofUrl: true,
+            notes: true,
+            status: true,
+            reviewedAt: true,
+            createdAt: true,
+          },
+        });
+
+        res.status(201).json({
+          renewalRequest: {
+            ...created,
+            amountKz: Number(created.amountKz),
+          },
+        });
+      } catch {
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Erro ao submeter pedido de renovação.',
+        });
+      }
+    },
+  );
+
+  return router;
+}

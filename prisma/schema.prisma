@@ -1,0 +1,450 @@
+// FlowMenu — Schema Prisma (PostgreSQL / Neon)
+// Arquitectura Multi-Tenant com isolamento por restaurantId e UUID como chave primária.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum GlobalRole {
+  USER
+  SUPER_ADMIN
+}
+
+enum RestaurantRole {
+  RESTAURANT_ADMIN
+  STAFF
+}
+
+enum RestaurantStatus {
+  DRAFT
+  ACTIVE
+  SUSPENDED
+}
+
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  PREPARING
+  READY
+  COMPLETED
+  CANCELLED
+}
+
+enum PlanTier {
+  START
+  PRO
+  PREMIUM
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  PAST_DUE
+  SUSPENDED
+  CANCELLED
+}
+
+enum BillingCycle {
+  MONTHLY
+  QUARTERLY
+  SEMIANNUAL
+}
+
+enum TableCallType {
+  CHAMAR_EMPREGADO
+  PEDIR_CONTA
+}
+
+enum TableCallStatus {
+  OPEN
+  RESOLVED
+}
+
+enum RenewalRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model User {
+  id           String       @id @default(uuid()) @db.Uuid
+  name         String
+  email        String       @unique
+  phone        String?
+  passwordHash String       @map("password_hash")
+  globalRole   GlobalRole   @default(USER) @map("global_role")
+  isActive     Boolean      @default(true) @map("is_active")
+  createdAt    DateTime     @default(now()) @map("created_at")
+  updatedAt    DateTime     @updatedAt @map("updated_at")
+
+  memberships         Membership[]
+  customerOrders      Order[]              @relation("CustomerOrders")
+  notifications       OrderNotification[]
+  loyaltyCards        LoyaltyCard[]
+  reviews             Review[]
+  favoriteRestaurants FavoriteRestaurant[]
+
+  @@map("users")
+}
+
+model Restaurant {
+  id                 String           @id @default(uuid()) @db.Uuid
+  name               String
+  slug               String           @unique
+  description        String?
+  logoUrl            String?          @map("logo_url")
+  coverUrl           String?          @map("cover_url")
+  status             RestaurantStatus @default(DRAFT)
+  isSponsoredFeature Boolean          @default(false) @map("is_sponsored_feature")
+  sponsoredUntil     DateTime?        @map("sponsored_until")
+  createdAt          DateTime         @default(now()) @map("created_at")
+  updatedAt          DateTime         @updatedAt @map("updated_at")
+
+  memberships        Membership[]
+  menus              Menu[]
+  categories         Category[]
+  products           Product[]
+  orders             Order[]
+  orderNotifications OrderNotification[]
+  subscriptions      Subscription[]
+  payments           Payment[]
+  theme              Theme?
+  settings           RestaurantSettings?
+  tableCalls         TableCall[]
+  loyaltyCards       LoyaltyCard[]
+  reviews            Review[]
+  favoriteBy         FavoriteRestaurant[]
+  renewalRequests    RenewalRequest[]
+
+  @@index([status])
+  @@index([isSponsoredFeature])
+  @@map("restaurants")
+}
+
+model Membership {
+  id                    String         @id @default(uuid()) @db.Uuid
+  userId                String         @map("user_id") @db.Uuid
+  restaurantId          String         @map("restaurant_id") @db.Uuid
+  role                  RestaurantRole @default(STAFF)
+  canManageOrders       Boolean        @default(true) @map("can_manage_orders")
+  canManageAvailability Boolean        @default(true) @map("can_manage_availability")
+  createdAt             DateTime       @default(now()) @map("created_at")
+  updatedAt             DateTime       @updatedAt @map("updated_at")
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, restaurantId])
+  @@index([restaurantId])
+  @@map("memberships")
+}
+
+model Menu {
+  id           String     @id @default(uuid()) @db.Uuid
+  restaurantId String     @map("restaurant_id") @db.Uuid
+  title        String     @default("Cardápio Principal")
+  isPublished  Boolean    @default(false) @map("is_published")
+  publishedAt  DateTime?  @map("published_at")
+  createdAt    DateTime   @default(now()) @map("created_at")
+  updatedAt    DateTime   @updatedAt @map("updated_at")
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  categories Category[]
+
+  @@index([restaurantId])
+  @@map("menus")
+}
+
+model Category {
+  id           String    @id @default(uuid()) @db.Uuid
+  restaurantId String    @map("restaurant_id") @db.Uuid
+  menuId       String    @map("menu_id") @db.Uuid
+  name         String
+  description  String?
+  sortOrder    Int       @default(0) @map("sort_order")
+  isActive     Boolean   @default(true) @map("is_active")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  menu       Menu       @relation(fields: [menuId], references: [id], onDelete: Cascade)
+  products   Product[]
+
+  @@index([restaurantId, sortOrder])
+  @@index([menuId])
+  @@map("categories")
+}
+
+model Product {
+  id           String      @id @default(uuid()) @db.Uuid
+  restaurantId String      @map("restaurant_id") @db.Uuid
+  categoryId   String      @map("category_id") @db.Uuid
+  name         String
+  description  String?
+  priceKz      Decimal     @map("price_kz") @db.Decimal(12, 2)
+  promoPriceKz Decimal?    @map("promo_price_kz") @db.Decimal(12, 2)
+  promoLabel   String?     @map("promo_label")
+  optionsJson  Json?       @map("options_json")
+  imageUrl     String?     @map("image_url")
+  isAvailable  Boolean     @default(true) @map("is_available")
+  isFeatured   Boolean     @default(false) @map("is_featured")
+  sortOrder    Int         @default(0) @map("sort_order")
+  createdAt    DateTime    @default(now()) @map("created_at")
+  updatedAt    DateTime    @updatedAt @map("updated_at")
+
+  restaurant Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  category   Category    @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  orderItems OrderItem[]
+
+  @@index([restaurantId, categoryId, sortOrder])
+  @@index([restaurantId, isFeatured])
+  @@map("products")
+}
+
+model Order {
+  id              String      @id @default(uuid()) @db.Uuid
+  restaurantId    String      @map("restaurant_id") @db.Uuid
+  customerUserId  String?     @map("customer_user_id") @db.Uuid
+  orderNumber     String      @map("order_number")
+  customerName    String      @map("customer_name")
+  customerPhone   String?     @map("customer_phone")
+  deliveryAddress String?     @map("delivery_address")
+  tableLabel      String?     @map("table_label")
+  fulfillmentType String      @default("ENTREGA") @map("fulfillment_type")
+  deliveryFeeKz   Decimal     @default(0) @map("delivery_fee_kz") @db.Decimal(10, 2)
+  notes           String?
+  totalKz         Decimal     @map("total_kz") @db.Decimal(12, 2)
+  status          OrderStatus @default(PENDING)
+  sentViaWhatsapp Boolean     @default(true) @map("sent_via_whatsapp")
+  loyaltyAwarded  Boolean     @default(false) @map("loyalty_awarded")
+  createdAt       DateTime    @default(now()) @map("created_at")
+  updatedAt       DateTime    @updatedAt @map("updated_at")
+
+  restaurant    Restaurant          @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  customerUser  User?               @relation("CustomerOrders", fields: [customerUserId], references: [id], onDelete: SetNull)
+  items         OrderItem[]
+  notifications OrderNotification[]
+  review        Review?
+
+  @@index([restaurantId, createdAt])
+  @@index([restaurantId, status])
+  @@index([customerUserId, createdAt])
+  @@map("orders")
+}
+
+model OrderNotification {
+  id           String      @id @default(uuid()) @db.Uuid
+  userId       String      @map("user_id") @db.Uuid
+  orderId      String      @map("order_id") @db.Uuid
+  restaurantId String      @map("restaurant_id") @db.Uuid
+  status       OrderStatus
+  title        String
+  message      String
+  isRead       Boolean     @default(false) @map("is_read")
+  createdAt    DateTime    @default(now()) @map("created_at")
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  order      Order      @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt])
+  @@index([orderId])
+  @@map("order_notifications")
+}
+
+model OrderItem {
+  id                     String   @id @default(uuid()) @db.Uuid
+  orderId                String   @map("order_id") @db.Uuid
+  productId              String?  @map("product_id") @db.Uuid
+  productName            String   @map("product_name")
+  selectedOptionsSummary String?  @map("selected_options_summary")
+  unitPriceKz            Decimal  @map("unit_price_kz") @db.Decimal(12, 2)
+  quantity               Int
+  subtotalKz             Decimal  @map("subtotal_kz") @db.Decimal(12, 2)
+
+  order   Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+
+  @@index([orderId])
+  @@map("order_items")
+}
+
+model Subscription {
+  id           String             @id @default(uuid()) @db.Uuid
+  restaurantId String             @map("restaurant_id") @db.Uuid
+  plan         PlanTier           @default(START)
+  status       SubscriptionStatus @default(ACTIVE)
+  billingCycle BillingCycle       @default(MONTHLY) @map("billing_cycle")
+  setupFeeKz   Decimal            @map("setup_fee_kz") @db.Decimal(12, 2)
+  monthlyFeeKz Decimal            @map("monthly_fee_kz") @db.Decimal(12, 2)
+  startsAt     DateTime           @default(now()) @map("starts_at")
+  expiresAt    DateTime?          @map("expires_at")
+  notes        String?
+  createdAt    DateTime           @default(now()) @map("created_at")
+  updatedAt    DateTime           @updatedAt @map("updated_at")
+
+  restaurant      Restaurant       @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  payments        Payment[]
+  renewalRequests RenewalRequest[]
+
+  @@index([restaurantId, status])
+  @@map("subscriptions")
+}
+
+model Payment {
+  id             String   @id @default(uuid()) @db.Uuid
+  restaurantId   String   @map("restaurant_id") @db.Uuid
+  subscriptionId String   @map("subscription_id") @db.Uuid
+  amountKz       Decimal  @map("amount_kz") @db.Decimal(12, 2)
+  method         String   @default("TRANSFERENCIA")
+  reference      String?
+  notes          String?
+  paidAt         DateTime @default(now()) @map("paid_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  restaurant   Restaurant   @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  subscription Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+
+  @@index([restaurantId, paidAt])
+  @@index([subscriptionId])
+  @@map("payments")
+}
+
+model Theme {
+  id             String   @id @default(uuid()) @db.Uuid
+  restaurantId   String   @unique @map("restaurant_id") @db.Uuid
+  primaryColor   String   @default("#0B3B2B") @map("primary_color")
+  accentColor    String   @default("#16A34A") @map("accent_color")
+  surfaceColor   String   @default("#FFFFFF") @map("surface_color")
+  fontPreset     String   @default("jakarta") @map("font_preset")
+  showCoverImage Boolean  @default(true) @map("show_cover_image")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@map("themes")
+}
+
+model RestaurantSettings {
+  id                   String   @id @default(uuid()) @db.Uuid
+  restaurantId         String   @unique @map("restaurant_id") @db.Uuid
+  whatsappNumber       String?  @map("whatsapp_number")
+  phone                String?
+  address              String?
+  neighborhood         String?
+  city                 String   @default("Luanda")
+  latitude             Float?
+  longitude            Float?
+  googleMapsUrl        String?  @map("google_maps_url")
+  openingHours         String?  @map("opening_hours")
+  estimatedPrepMinutes Int?     @map("estimated_prep_minutes")
+  deliveryFeeKz        Decimal? @map("delivery_fee_kz") @db.Decimal(10, 2)
+  isOpenNow            Boolean  @default(true) @map("is_open_now")
+  instagramUrl         String?  @map("instagram_url")
+  facebookUrl          String?  @map("facebook_url")
+  acceptsDelivery      Boolean  @default(true) @map("accepts_delivery")
+  currencyCode         String   @default("AOA") @map("currency_code")
+  loyaltyEnabled       Boolean  @default(false) @map("loyalty_enabled")
+  loyaltyTargetOrders  Int      @default(8) @map("loyalty_target_orders")
+  loyaltyRewardText    String?  @map("loyalty_reward_text")
+  updatedAt            DateTime @updatedAt @map("updated_at")
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@map("restaurant_settings")
+}
+
+model TableCall {
+  id           String          @id @default(uuid()) @db.Uuid
+  restaurantId String          @map("restaurant_id") @db.Uuid
+  tableLabel   String          @map("table_label")
+  callType     TableCallType   @map("call_type")
+  status       TableCallStatus @default(OPEN)
+  notes        String?
+  createdAt    DateTime        @default(now()) @map("created_at")
+  resolvedAt   DateTime?       @map("resolved_at")
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@index([restaurantId, status, createdAt])
+  @@map("table_calls")
+}
+
+model LoyaltyCard {
+  id            String    @id @default(uuid()) @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  restaurantId  String    @map("restaurant_id") @db.Uuid
+  stampsCount   Int       @default(0) @map("stamps_count")
+  redeemedCount Int       @default(0) @map("redeemed_count")
+  lastStampAt   DateTime? @map("last_stamp_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, restaurantId])
+  @@index([restaurantId, stampsCount])
+  @@map("loyalty_cards")
+}
+
+model Review {
+  id           String   @id @default(uuid()) @db.Uuid
+  orderId      String   @unique @map("order_id") @db.Uuid
+  userId       String   @map("user_id") @db.Uuid
+  restaurantId String   @map("restaurant_id") @db.Uuid
+  rating       Int
+  tag          String?
+  comment      String?
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  order      Order      @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@index([restaurantId, createdAt])
+  @@index([userId])
+  @@map("reviews")
+}
+
+model FavoriteRestaurant {
+  id           String   @id @default(uuid()) @db.Uuid
+  userId       String   @map("user_id") @db.Uuid
+  restaurantId String   @map("restaurant_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, restaurantId])
+  @@index([userId])
+  @@map("favorite_restaurants")
+}
+
+model RenewalRequest {
+  id             String               @id @default(uuid()) @db.Uuid
+  restaurantId   String               @map("restaurant_id") @db.Uuid
+  subscriptionId String?              @map("subscription_id") @db.Uuid
+  plan           PlanTier
+  billingCycle   BillingCycle         @default(MONTHLY) @map("billing_cycle")
+  amountKz       Decimal              @map("amount_kz") @db.Decimal(12, 2)
+  method         String               @default("MULTICAIXA_EXPRESS")
+  reference      String
+  proofUrl       String?              @map("proof_url")
+  notes          String?
+  status         RenewalRequestStatus @default(PENDING)
+  reviewedAt     DateTime?            @map("reviewed_at")
+  createdAt      DateTime             @default(now()) @map("created_at")
+
+  restaurant   Restaurant    @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  subscription Subscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([restaurantId, createdAt])
+  @@map("renewal_requests")
+}
+

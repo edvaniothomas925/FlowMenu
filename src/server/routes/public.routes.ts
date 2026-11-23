@@ -1,0 +1,1042 @@
+import crypto from 'node:crypto';
+import { Router } from 'express';
+import type { Request, Response } from 'express';
+import { getJwtSecret, parseServerEnv } from '../config/env.ts';
+import { getPrismaClient } from '../db/prisma.ts';
+import { extractBearerToken } from '../middleware/auth.ts';
+import { verifyAccessToken } from '../security/jwt.ts';
+import { createRateLimiter } from '../security/rateLimit.ts';
+import {
+  checkRestaurantBillingAccess,
+  syncExpiredSubscriptions,
+} from '../services/subscriptionEnforcement.ts';
+import {
+  buildCustomerPinMapsUrl,
+  calculateDistanceKm,
+  isValidLatitude,
+  isValidLongitude,
+} from '../../shared/geo.ts';
+import { evaluateLoyaltyProgress, isSponsorActive } from '../../shared/growth.ts';
+import {
+  buildOrderStatusNotificationCopy,
+  buildWhatsappClickToChatUrl,
+  computeOrderSummary,
+  formatWhatsappOrderMessage,
+  normalizeWhatsappNumber,
+} from '../../shared/order.ts';
+import type { AuthoritativeProductInfo } from '../../shared/order.ts';
+import { parseProductOptionGroups } from '../../shared/productOptions.ts';
+import { createPublicOrderSchema, createTableCallSchema } from '../../shared/validation.ts';
+
+const SLUG_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+const publicOrderLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 25,
+  message: 'Demasiados pedidos enviados em pouco tempo. Aguarde alguns minutos.',
+});
+
+const publicTableCallLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 20,
+  message: 'Demasiados pedidos de atendimento em pouco tempo. Aguarde alguns instantes.',
+});
+
+export function createPublicRouter(): Router {
+  const router = Router();
+
+  router.get('/menus', async (req: Request, res: Response) => {
+    const env = parseServerEnv(process.env);
+    if (!env.databaseConfigured) {
+      res.status(200).json({
+        restaurants: [],
+        facets: { cities: [], neighborhoods: [] },
+        databaseConfigured: false,
+      });
+      return;
+    }
+
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    const city = typeof req.query.city === 'string' ? req.query.city.trim() : '';
+    const neighborhood =
+      typeof req.query.neighborhood === 'string' ? req.query.neighborhood.trim() : '';
+    const deliveryOnly = req.query.deliveryOnly === 'true';
+    const openOnly = req.query.openOnly === 'true';
+
+    const rawLat = typeof req.query.lat === 'string' ? Number(req.query.lat) : Number.NaN;
+    const rawLng = typeof req.query.lng === 'string' ? Number(req.query.lng) : Number.NaN;
+    const hasUserCoords = isValidLatitude(rawLat) && isValidLongitude(rawLng);
+
+    const rawMaxDist =
+      typeof req.query.maxDistanceKm === 'string' ? Number(req.query.maxDistanceKm) : Number.NaN;
+    const maxDistanceKm =
+      Number.isFinite(rawMaxDist) && rawMaxDist > 0 && rawMaxDist <= 500 ? rawMaxDist : null;
+
+    const sortParam = typeof req.query.sort === 'string' ? req.query.sort : '';
+    const sortMode: 'distance' | 'recent' | 'fee' =
+      sortParam === 'fee'
+        ? 'fee'
+        : sortParam === 'recent'
+          ? 'recent'
+          : hasUserCoords || sortParam === 'distance'
+            ? 'distance'
+            : 'recent';
+
+    try {
+      const prisma = getPrismaClient();
+      await syncExpiredSubscriptions(prisma);
+
+      const allPublishedForFacets = await prisma.restaurant.findMany({
+        where: {
+          status: { not: 'SUSPENDED' },
+          menus: { some: { isPublished: true } },
+        },
+        select: {
+          settings: {
+            select: {
+              city: true,
+              neighborhood: true,
+            },
+          },
+        },
+      });
+
+      const citySet = new Set<string>();
+      const neighborhoodSet = new Set<string>();
+      for (const item of allPublishedForFacets) {
+        if (item.settings?.city?.trim()) {
+          citySet.add(item.settings.city.trim());
+        }
+        if (item.settings?.neighborhood?.trim()) {
+          neighborhoodSet.add(item.settings.neighborhood.trim());
+        }
+      }
+
+      const whereClause: Record<string, unknown> = {
+        status: { not: 'SUSPENDED' },
+        menus: {
+          some: { isPublished: true },
+        },
+      };
+
+      if (search) {
+        whereClause.OR = [
+          { name: { contains: search, mode: 'insensitive' } },
+          { description: { contains: search, mode: 'insensitive' } },
+          { settings: { is: { city: { contains: search, mode: 'insensitive' } } } },
+          { settings: { is: { neighborhood: { contains: search, mode: 'insensitive' } } } },
+          {
+            products: {
+              some: {
+                isAvailable: true,
+                name: { contains: search, mode: 'insensitive' },
+              },
+            },
+          },
+        ];
+      }
+
+      if (city || neighborhood || deliveryOnly || openOnly) {
+        whereClause.settings = {
+          is: {
+            ...(city ? { city: { contains: city, mode: 'insensitive' } } : {}),
+            ...(neighborhood
+              ? { neighborhood: { contains: neighborhood, mode: 'insensitive' } }
+              : {}),
+            ...(deliveryOnly ? { acceptsDelivery: true } : {}),
+            ...(openOnly ? { isOpenNow: true } : {}),
+          },
+        };
+      }
+
+      const restaurants = await prisma.restaurant.findMany({
+        where: whereClause,
+        orderBy: [{ updatedAt: 'desc' }],
+        take: 48,
+        select: {
+          id: true,
+          name: true,
+          slug: true,
+          description: true,
+          logoUrl: true,
+          coverUrl: true,
+          isSponsoredFeature: true,
+          sponsoredUntil: true,
+          theme: {
+            select: {
+              primaryColor: true,
+              accentColor: true,
+            },
+          },
+          settings: {
+            select: {
+              city: true,
+              neighborhood: true,
+              address: true,
+              latitude: true,
+              longitude: true,
+              googleMapsUrl: true,
+              openingHours: true,
+              estimatedPrepMinutes: true,
+              deliveryFeeKz: true,
+              isOpenNow: true,
+              acceptsDelivery: true,
+              loyaltyEnabled: true,
+            },
+          },
+          reviews: {
+            select: { rating: true },
+          },
+          products: {
+            where: {
+              isAvailable: true,
+              category: {
+                isActive: true,
+                menu: { isPublished: true },
+              },
+            },
+            orderBy: [{ isFeatured: 'desc' }, { sortOrder: 'asc' }],
+            take: 3,
+            select: {
+              id: true,
+              name: true,
+              priceKz: true,
+              promoPriceKz: true,
+              promoLabel: true,
+              imageUrl: true,
+            },
+          },
+          _count: {
+            select: {
+              products: {
+                where: {
+                  isAvailable: true,
+                  category: {
+                    isActive: true,
+                    menu: { isPublished: true },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+
+      const now = new Date();
+
+      let mapped = restaurants.map((r) => {
+        const settings = r.settings
+          ? {
+              city: r.settings.city,
+              neighborhood: r.settings.neighborhood,
+              address: r.settings.address,
+              latitude: r.settings.latitude,
+              longitude: r.settings.longitude,
+              googleMapsUrl: r.settings.googleMapsUrl,
+              openingHours: r.settings.openingHours,
+              estimatedPrepMinutes: r.settings.estimatedPrepMinutes,
+              deliveryFeeKz:
+                r.settings.deliveryFeeKz !== null ? Number(r.settings.deliveryFeeKz) : null,
+              isOpenNow: r.settings.isOpenNow,
+              acceptsDelivery: r.settings.acceptsDelivery,
+              loyaltyEnabled: r.settings.loyaltyEnabled,
+            }
+          : {
+              city: 'Luanda',
+              neighborhood: null,
+              address: null,
+              latitude: null,
+              longitude: null,
+              googleMapsUrl: null,
+              openingHours: null,
+              estimatedPrepMinutes: null,
+              deliveryFeeKz: null,
+              isOpenNow: true,
+              acceptsDelivery: true,
+              loyaltyEnabled: false,
+            };
+
+        const distanceKm =
+          hasUserCoords &&
+          settings.latitude !== null &&
+          settings.longitude !== null
+            ? calculateDistanceKm(rawLat, rawLng, settings.latitude, settings.longitude)
+            : null;
+
+        const reviewCount = r.reviews.length;
+        const ratingAvg =
+          reviewCount > 0
+            ? Math.round(
+                (r.reviews.reduce((sum, rev) => sum + rev.rating, 0) / reviewCount) * 10,
+              ) / 10
+            : null;
+
+        const isSponsored = isSponsorActive(r.isSponsoredFeature, r.sponsoredUntil, now);
+
+        return {
+          id: r.id,
+          name: r.name,
+          slug: r.slug,
+          description: r.description,
+          logoUrl: r.logoUrl,
+          coverUrl: r.coverUrl,
+          distanceKm,
+          isSponsored,
+          ratingAvg,
+          reviewCount,
+          theme: r.theme ?? { primaryColor: '#0B3B2B', accentColor: '#16A34A' },
+          settings,
+          publishedProductCount: r._count.products,
+          featuredProducts: r.products.map((p) => ({
+            ...p,
+            priceKz: Number(p.priceKz),
+            promoPriceKz: p.promoPriceKz !== null ? Number(p.promoPriceKz) : null,
+          })),
+        };
+      });
+
+      if (hasUserCoords && maxDistanceKm !== null) {
+        mapped = mapped.filter(
+          (item) => item.distanceKm !== null && item.distanceKm <= maxDistanceKm,
+        );
+      }
+
+      mapped.sort((a, b) => {
+        if (a.isSponsored !== b.isSponsored) {
+          return a.isSponsored ? -1 : 1;
+        }
+        if (sortMode === 'distance' && hasUserCoords) {
+          if (a.distanceKm !== null && b.distanceKm !== null) {
+            return a.distanceKm - b.distanceKm;
+          }
+          if (a.distanceKm !== null) return -1;
+          if (b.distanceKm !== null) return 1;
+        } else if (sortMode === 'fee') {
+          const feeA = a.settings.acceptsDelivery
+            ? (a.settings.deliveryFeeKz ?? Number.MAX_SAFE_INTEGER)
+            : Number.MAX_SAFE_INTEGER;
+          const feeB = b.settings.acceptsDelivery
+            ? (b.settings.deliveryFeeKz ?? Number.MAX_SAFE_INTEGER)
+            : Number.MAX_SAFE_INTEGER;
+          if (feeA !== feeB) return feeA - feeB;
+        }
+        return 0;
+      });
+
+      res.status(200).json({
+        databaseConfigured: true,
+        facets: {
+          cities: Array.from(citySet).sort((a, b) => a.localeCompare(b, 'pt')),
+          neighborhoods: Array.from(neighborhoodSet).sort((a, b) => a.localeCompare(b, 'pt')),
+        },
+        restaurants: mapped.slice(0, 24),
+      });
+    } catch {
+      res.status(200).json({
+        restaurants: [],
+        facets: { cities: [], neighborhoods: [] },
+        databaseConfigured: true,
+      });
+    }
+  });
+
+  router.get('/menus/:slug', async (req: Request, res: Response) => {
+    const slug = String(req.params.slug || '').trim().toLowerCase();
+    if (!slug || !SLUG_REGEX.test(slug)) {
+      res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: 'Identificador de cardápio inválido.',
+      });
+      return;
+    }
+
+    const token = extractBearerToken(req);
+    let viewerUserId: string | null = null;
+    if (token) {
+      const decoded = verifyAccessToken(token, getJwtSecret());
+      if (decoded) {
+        viewerUserId = decoded.sub;
+      }
+    }
+
+    try {
+      const prisma = getPrismaClient();
+      const restaurant = await prisma.restaurant.findUnique({
+        where: { slug },
+        select: {
+          id: true,
+          name: true,
+          slug: true,
+          description: true,
+          logoUrl: true,
+          coverUrl: true,
+          status: true,
+          theme: {
+            select: {
+              id: true,
+              restaurantId: true,
+              primaryColor: true,
+              accentColor: true,
+              surfaceColor: true,
+              fontPreset: true,
+              showCoverImage: true,
+              updatedAt: true,
+            },
+          },
+          settings: {
+            select: {
+              whatsappNumber: true,
+              phone: true,
+              address: true,
+              neighborhood: true,
+              city: true,
+              latitude: true,
+              longitude: true,
+              googleMapsUrl: true,
+              openingHours: true,
+              estimatedPrepMinutes: true,
+              deliveryFeeKz: true,
+              isOpenNow: true,
+              instagramUrl: true,
+              facebookUrl: true,
+              acceptsDelivery: true,
+              currencyCode: true,
+              loyaltyEnabled: true,
+              loyaltyTargetOrders: true,
+              loyaltyRewardText: true,
+            },
+          },
+          menus: {
+            where: { isPublished: true },
+            orderBy: { createdAt: 'asc' },
+            take: 1,
+            select: {
+              id: true,
+              title: true,
+              isPublished: true,
+              publishedAt: true,
+            },
+          },
+        },
+      });
+
+      if (!restaurant) {
+        res.status(404).json({
+          error: 'RESTAURANT_NOT_FOUND',
+          message: 'Cardápio não encontrado.',
+        });
+        return;
+      }
+
+      const billingCheck = await checkRestaurantBillingAccess(prisma, restaurant.id);
+      if (!billingCheck.allowed || restaurant.status === 'SUSPENDED') {
+        res.status(403).json({
+          error: 'RESTAURANT_SUSPENDED',
+          message: 'Este estabelecimento encontra-se temporariamente indisponível.',
+        });
+        return;
+      }
+
+      const activeMenu = restaurant.menus[0];
+      if (!activeMenu) {
+        res.status(404).json({
+          error: 'MENU_NOT_PUBLISHED',
+          message: 'Este restaurante ainda não publicou o seu cardápio digital.',
+        });
+        return;
+      }
+
+      const [categories, reviewAggregate, recentReviews, loyaltyCardRecord, favoriteRecord] =
+        await Promise.all([
+          prisma.category.findMany({
+            where: {
+              restaurantId: restaurant.id,
+              menuId: activeMenu.id,
+              isActive: true,
+            },
+            orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+            select: {
+              id: true,
+              name: true,
+              description: true,
+              sortOrder: true,
+              products: {
+                orderBy: [{ sortOrder: 'asc' }, { createdAt: 'desc' }],
+                select: {
+                  id: true,
+                  categoryId: true,
+                  name: true,
+                  description: true,
+                  priceKz: true,
+                  promoPriceKz: true,
+                  promoLabel: true,
+                  optionsJson: true,
+                  imageUrl: true,
+                  isAvailable: true,
+                  isFeatured: true,
+                  sortOrder: true,
+                },
+              },
+            },
+          }),
+          prisma.review.aggregate({
+            where: { restaurantId: restaurant.id },
+            _avg: { rating: true },
+            _count: { id: true },
+          }),
+          prisma.review.findMany({
+            where: { restaurantId: restaurant.id },
+            orderBy: { createdAt: 'desc' },
+            take: 5,
+            select: {
+              id: true,
+              rating: true,
+              tag: true,
+              comment: true,
+              createdAt: true,
+              user: { select: { name: true } },
+            },
+          }),
+          viewerUserId
+            ? prisma.loyaltyCard.findUnique({
+                where: {
+                  userId_restaurantId: {
+                    userId: viewerUserId,
+                    restaurantId: restaurant.id,
+                  },
+                },
+                select: {
+                  id: true,
+                  stampsCount: true,
+                  redeemedCount: true,
+                },
+              })
+            : Promise.resolve(null),
+          viewerUserId
+            ? prisma.favoriteRestaurant.findUnique({
+                where: {
+                  userId_restaurantId: {
+                    userId: viewerUserId,
+                    restaurantId: restaurant.id,
+                  },
+                },
+                select: { id: true },
+              })
+            : Promise.resolve(null),
+        ]);
+
+      const serializedSettings = restaurant.settings
+        ? {
+            ...restaurant.settings,
+            deliveryFeeKz:
+              restaurant.settings.deliveryFeeKz !== null
+                ? Number(restaurant.settings.deliveryFeeKz)
+                : null,
+          }
+        : {
+            whatsappNumber: null,
+            phone: null,
+            address: null,
+            neighborhood: null,
+            city: 'Luanda',
+            latitude: null,
+            longitude: null,
+            googleMapsUrl: null,
+            openingHours: null,
+            estimatedPrepMinutes: null,
+            deliveryFeeKz: null,
+            isOpenNow: true,
+            instagramUrl: null,
+            facebookUrl: null,
+            acceptsDelivery: true,
+            currencyCode: 'AOA',
+            loyaltyEnabled: false,
+            loyaltyTargetOrders: 8,
+            loyaltyRewardText: null,
+          };
+
+      const loyaltyProgress = serializedSettings.loyaltyEnabled
+        ? evaluateLoyaltyProgress({
+            enabled: true,
+            stampsCount: loyaltyCardRecord?.stampsCount ?? 0,
+            targetOrders: serializedSettings.loyaltyTargetOrders,
+            rewardText: serializedSettings.loyaltyRewardText,
+          })
+        : null;
+
+      res.status(200).json({
+        restaurant: {
+          id: restaurant.id,
+          name: restaurant.name,
+          slug: restaurant.slug,
+          description: restaurant.description,
+          logoUrl: restaurant.logoUrl,
+          coverUrl: restaurant.coverUrl,
+        },
+        menu: activeMenu,
+        theme: restaurant.theme ?? {
+          primaryColor: '#0B3B2B',
+          accentColor: '#16A34A',
+          surfaceColor: '#FFFFFF',
+          fontPreset: 'jakarta',
+          showCoverImage: true,
+        },
+        settings: serializedSettings,
+        loyalty: loyaltyProgress
+          ? {
+              ...loyaltyProgress,
+              redeemedCount: loyaltyCardRecord?.redeemedCount ?? 0,
+            }
+          : null,
+        isFavorite: Boolean(favoriteRecord),
+        reviewsSummary: {
+          average:
+            reviewAggregate._avg.rating !== null
+              ? Math.round(reviewAggregate._avg.rating * 10) / 10
+              : null,
+          count: reviewAggregate._count.id,
+          recent: recentReviews.map((rev) => ({
+            id: rev.id,
+            rating: rev.rating,
+            tag: rev.tag,
+            comment: rev.comment,
+            authorName: rev.user.name.split(' ')[0] || 'Cliente',
+            createdAt: rev.createdAt.toISOString(),
+          })),
+        },
+        categories: categories.map((cat) => ({
+          ...cat,
+          products: cat.products.map((prod) => ({
+            ...prod,
+            priceKz: Number(prod.priceKz),
+            promoPriceKz: prod.promoPriceKz !== null ? Number(prod.promoPriceKz) : null,
+            optionsJson: parseProductOptionGroups(prod.optionsJson),
+          })),
+        })),
+      });
+    } catch {
+      res.status(503).json({
+        error: 'DATABASE_ERROR',
+        message: 'Não foi possível carregar o cardápio neste momento.',
+      });
+    }
+  });
+
+  router.post(
+    '/table-calls/:slug',
+    publicTableCallLimiter,
+    async (req: Request, res: Response) => {
+      const env = parseServerEnv(process.env);
+      if (!env.databaseConfigured) {
+        res.status(503).json({
+          error: 'DATABASE_UNCONFIGURED',
+          message: 'Base de dados PostgreSQL por configurar no servidor.',
+        });
+        return;
+      }
+
+      const slug = String(req.params.slug || '').trim().toLowerCase();
+      if (!slug || !SLUG_REGEX.test(slug)) {
+        res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message: 'Identificador de restaurante inválido.',
+        });
+        return;
+      }
+
+      const parsed = createTableCallSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message: parsed.error.issues[0]?.message ?? 'Dados do pedido de mesa inválidos.',
+        });
+        return;
+      }
+
+      try {
+        const prisma = getPrismaClient();
+        const restaurant = await prisma.restaurant.findUnique({
+          where: { slug },
+          select: {
+            id: true,
+            status: true,
+            menus: {
+              where: { isPublished: true },
+              take: 1,
+              select: { id: true },
+            },
+          },
+        });
+
+        if (!restaurant || restaurant.menus.length === 0) {
+          res.status(404).json({
+            error: 'MENU_UNAVAILABLE',
+            message: 'Este cardápio não está disponível.',
+          });
+          return;
+        }
+
+        const billingCheck = await checkRestaurantBillingAccess(prisma, restaurant.id);
+        if (!billingCheck.allowed || restaurant.status === 'SUSPENDED') {
+          res.status(403).json({
+            error: 'RESTAURANT_SUSPENDED',
+            message: 'Este estabelecimento encontra-se temporariamente indisponível.',
+          });
+          return;
+        }
+
+        const call = await prisma.tableCall.create({
+          data: {
+            restaurantId: restaurant.id,
+            tableLabel: parsed.data.tableLabel,
+            callType: parsed.data.callType,
+            notes: parsed.data.notes ? parsed.data.notes : null,
+          },
+          select: {
+            id: true,
+            tableLabel: true,
+            callType: true,
+            status: true,
+            notes: true,
+            createdAt: true,
+          },
+        });
+
+        res.status(201).json({ tableCall: call });
+      } catch {
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Não foi possível enviar a chamada de mesa.',
+        });
+      }
+    },
+  );
+
+  router.post('/orders/:slug', publicOrderLimiter, async (req: Request, res: Response) => {
+    const env = parseServerEnv(process.env);
+    if (!env.databaseConfigured) {
+      res.status(503).json({
+        error: 'DATABASE_UNCONFIGURED',
+        message: 'Base de dados PostgreSQL por configurar no servidor.',
+      });
+      return;
+    }
+
+    const slug = String(req.params.slug || '').trim().toLowerCase();
+    if (!slug || !SLUG_REGEX.test(slug)) {
+      res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: 'Identificador de restaurante inválido.',
+      });
+      return;
+    }
+
+    const parsed = createPublicOrderSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? 'Dados do pedido inválidos.',
+      });
+      return;
+    }
+
+    const data = parsed.data;
+    const token = extractBearerToken(req);
+
+    try {
+      const prisma = getPrismaClient();
+
+      let authenticatedUser: { id: string; phone: string | null } | null = null;
+      if (token) {
+        const decoded = verifyAccessToken(token, getJwtSecret());
+        if (!decoded) {
+          res.status(401).json({
+            error: 'INVALID_TOKEN',
+            message: 'A sua sessão expirou. Inicie sessão novamente ou peça sem conta.',
+          });
+          return;
+        }
+        const userRecord = await prisma.user.findUnique({
+          where: { id: decoded.sub },
+          select: { id: true, phone: true, isActive: true },
+        });
+        if (!userRecord || !userRecord.isActive) {
+          res.status(401).json({
+            error: 'ACCOUNT_DISABLED',
+            message: 'Conta inexistente ou desactivada.',
+          });
+          return;
+        }
+        authenticatedUser = { id: userRecord.id, phone: userRecord.phone };
+      }
+
+      const restaurant = await prisma.restaurant.findUnique({
+        where: { slug },
+        select: {
+          id: true,
+          name: true,
+          status: true,
+          settings: {
+            select: {
+              whatsappNumber: true,
+              acceptsDelivery: true,
+              deliveryFeeKz: true,
+              isOpenNow: true,
+            },
+          },
+          menus: {
+            where: { isPublished: true },
+            take: 1,
+            select: { id: true },
+          },
+        },
+      });
+
+      if (!restaurant || restaurant.menus.length === 0) {
+        res.status(404).json({
+          error: 'MENU_UNAVAILABLE',
+          message: 'Este cardápio não está disponível para receber pedidos.',
+        });
+        return;
+      }
+
+      const billingCheck = await checkRestaurantBillingAccess(prisma, restaurant.id);
+      if (!billingCheck.allowed || restaurant.status === 'SUSPENDED') {
+        res.status(403).json({
+          error: 'RESTAURANT_SUSPENDED',
+          message: 'Este estabelecimento encontra-se temporariamente suspenso para receber pedidos.',
+        });
+        return;
+      }
+
+      if (restaurant.settings && restaurant.settings.isOpenNow === false) {
+        res.status(409).json({
+          error: 'RESTAURANT_PAUSED',
+          message: 'Este estabelecimento encontra-se temporariamente fechado ou em pausa de pedidos.',
+        });
+        return;
+      }
+
+      if (data.fulfillmentType === 'ENTREGA' && restaurant.settings?.acceptsDelivery === false) {
+        res.status(400).json({
+          error: 'DELIVERY_UNAVAILABLE',
+          message:
+            'Este estabelecimento não aceita entregas ao domicílio. Seleccione Levantamento ou Consumo na Mesa.',
+        });
+        return;
+      }
+
+      const uniqueProductIds = Array.from(new Set(data.items.map((item) => item.productId)));
+      const dbProducts = await prisma.product.findMany({
+        where: {
+          id: { in: uniqueProductIds },
+          restaurantId: restaurant.id,
+          isAvailable: true,
+          category: {
+            isActive: true,
+            menu: { isPublished: true },
+          },
+        },
+        select: {
+          id: true,
+          name: true,
+          priceKz: true,
+          promoPriceKz: true,
+          optionsJson: true,
+        },
+      });
+
+      const productMap = new Map<string, AuthoritativeProductInfo>(
+        dbProducts.map((p) => [
+          p.id,
+          {
+            id: p.id,
+            name: p.name,
+            priceKz: Number(p.priceKz),
+            promoPriceKz: p.promoPriceKz !== null ? Number(p.promoPriceKz) : null,
+            optionsJson: p.optionsJson,
+          },
+        ]),
+      );
+
+      let summary;
+      try {
+        summary = computeOrderSummary(data.items, productMap);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.startsWith('MISSING_REQUIRED_OPTION:')) {
+          const groupName = msg.split(':')[1] || 'obrigatória';
+          res.status(400).json({
+            error: 'VALIDATION_ERROR',
+            message: `Seleccione uma opção obrigatória em "${groupName}".`,
+          });
+          return;
+        }
+        if (msg.startsWith('TOO_MANY_OPTIONS:') || msg.startsWith('INVALID_PRODUCT_OPTIONS:')) {
+          res.status(400).json({
+            error: 'VALIDATION_ERROR',
+            message: 'As variações seleccionadas para um dos pratos são inválidas.',
+          });
+          return;
+        }
+        res.status(400).json({
+          error: 'ITEM_UNAVAILABLE',
+          message:
+            'Um ou mais produtos seleccionados já não estão disponíveis. Actualize o cardápio.',
+        });
+        return;
+      }
+
+      const deliveryFeeKz =
+        data.fulfillmentType === 'ENTREGA' && restaurant.settings?.deliveryFeeKz != null
+          ? Math.max(0, Number(restaurant.settings.deliveryFeeKz))
+          : 0;
+      const grandTotalKz = Math.round((summary.totalKz + deliveryFeeKz) * 100) / 100;
+
+      const customerLocationUrl = data.customerLocation
+        ? buildCustomerPinMapsUrl(data.customerLocation.latitude, data.customerLocation.longitude)
+        : null;
+
+      const resolvedTableLabel =
+        data.fulfillmentType === 'MESA'
+          ? data.tableLabel?.trim() || data.deliveryAddress?.trim() || null
+          : null;
+
+      const addressWithPin =
+        data.deliveryAddress?.trim() && customerLocationUrl
+          ? `${data.deliveryAddress.trim()} (${customerLocationUrl})`
+          : data.deliveryAddress?.trim() || customerLocationUrl || null;
+
+      const dateTag = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const suffix = crypto.randomBytes(2).toString('hex').toUpperCase();
+      const orderNumber = `FM-${dateTag}-${suffix}`;
+      const hasWhatsapp = Boolean(normalizeWhatsappNumber(restaurant.settings?.whatsappNumber));
+      const resolvedPhone = data.customerPhone?.trim() || authenticatedUser?.phone || null;
+
+      const createdOrder = await prisma.$transaction(async (tx) => {
+        if (authenticatedUser && !authenticatedUser.phone && resolvedPhone) {
+          await tx.user.update({
+            where: { id: authenticatedUser.id },
+            data: { phone: resolvedPhone },
+          });
+        }
+
+        const order = await tx.order.create({
+          data: {
+            restaurantId: restaurant.id,
+            customerUserId: authenticatedUser?.id ?? null,
+            orderNumber,
+            customerName: data.customerName,
+            customerPhone: resolvedPhone,
+            fulfillmentType: data.fulfillmentType,
+            tableLabel: resolvedTableLabel,
+            deliveryFeeKz: deliveryFeeKz.toFixed(2),
+            deliveryAddress: addressWithPin,
+            notes: data.notes ? data.notes : null,
+            totalKz: grandTotalKz.toFixed(2),
+            status: 'PENDING',
+            sentViaWhatsapp: hasWhatsapp,
+            items: {
+              create: summary.lines.map((line) => ({
+                productId: line.productId,
+                productName: line.productName,
+                selectedOptionsSummary: line.selectedOptionsSummary,
+                unitPriceKz: line.unitPriceKz.toFixed(2),
+                quantity: line.quantity,
+                subtotalKz: line.subtotalKz.toFixed(2),
+              })),
+            },
+          },
+          select: {
+            id: true,
+            customerUserId: true,
+            orderNumber: true,
+            customerName: true,
+            customerPhone: true,
+            fulfillmentType: true,
+            tableLabel: true,
+            deliveryFeeKz: true,
+            deliveryAddress: true,
+            notes: true,
+            totalKz: true,
+            status: true,
+            sentViaWhatsapp: true,
+            createdAt: true,
+            items: {
+              select: {
+                id: true,
+                productId: true,
+                productName: true,
+                selectedOptionsSummary: true,
+                unitPriceKz: true,
+                quantity: true,
+                subtotalKz: true,
+              },
+            },
+          },
+        });
+
+        if (authenticatedUser) {
+          const copy = buildOrderStatusNotificationCopy(orderNumber, restaurant.name, 'PENDING');
+          await tx.orderNotification.create({
+            data: {
+              userId: authenticatedUser.id,
+              orderId: order.id,
+              restaurantId: restaurant.id,
+              status: 'PENDING',
+              title: copy.title,
+              message: copy.message,
+            },
+          });
+        }
+
+        return order;
+      });
+
+      const whatsappMessage = formatWhatsappOrderMessage({
+        restaurantName: restaurant.name,
+        orderNumber: createdOrder.orderNumber,
+        customerName: createdOrder.customerName,
+        customerPhone: createdOrder.customerPhone,
+        fulfillmentType: data.fulfillmentType,
+        tableLabel: resolvedTableLabel,
+        deliveryAddress: data.deliveryAddress?.trim() || null,
+        customerLocationUrl,
+        deliveryFeeKz,
+        notes: createdOrder.notes,
+        items: summary.lines,
+        totalKz: grandTotalKz,
+      });
+
+      const whatsappUrl = buildWhatsappClickToChatUrl(
+        restaurant.settings?.whatsappNumber,
+        whatsappMessage,
+      );
+
+      const { customerUserId, ...orderRest } = createdOrder;
+
+      res.status(201).json({
+        order: {
+          ...orderRest,
+          hasCustomerAccount: Boolean(customerUserId),
+          deliveryFeeKz: Number(createdOrder.deliveryFeeKz),
+          totalKz: Number(createdOrder.totalKz),
+          items: createdOrder.items.map((item) => ({
+            ...item,
+            unitPriceKz: Number(item.unitPriceKz),
+            subtotalKz: Number(item.subtotalKz),
+          })),
+        },
+        whatsappMessage,
+        whatsappUrl,
+      });
+    } catch {
+      res.status(503).json({
+        error: 'DATABASE_ERROR',
+        message: 'Não foi possível registar o seu pedido. Tente novamente.',
+      });
+    }
+  });
+
+  return router;
+}

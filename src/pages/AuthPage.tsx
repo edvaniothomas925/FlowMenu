@@ -1,0 +1,403 @@
+import { useEffect, useState } from 'react';
+import type { FormEvent } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { AlertTriangle, ArrowLeft, Eye, EyeOff, Shield } from 'lucide-react';
+import { useAuth } from '../context/AuthContext.tsx';
+import { ApiError, fetchBootstrapStatus } from '../services/api.ts';
+import { FREE_TRIAL_DAYS } from '../shared/health.ts';
+import {
+  bootstrapSuperAdminSchema,
+  loginSchema,
+  registerSchema,
+} from '../shared/validation.ts';
+import type { AuthUser, BootstrapStatusResponse } from '../types/auth.ts';
+
+type AuthTab = 'login' | 'register' | 'bootstrap';
+type AccountType = 'customer' | 'restaurant';
+
+function resolveRedirectTarget(
+  user: AuthUser,
+  redirectParam: string | null,
+): string {
+  if (redirectParam && redirectParam.startsWith('/') && !redirectParam.startsWith('//')) {
+    return redirectParam;
+  }
+  if (user.globalRole === 'SUPER_ADMIN' || user.memberships.length > 0) {
+    return '/painel';
+  }
+  return '/meus-pedidos';
+}
+
+export function AuthPage() {
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const { user, isAuthenticated, login, register, bootstrapSuperAdmin } = useAuth();
+
+  const initialTab: AuthTab = searchParams.get('modo') === 'registar' ? 'register' : 'login';
+  const initialAccountType: AccountType =
+    searchParams.get('tipo') === 'cliente' ? 'customer' : 'restaurant';
+  const redirectParam = searchParams.get('redirect');
+
+  const [activeTab, setActiveTab] = useState<AuthTab>(initialTab);
+  const [accountType, setAccountType] = useState<AccountType>(initialAccountType);
+  const [bootstrapStatus, setBootstrapStatus] = useState<BootstrapStatusResponse | null>(null);
+  const [showPassword, setShowPassword] = useState(false);
+
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
+  const [password, setPassword] = useState('');
+  const [restaurantName, setRestaurantName] = useState('');
+
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isAuthenticated && user) {
+      navigate(resolveRedirectTarget(user, redirectParam), { replace: true });
+    }
+  }, [isAuthenticated, user, redirectParam, navigate]);
+
+  useEffect(() => {
+    let active = true;
+    fetchBootstrapStatus()
+      .then((status) => {
+        if (active) setBootstrapStatus(status);
+      })
+      .catch(() => {
+        if (active) {
+          setBootstrapStatus({
+            databaseConfigured: false,
+            hasSuperAdmin: false,
+            canBootstrapSuperAdmin: false,
+          });
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  function switchTab(next: AuthTab): void {
+    setActiveTab(next);
+    setErrorMessage(null);
+  }
+
+  async function handleSubmit(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    setErrorMessage(null);
+
+    if (activeTab === 'login') {
+      const parsed = loginSchema.safeParse({ email, password });
+      if (!parsed.success) {
+        setErrorMessage(parsed.error.issues[0]?.message ?? 'Dados de entrada inválidos.');
+        return;
+      }
+      setSubmitting(true);
+      try {
+        const loggedUser = await login(parsed.data);
+        navigate(resolveRedirectTarget(loggedUser, redirectParam), { replace: true });
+      } catch (err: unknown) {
+        setErrorMessage(err instanceof ApiError ? err.message : 'Não foi possível iniciar sessão.');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    if (activeTab === 'register') {
+      const parsed = registerSchema.safeParse({
+        name,
+        email,
+        phone: phone.trim() || undefined,
+        password,
+        restaurantName:
+          accountType === 'restaurant' ? restaurantName.trim() || undefined : undefined,
+      });
+      if (!parsed.success) {
+        setErrorMessage(parsed.error.issues[0]?.message ?? 'Dados de registo inválidos.');
+        return;
+      }
+      setSubmitting(true);
+      try {
+        const createdUser = await register(parsed.data);
+        navigate(resolveRedirectTarget(createdUser, redirectParam), { replace: true });
+      } catch (err: unknown) {
+        setErrorMessage(err instanceof ApiError ? err.message : 'Não foi possível criar a conta.');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    const parsed = bootstrapSuperAdminSchema.safeParse({ name, email, password });
+    if (!parsed.success) {
+      setErrorMessage(parsed.error.issues[0]?.message ?? 'Dados do Super Admin inválidos.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const adminUser = await bootstrapSuperAdmin(parsed.data);
+      navigate(resolveRedirectTarget(adminUser, redirectParam), { replace: true });
+    } catch (err: unknown) {
+      setErrorMessage(
+        err instanceof ApiError ? err.message : 'Não foi possível criar o primeiro Super Admin.',
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div className="min-h-screen bg-[#F4F6F5] text-[#0F1F18] flex flex-col">
+      <header className="bg-white border-b border-[#DDE4E0]">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
+          <Link
+            to="/"
+            className="text-lg font-bold tracking-tight text-[#0B3B2B] whitespace-nowrap shrink-0"
+          >
+            FlowMenu
+          </Link>
+          <Link
+            to="/"
+            className="inline-flex items-center gap-2 text-sm font-medium text-[#475850] hover:text-[#0B3B2B] whitespace-nowrap shrink-0"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Voltar ao início</span>
+          </Link>
+        </div>
+      </header>
+
+      <main className="flex-1 flex items-center justify-center px-4 py-10">
+        <div className="w-full max-w-md bg-white border border-[#DDE4E0] rounded-xl p-6 sm:p-8 space-y-6">
+          <div className="space-y-1">
+            <p className="text-xs font-medium text-[#556960]">FlowBusiness · Acesso Seguro</p>
+            <h1 className="text-2xl font-bold text-[#0F1F18] tracking-tight">
+              {activeTab === 'login'
+                ? 'Entrar no FlowMenu'
+                : activeTab === 'register'
+                  ? accountType === 'customer'
+                    ? 'Criar Conta de Cliente'
+                    : 'Criar Conta de Restaurante'
+                  : 'Configurar Super Admin'}
+            </h1>
+          </div>
+
+          {bootstrapStatus && !bootstrapStatus.databaseConfigured && (
+            <div className="p-4 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] text-xs text-[#92400E] flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#D97706]" />
+              <div>
+                <p className="font-semibold">Base de dados PostgreSQL por configurar</p>
+                <p className="mt-1 leading-relaxed">
+                  Defina <code className="font-mono">DATABASE_URL</code> (Neon) e execute{' '}
+                  <code className="font-mono">npm run db:push</code> para activar o registo e início de sessão persistentes.
+                </p>
+              </div>
+            </div>
+          )}
+
+          <div
+            role="tablist"
+            aria-label="Modo de autenticação"
+            className="grid grid-cols-2 gap-1 p-1 bg-[#E7ECEA] rounded-lg"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'login'}
+              onClick={() => switchTab('login')}
+              className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                activeTab === 'login'
+                  ? 'bg-white text-[#0B3B2B] shadow-xs'
+                  : 'text-[#475850] hover:text-[#0F1F18]'
+              }`}
+            >
+              Entrar
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'register'}
+              onClick={() => switchTab('register')}
+              className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                activeTab === 'register'
+                  ? 'bg-white text-[#0B3B2B] shadow-xs'
+                  : 'text-[#475850] hover:text-[#0F1F18]'
+              }`}
+            >
+              Criar Conta
+            </button>
+          </div>
+
+          {activeTab === 'register' && (
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setAccountType('customer')}
+                className={`px-3 py-2 text-xs font-semibold rounded-lg border text-center cursor-pointer transition-colors ${
+                  accountType === 'customer'
+                    ? 'border-[#0B3B2B] bg-[#F0FDF4] text-[#0B3B2B]'
+                    : 'border-[#DDE4E0] bg-white text-[#475850] hover:bg-[#F8FAF9]'
+                }`}
+              >
+                Sou Cliente (Pedidos)
+              </button>
+              <button
+                type="button"
+                onClick={() => setAccountType('restaurant')}
+                className={`px-3 py-2 text-xs font-semibold rounded-lg border text-center cursor-pointer transition-colors ${
+                  accountType === 'restaurant'
+                    ? 'border-[#0B3B2B] bg-[#F0FDF4] text-[#0B3B2B]'
+                    : 'border-[#DDE4E0] bg-white text-[#475850] hover:bg-[#F8FAF9]'
+                }`}
+              >
+                Sou Restaurante
+              </button>
+            </div>
+          )}
+
+          {bootstrapStatus?.canBootstrapSuperAdmin && activeTab !== 'bootstrap' && (
+            <button
+              type="button"
+              onClick={() => switchTab('bootstrap')}
+              className="w-full px-3.5 py-2.5 rounded-lg border border-[#DDE4E0] bg-[#F8FAF9] hover:bg-[#EFF3F1] text-left flex items-center gap-2.5 transition-colors cursor-pointer"
+            >
+              <Shield className="w-4 h-4 text-[#0B3B2B] shrink-0" />
+              <span className="text-xs font-medium text-[#0B3B2B]">
+                Primeira execução: criar conta Super Admin da FlowBusiness
+              </span>
+            </button>
+          )}
+
+          {activeTab === 'bootstrap' && (
+            <div className="p-3.5 rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] text-xs text-[#166534] leading-relaxed">
+              Se já criou um restaurante com o seu email, pode usar esse <strong>mesmo email e palavra-passe</strong> para activar esta conta como Super Admin sem perder o restaurante.
+            </div>
+          )}
+
+          {errorMessage && (
+            <div
+              role="alert"
+              className="p-3.5 rounded-lg border border-[#FECACA] bg-[#FEF2F2] text-xs font-medium text-[#991B1B]"
+            >
+              {errorMessage}
+            </div>
+          )}
+
+          <form onSubmit={(e) => void handleSubmit(e)} noValidate className="space-y-4">
+            {activeTab !== 'login' && (
+              <div className="space-y-1.5">
+                <label htmlFor="auth-name" className="block text-xs font-semibold text-[#2A3B33]">
+                  Nome completo
+                </label>
+                <input
+                  id="auth-name"
+                  type="text"
+                  autoComplete="name"
+                  required
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Ex.: Edvânio Tomás"
+                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
+                />
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label htmlFor="auth-email" className="block text-xs font-semibold text-[#2A3B33]">
+                Endereço de email
+              </label>
+              <input
+                id="auth-email"
+                type="email"
+                autoComplete="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder={accountType === 'customer' ? 'cliente@email.ao' : 'nome@restaurante.ao'}
+                className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
+              />
+            </div>
+
+            {activeTab === 'register' && (
+              <div className="space-y-1.5">
+                <label htmlFor="auth-phone" className="block text-xs font-semibold text-[#2A3B33]">
+                  Telefone / WhatsApp (opcional)
+                </label>
+                <input
+                  id="auth-phone"
+                  type="tel"
+                  autoComplete="tel"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="+244 923 000 000"
+                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
+                />
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label htmlFor="auth-password" className="block text-xs font-semibold text-[#2A3B33]">
+                Palavra-passe
+              </label>
+              <div className="relative">
+                <input
+                  id="auth-password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete={activeTab === 'login' ? 'current-password' : 'new-password'}
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={activeTab === 'login' ? '••••••••' : 'Mínimo 8 caracteres'}
+                  className="w-full pl-3.5 pr-10 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Ocultar palavra-passe' : 'Mostrar palavra-passe'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#556960] hover:text-[#0F1F18] cursor-pointer"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            {activeTab === 'register' && accountType === 'restaurant' && (
+              <div className="space-y-1.5">
+                <label htmlFor="auth-restaurant" className="block text-xs font-semibold text-[#2A3B33]">
+                  Nome do restaurante
+                </label>
+                <input
+                  id="auth-restaurant"
+                  type="text"
+                  value={restaurantName}
+                  onChange={(e) => setRestaurantName(e.target.value)}
+                  placeholder="Ex.: Cantina da Baía"
+                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
+                />
+                <p className="text-xs text-[#15803D] font-medium leading-relaxed">
+                  Autogestão imediata: <strong>0 Kz de implantação</strong> e{' '}
+                  <strong>{FREE_TRIAL_DAYS} dias grátis</strong> no plano Start ao indicar o nome do restaurante.
+                </p>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+            >
+              {submitting
+                ? 'A processar...'
+                : activeTab === 'login'
+                  ? 'Iniciar Sessão'
+                  : activeTab === 'register'
+                    ? 'Criar Conta'
+                    : 'Criar Super Admin'}
+            </button>
+          </form>
+        </div>
+      </main>
+    </div>
+  );
+}

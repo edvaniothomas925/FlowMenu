@@ -1,0 +1,1084 @@
+import { Router } from 'express';
+import type { Response } from 'express';
+import { getPrismaClient } from '../db/prisma.ts';
+import { requireAuth, requireSuperAdmin } from '../middleware/auth.ts';
+import type { AuthenticatedRequest } from '../middleware/auth.ts';
+import { syncExpiredSubscriptions } from '../services/subscriptionEnforcement.ts';
+import {
+  getBillingCycleSpec,
+  getCommercialPlanSpec,
+} from '../../shared/health.ts';
+import { isSponsorActive } from '../../shared/growth.ts';
+import {
+  computeRenewedExpirationDate,
+  parseExpirationDateInput,
+  parseStartDateInput,
+} from '../../shared/subscription.ts';
+import {
+  createPaymentSchema,
+  createSubscriptionSchema,
+  reviewRenewalRequestSchema,
+  toggleSponsorSchema,
+  updateSubscriptionSchema,
+  updateUserActiveSchema,
+  uuidParamSchema,
+} from '../../shared/validation.ts';
+
+export function createAdminRouter(): Router {
+  const router = Router();
+
+  router.use(requireAuth, requireSuperAdmin);
+
+  router.get('/overview', async (_req: AuthenticatedRequest, res: Response) => {
+    try {
+      const prisma = getPrismaClient();
+      await syncExpiredSubscriptions(prisma, { force: true });
+      const [
+        totalRestaurants,
+        activeRestaurants,
+        draftRestaurants,
+        suspendedRestaurants,
+        totalMenus,
+        publishedMenus,
+        totalUsers,
+        activeUsers,
+        totalOrders,
+        activeSubscriptions,
+        pastDueSubscriptions,
+        startSubs,
+        proSubs,
+        premiumSubs,
+        pendingRenewalRequestsCount,
+        sponsoredRestaurantsCount,
+        paymentsAggregate,
+        recentPayments,
+      ] = await Promise.all([
+        prisma.restaurant.count(),
+        prisma.restaurant.count({ where: { status: 'ACTIVE' } }),
+        prisma.restaurant.count({ where: { status: 'DRAFT' } }),
+        prisma.restaurant.count({ where: { status: 'SUSPENDED' } }),
+        prisma.menu.count(),
+        prisma.menu.count({ where: { isPublished: true } }),
+        prisma.user.count(),
+        prisma.user.count({ where: { isActive: true } }),
+        prisma.order.count(),
+        prisma.subscription.count({ where: { status: 'ACTIVE' } }),
+        prisma.subscription.count({ where: { status: 'PAST_DUE' } }),
+        prisma.subscription.count({ where: { status: 'ACTIVE', plan: 'START' } }),
+        prisma.subscription.count({ where: { status: 'ACTIVE', plan: 'PRO' } }),
+        prisma.subscription.count({ where: { status: 'ACTIVE', plan: 'PREMIUM' } }),
+        prisma.renewalRequest.count({ where: { status: 'PENDING' } }),
+        prisma.restaurant.count({
+          where: {
+            isSponsoredFeature: true,
+            OR: [{ sponsoredUntil: null }, { sponsoredUntil: { gte: new Date() } }],
+          },
+        }),
+        prisma.payment.aggregate({
+          _sum: { amountKz: true },
+          _count: { id: true },
+        }),
+        prisma.payment.findMany({
+          take: 5,
+          orderBy: { paidAt: 'desc' },
+          select: {
+            id: true,
+            amountKz: true,
+            method: true,
+            reference: true,
+            paidAt: true,
+            restaurant: {
+              select: { id: true, name: true, slug: true },
+            },
+            subscription: {
+              select: { id: true, plan: true },
+            },
+          },
+        }),
+      ]);
+
+      res.status(200).json({
+        metrics: {
+          totalRestaurants,
+          activeRestaurants,
+          draftRestaurants,
+          suspendedRestaurants,
+          totalMenus,
+          publishedMenus,
+          totalUsers,
+          activeUsers,
+          totalOrders,
+          activeSubscriptions,
+          pastDueSubscriptions,
+          pendingRenewalRequestsCount,
+          sponsoredRestaurantsCount,
+          totalPaymentsCount: paymentsAggregate._count.id,
+          totalRevenueKz: Number(paymentsAggregate._sum.amountKz ?? 0),
+          planDistribution: {
+            START: startSubs,
+            PRO: proSubs,
+            PREMIUM: premiumSubs,
+          },
+        },
+        recentPayments: recentPayments.map((p) => ({
+          ...p,
+          amountKz: Number(p.amountKz),
+        })),
+      });
+    } catch (error: unknown) {
+      console.error('[FlowMenu Admin Overview] Erro:', error instanceof Error ? error.message : 'ERROR');
+      res.status(503).json({
+        error: 'DATABASE_ERROR',
+        message: 'Não foi possível carregar as métricas globais da plataforma.',
+      });
+    }
+  });
+
+  router.get('/users', async (req: AuthenticatedRequest, res: Response) => {
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    const role = typeof req.query.role === 'string' ? req.query.role.trim() : '';
+
+    try {
+      const prisma = getPrismaClient();
+      const whereClause: Record<string, unknown> = {};
+      if (role === 'USER' || role === 'SUPER_ADMIN') {
+        whereClause.globalRole = role;
+      }
+      if (search) {
+        whereClause.OR = [
+          { name: { contains: search, mode: 'insensitive' } },
+          { email: { contains: search, mode: 'insensitive' } },
+        ];
+      }
+
+      const users = await prisma.user.findMany({
+        where: whereClause,
+        orderBy: { createdAt: 'desc' },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          phone: true,
+          globalRole: true,
+          isActive: true,
+          createdAt: true,
+          _count: {
+            select: {
+              memberships: true,
+              customerOrders: true,
+            },
+          },
+        },
+      });
+
+      res.status(200).json({ users });
+    } catch {
+      res.status(503).json({
+        error: 'DATABASE_ERROR',
+        message: 'Erro ao listar utilizadores da plataforma.',
+      });
+    }
+  });
+
+  router.patch('/users/:id', async (req: AuthenticatedRequest, res: Response) => {
+    const idCheck = uuidParamSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', message: 'ID de utilizador inválido.' });
+      return;
+    }
+
+    const parsed = updateUserActiveSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Dados inválidos.' });
+      return;
+    }
+
+    if (req.auth!.userId === idCheck.data && !parsed.data.isActive) {
+      res.status(400).json({
+        error: 'SELF_DEACTIVATION_BLOCKED',
+        message: 'Não pode desactivar a sua própria conta Super Admin.',
+      });
+      return;
+    }
+
+    try {
+      const prisma = getPrismaClient();
+      const updated = await prisma.user.update({
+        where: { id: idCheck.data },
+        data: { isActive: parsed.data.isActive },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          globalRole: true,
+          isActive: true,
+        },
+      });
+
+      res.status(200).json({ user: updated });
+    } catch {
+      res.status(404).json({
+        error: 'NOT_FOUND',
+        message: 'Utilizador não encontrado.',
+      });
+    }
+  });
+
+  router.get('/menus', async (_req: AuthenticatedRequest, res: Response) => {
+    try {
+      const prisma = getPrismaClient();
+      await syncExpiredSubscriptions(prisma, { force: true });
+      const menus = await prisma.menu.findMany({
+        orderBy: { updatedAt: 'desc' },
+        select: {
+          id: true,
+          title: true,
+          isPublished: true,
+          publishedAt: true,
+          updatedAt: true,
+          _count: {
+            select: { categories: true },
+          },
+          restaurant: {
+            select: {
+              id: true,
+              name: true,
+              slug: true,
+              status: true,
+              isSponsoredFeature: true,
+              sponsoredUntil: true,
+              _count: { select: { products: true } },
+              subscriptions: {
+                orderBy: { createdAt: 'desc' },
+                take: 1,
+                select: { id: true, plan: true, status: true },
+              },
+            },
+          },
+        },
+      });
+
+      res.status(200).json({ menus });
+    } catch {
+      res.status(503).json({
+        error: 'DATABASE_ERROR',
+        message: 'Não foi possível carregar os cardápios da plataforma.',
+      });
+    }
+  });
+
+  router.patch('/restaurants/:id/sponsor', async (req: AuthenticatedRequest, res: Response) => {
+    const idCheck = uuidParamSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', message: 'ID do restaurante inválido.' });
+      return;
+    }
+
+    const parsed = toggleSponsorSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? 'Dados inválidos.',
+      });
+      return;
+    }
+
+    try {
+      const prisma = getPrismaClient();
+      const sponsoredUntil = parsed.data.isSponsoredFeature
+        ? computeRenewedExpirationDate(null, new Date(), parsed.data.sponsoredDays ?? 30)
+        : null;
+
+      const updated = await prisma.restaurant.update({
+        where: { id: idCheck.data },
+        data: {
+          isSponsoredFeature: parsed.data.isSponsoredFeature,
+          sponsoredUntil,
+        },
+        select: {
+          id: true,
+          name: true,
+          slug: true,
+          isSponsoredFeature: true,
+          sponsoredUntil: true,
+        },
+      });
+
+      res.status(200).json({
+        restaurant: {
+          ...updated,
+          isSponsorActive: isSponsorActive(updated.isSponsoredFeature, updated.sponsoredUntil),
+        },
+      });
+    } catch {
+      res.status(404).json({
+        error: 'NOT_FOUND',
+        message: 'Restaurante não encontrado.',
+      });
+    }
+  });
+
+  router.get('/renewal-requests', async (req: AuthenticatedRequest, res: Response) => {
+    const statusParam = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+    const whereClause: Record<string, unknown> = {};
+    if (statusParam === 'PENDING' || statusParam === 'APPROVED' || statusParam === 'REJECTED') {
+      whereClause.status = statusParam;
+    }
+
+    try {
+      const prisma = getPrismaClient();
+      const requests = await prisma.renewalRequest.findMany({
+        where: whereClause,
+        orderBy: [{ status: 'asc' }, { createdAt: 'desc' }],
+        take: 100,
+        select: {
+          id: true,
+          restaurantId: true,
+          subscriptionId: true,
+          plan: true,
+          billingCycle: true,
+          amountKz: true,
+          method: true,
+          reference: true,
+          proofUrl: true,
+          notes: true,
+          status: true,
+          reviewedAt: true,
+          createdAt: true,
+          restaurant: {
+            select: { id: true, name: true, slug: true, status: true },
+          },
+        },
+      });
+
+      res.status(200).json({
+        renewalRequests: requests.map((item) => ({
+          ...item,
+          amountKz: Number(item.amountKz),
+        })),
+      });
+    } catch {
+      res.status(503).json({
+        error: 'DATABASE_ERROR',
+        message: 'Erro ao carregar pedidos de renovação.',
+      });
+    }
+  });
+
+  router.patch('/renewal-requests/:id', async (req: AuthenticatedRequest, res: Response) => {
+    const idCheck = uuidParamSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', message: 'ID inválido.' });
+      return;
+    }
+
+    const parsed = reviewRenewalRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? 'Dados de revisão inválidos.',
+      });
+      return;
+    }
+
+    try {
+      const prisma = getPrismaClient();
+      const requestRecord = await prisma.renewalRequest.findUnique({
+        where: { id: idCheck.data },
+        select: {
+          id: true,
+          restaurantId: true,
+          subscriptionId: true,
+          plan: true,
+          billingCycle: true,
+          amountKz: true,
+          method: true,
+          reference: true,
+          notes: true,
+          status: true,
+        },
+      });
+
+      if (!requestRecord) {
+        res.status(404).json({
+          error: 'NOT_FOUND',
+          message: 'Pedido de renovação não encontrado.',
+        });
+        return;
+      }
+
+      if (requestRecord.status !== 'PENDING') {
+        res.status(409).json({
+          error: 'ALREADY_REVIEWED',
+          message: 'Este pedido de renovação já foi processado anteriormente.',
+        });
+        return;
+      }
+
+      const now = new Date();
+      if (parsed.data.action === 'REJECT') {
+        const rejected = await prisma.renewalRequest.update({
+          where: { id: requestRecord.id },
+          data: {
+            status: 'REJECTED',
+            reviewedAt: now,
+            ...(parsed.data.notes ? { notes: parsed.data.notes } : {}),
+          },
+          select: {
+            id: true,
+            status: true,
+            reviewedAt: true,
+            notes: true,
+          },
+        });
+        res.status(200).json({ renewalRequest: rejected });
+        return;
+      }
+
+      const cycleSpec = getBillingCycleSpec(requestRecord.billingCycle);
+      const planSpec = getCommercialPlanSpec(requestRecord.plan);
+
+      const outcome = await prisma.$transaction(async (tx) => {
+        const latestSub = requestRecord.subscriptionId
+          ? await tx.subscription.findUnique({
+              where: { id: requestRecord.subscriptionId },
+              select: { id: true, expiresAt: true },
+            })
+          : await tx.subscription.findFirst({
+              where: { restaurantId: requestRecord.restaurantId },
+              orderBy: { createdAt: 'desc' },
+              select: { id: true, expiresAt: true },
+            });
+
+        const nextExpiresAt = computeRenewedExpirationDate(
+          latestSub?.expiresAt ?? null,
+          now,
+          cycleSpec.days,
+        );
+
+        const targetSub = latestSub
+          ? await tx.subscription.update({
+              where: { id: latestSub.id },
+              data: {
+                plan: requestRecord.plan,
+                billingCycle: requestRecord.billingCycle,
+                monthlyFeeKz: planSpec.monthlyFeeKz.toFixed(2),
+                status: 'ACTIVE',
+                expiresAt: nextExpiresAt,
+              },
+              select: { id: true, plan: true, status: true, expiresAt: true },
+            })
+          : await tx.subscription.create({
+              data: {
+                restaurantId: requestRecord.restaurantId,
+                plan: requestRecord.plan,
+                billingCycle: requestRecord.billingCycle,
+                status: 'ACTIVE',
+                setupFeeKz: '0.00',
+                monthlyFeeKz: planSpec.monthlyFeeKz.toFixed(2),
+                startsAt: now,
+                expiresAt: nextExpiresAt,
+                notes: 'Activada via aprovação de comprovativo',
+              },
+              select: { id: true, plan: true, status: true, expiresAt: true },
+            });
+
+        await tx.restaurant.update({
+          where: { id: requestRecord.restaurantId },
+          data: { status: 'ACTIVE' },
+        });
+
+        await tx.payment.create({
+          data: {
+            restaurantId: requestRecord.restaurantId,
+            subscriptionId: targetSub.id,
+            amountKz: Number(requestRecord.amountKz).toFixed(2),
+            method: requestRecord.method,
+            reference: requestRecord.reference,
+            notes: `Renovação ${cycleSpec.label} aprovada`,
+            paidAt: now,
+          },
+        });
+
+        const approved = await tx.renewalRequest.update({
+          where: { id: requestRecord.id },
+          data: {
+            status: 'APPROVED',
+            subscriptionId: targetSub.id,
+            reviewedAt: now,
+            ...(parsed.data.notes ? { notes: parsed.data.notes } : {}),
+          },
+          select: {
+            id: true,
+            status: true,
+            reviewedAt: true,
+            notes: true,
+          },
+        });
+
+        return { approved, subscription: targetSub };
+      });
+
+      res.status(200).json(outcome);
+    } catch {
+      res.status(503).json({
+        error: 'DATABASE_ERROR',
+        message: 'Erro ao processar pedido de renovação.',
+      });
+    }
+  });
+
+  router.get('/subscriptions', async (req: AuthenticatedRequest, res: Response) => {
+    const statusParam = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+    const planParam = typeof req.query.plan === 'string' ? req.query.plan.trim() : '';
+
+    try {
+      const prisma = getPrismaClient();
+      await syncExpiredSubscriptions(prisma, { force: true });
+      const whereClause: Record<string, unknown> = {};
+      if (
+        statusParam === 'ACTIVE' ||
+        statusParam === 'PAST_DUE' ||
+        statusParam === 'SUSPENDED' ||
+        statusParam === 'CANCELLED'
+      ) {
+        whereClause.status = statusParam;
+      }
+      if (planParam === 'START' || planParam === 'PRO' || planParam === 'PREMIUM') {
+        whereClause.plan = planParam;
+      }
+
+      const subscriptions = await prisma.subscription.findMany({
+        where: whereClause,
+        orderBy: { createdAt: 'desc' },
+        select: {
+          id: true,
+          restaurantId: true,
+          plan: true,
+          status: true,
+          billingCycle: true,
+          setupFeeKz: true,
+          monthlyFeeKz: true,
+          startsAt: true,
+          expiresAt: true,
+          notes: true,
+          createdAt: true,
+          updatedAt: true,
+          restaurant: {
+            select: {
+              id: true,
+              name: true,
+              slug: true,
+              status: true,
+              isSponsoredFeature: true,
+              sponsoredUntil: true,
+            },
+          },
+          payments: {
+            select: { amountKz: true },
+          },
+          _count: {
+            select: { payments: true },
+          },
+        },
+      });
+
+      res.status(200).json({
+        subscriptions: subscriptions.map((sub) => ({
+          id: sub.id,
+          restaurantId: sub.restaurantId,
+          plan: sub.plan,
+          status: sub.status,
+          billingCycle: sub.billingCycle,
+          setupFeeKz: Number(sub.setupFeeKz),
+          monthlyFeeKz: Number(sub.monthlyFeeKz),
+          startsAt: sub.startsAt,
+          expiresAt: sub.expiresAt,
+          notes: sub.notes,
+          createdAt: sub.createdAt,
+          updatedAt: sub.updatedAt,
+          restaurant: sub.restaurant,
+          paymentsCount: sub._count.payments,
+          totalPaidKz: sub.payments.reduce((acc, p) => acc + Number(p.amountKz), 0),
+        })),
+      });
+    } catch {
+      res.status(503).json({
+        error: 'DATABASE_ERROR',
+        message: 'Erro ao listar assinaturas comerciais.',
+      });
+    }
+  });
+
+  router.post('/subscriptions', async (req: AuthenticatedRequest, res: Response) => {
+    const parsed = createSubscriptionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? 'Dados da assinatura inválidos.',
+      });
+      return;
+    }
+
+    const data = parsed.data;
+    const planDefaults = getCommercialPlanSpec(data.plan);
+
+    try {
+      const prisma = getPrismaClient();
+      const restaurant = await prisma.restaurant.findUnique({
+        where: { id: data.restaurantId },
+        select: { id: true },
+      });
+
+      if (!restaurant) {
+        res.status(404).json({
+          error: 'NOT_FOUND',
+          message: 'Restaurante não encontrado.',
+        });
+        return;
+      }
+
+      const setupFee = data.setupFeeKz ?? planDefaults.setupFeeKz;
+      const monthlyFee = data.monthlyFeeKz ?? planDefaults.monthlyFeeKz;
+      const now = new Date();
+      const parsedStartsAt = parseStartDateInput(data.startsAt) ?? now;
+      const parsedExpiresAt = parseExpirationDateInput(data.expiresAt);
+      const isAlreadyExpired = Boolean(parsedExpiresAt && parsedExpiresAt.getTime() < now.getTime());
+      const resolvedStatus =
+        isAlreadyExpired && (data.status === 'ACTIVE' || data.status === 'PAST_DUE')
+          ? 'SUSPENDED'
+          : data.status;
+
+      const created = await prisma.$transaction(async (tx) => {
+        const sub = await tx.subscription.create({
+          data: {
+            restaurantId: data.restaurantId,
+            plan: data.plan,
+            status: resolvedStatus,
+            billingCycle: data.billingCycle ?? 'MONTHLY',
+            setupFeeKz: setupFee.toFixed(2),
+            monthlyFeeKz: monthlyFee.toFixed(2),
+            startsAt: parsedStartsAt,
+            expiresAt: parsedExpiresAt,
+            notes: data.notes ?? null,
+          },
+          select: {
+            id: true,
+            restaurantId: true,
+            plan: true,
+            status: true,
+            billingCycle: true,
+            setupFeeKz: true,
+            monthlyFeeKz: true,
+            startsAt: true,
+            expiresAt: true,
+            notes: true,
+            createdAt: true,
+            updatedAt: true,
+            restaurant: {
+              select: {
+                id: true,
+                name: true,
+                slug: true,
+                status: true,
+                isSponsoredFeature: true,
+                sponsoredUntil: true,
+              },
+            },
+          },
+        });
+
+        if (resolvedStatus === 'SUSPENDED' || resolvedStatus === 'CANCELLED') {
+          await tx.restaurant.update({
+            where: { id: data.restaurantId },
+            data: { status: 'SUSPENDED' },
+          });
+          sub.restaurant.status = 'SUSPENDED';
+        } else if (resolvedStatus === 'ACTIVE' && sub.restaurant.status === 'SUSPENDED') {
+          await tx.restaurant.update({
+            where: { id: data.restaurantId },
+            data: { status: 'ACTIVE' },
+          });
+          sub.restaurant.status = 'ACTIVE';
+        }
+
+        return sub;
+      });
+
+      res.status(201).json({
+        subscription: {
+          ...created,
+          setupFeeKz: Number(created.setupFeeKz),
+          monthlyFeeKz: Number(created.monthlyFeeKz),
+          paymentsCount: 0,
+          totalPaidKz: 0,
+        },
+      });
+    } catch {
+      res.status(503).json({
+        error: 'DATABASE_ERROR',
+        message: 'Não foi possível criar a assinatura.',
+      });
+    }
+  });
+
+  router.patch('/subscriptions/:id', async (req: AuthenticatedRequest, res: Response) => {
+    const idCheck = uuidParamSchema.safeParse(req.params.id);
+    if (!idCheck.success) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', message: 'ID da assinatura inválido.' });
+      return;
+    }
+
+    const parsed = updateSubscriptionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? 'Dados de actualização inválidos.',
+      });
+      return;
+    }
+
+    const data = parsed.data;
+    try {
+      const prisma = getPrismaClient();
+      const existing = await prisma.subscription.findUnique({
+        where: { id: idCheck.data },
+        select: {
+          id: true,
+          restaurantId: true,
+          status: true,
+          billingCycle: true,
+          expiresAt: true,
+          restaurant: { select: { status: true } },
+        },
+      });
+
+      if (!existing) {
+        res.status(404).json({
+          error: 'NOT_FOUND',
+          message: 'Assinatura não encontrada.',
+        });
+        return;
+      }
+
+      const now = new Date();
+      let nextExpiresAt =
+        data.expiresAt !== undefined
+          ? parseExpirationDateInput(data.expiresAt)
+          : existing.expiresAt;
+      let nextStatus = data.status ?? existing.status;
+
+      if (data.renewDays !== undefined) {
+        nextExpiresAt = computeRenewedExpirationDate(existing.expiresAt, now, data.renewDays);
+        nextStatus = 'ACTIVE';
+      } else if (
+        nextExpiresAt &&
+        nextExpiresAt.getTime() < now.getTime() &&
+        (nextStatus === 'ACTIVE' || nextStatus === 'PAST_DUE')
+      ) {
+        nextStatus = 'SUSPENDED';
+      }
+
+      const updated = await prisma.$transaction(async (tx) => {
+        const sub = await tx.subscription.update({
+          where: { id: existing.id },
+          data: {
+            ...(data.plan !== undefined ? { plan: data.plan } : {}),
+            ...(data.billingCycle !== undefined ? { billingCycle: data.billingCycle } : {}),
+            status: nextStatus,
+            ...(data.setupFeeKz !== undefined ? { setupFeeKz: data.setupFeeKz.toFixed(2) } : {}),
+            ...(data.monthlyFeeKz !== undefined ? { monthlyFeeKz: data.monthlyFeeKz.toFixed(2) } : {}),
+            ...(data.startsAt !== undefined
+              ? { startsAt: parseStartDateInput(data.startsAt) ?? now }
+              : {}),
+            ...(data.expiresAt !== undefined || data.renewDays !== undefined
+              ? { expiresAt: nextExpiresAt }
+              : {}),
+            ...(data.notes !== undefined ? { notes: data.notes } : {}),
+          },
+          select: {
+            id: true,
+            restaurantId: true,
+            plan: true,
+            status: true,
+            billingCycle: true,
+            setupFeeKz: true,
+            monthlyFeeKz: true,
+            startsAt: true,
+            expiresAt: true,
+            notes: true,
+            createdAt: true,
+            updatedAt: true,
+            restaurant: {
+              select: {
+                id: true,
+                name: true,
+                slug: true,
+                status: true,
+                isSponsoredFeature: true,
+                sponsoredUntil: true,
+              },
+            },
+          },
+        });
+
+        if (nextStatus === 'SUSPENDED' || nextStatus === 'CANCELLED') {
+          const otherActive = await tx.subscription.count({
+            where: {
+              restaurantId: existing.restaurantId,
+              id: { not: existing.id },
+              status: 'ACTIVE',
+              OR: [{ expiresAt: null }, { expiresAt: { gte: now } }],
+            },
+          });
+          if (otherActive === 0) {
+            await tx.restaurant.update({
+              where: { id: existing.restaurantId },
+              data: { status: 'SUSPENDED' },
+            });
+            sub.restaurant.status = 'SUSPENDED';
+          }
+        } else if (nextStatus === 'ACTIVE' && existing.restaurant.status === 'SUSPENDED') {
+          await tx.restaurant.update({
+            where: { id: existing.restaurantId },
+            data: { status: 'ACTIVE' },
+          });
+          sub.restaurant.status = 'ACTIVE';
+        }
+
+        return sub;
+      });
+
+      res.status(200).json({
+        subscription: {
+          ...updated,
+          setupFeeKz: Number(updated.setupFeeKz),
+          monthlyFeeKz: Number(updated.monthlyFeeKz),
+        },
+      });
+    } catch {
+      res.status(503).json({
+        error: 'DATABASE_ERROR',
+        message: 'Não foi possível actualizar a assinatura.',
+      });
+    }
+  });
+
+  router.get('/payments', async (_req: AuthenticatedRequest, res: Response) => {
+    try {
+      const prisma = getPrismaClient();
+      const payments = await prisma.payment.findMany({
+        orderBy: { paidAt: 'desc' },
+        take: 150,
+        select: {
+          id: true,
+          restaurantId: true,
+          subscriptionId: true,
+          amountKz: true,
+          method: true,
+          reference: true,
+          notes: true,
+          paidAt: true,
+          createdAt: true,
+          restaurant: {
+            select: { id: true, name: true, slug: true },
+          },
+          subscription: {
+            select: { id: true, plan: true, status: true },
+          },
+        },
+      });
+
+      res.status(200).json({
+        payments: payments.map((p) => ({
+          ...p,
+          amountKz: Number(p.amountKz),
+        })),
+      });
+    } catch {
+      res.status(503).json({
+        error: 'DATABASE_ERROR',
+        message: 'Erro ao carregar pagamentos registados.',
+      });
+    }
+  });
+
+  router.post('/payments', async (req: AuthenticatedRequest, res: Response) => {
+    const parsed = createPaymentSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: parsed.error.issues[0]?.message ?? 'Dados do pagamento inválidos.',
+      });
+      return;
+    }
+
+    const data = parsed.data;
+    try {
+      const prisma = getPrismaClient();
+      const subscription = await prisma.subscription.findUnique({
+        where: { id: data.subscriptionId },
+        select: {
+          id: true,
+          restaurantId: true,
+          status: true,
+          expiresAt: true,
+          restaurant: { select: { status: true } },
+        },
+      });
+
+      if (!subscription) {
+        res.status(404).json({
+          error: 'NOT_FOUND',
+          message: 'Assinatura não encontrada.',
+        });
+        return;
+      }
+
+      if (subscription.restaurantId !== data.restaurantId) {
+        res.status(400).json({
+          error: 'TENANT_MISMATCH',
+          message: 'A assinatura seleccionada não pertence ao restaurante indicado.',
+        });
+        return;
+      }
+
+      const paidAtDate = parseStartDateInput(data.paidAt) ?? new Date();
+      const renewDays = data.renewDays ?? 30;
+
+      const result = await prisma.$transaction(async (tx) => {
+        if (data.renewSubscription) {
+          const renewedExpiresAt = computeRenewedExpirationDate(
+            subscription.expiresAt,
+            new Date(),
+            renewDays,
+          );
+          await tx.subscription.update({
+            where: { id: subscription.id },
+            data: {
+              status: 'ACTIVE',
+              expiresAt: renewedExpiresAt,
+            },
+          });
+          if (subscription.restaurant.status === 'SUSPENDED') {
+            await tx.restaurant.update({
+              where: { id: subscription.restaurantId },
+              data: { status: 'ACTIVE' },
+            });
+          }
+        }
+
+        const payment = await tx.payment.create({
+          data: {
+            restaurantId: data.restaurantId,
+            subscriptionId: data.subscriptionId,
+            amountKz: data.amountKz.toFixed(2),
+            method: data.method,
+            reference: data.reference ?? null,
+            notes: data.notes ?? null,
+            paidAt: paidAtDate,
+          },
+          select: {
+            id: true,
+            restaurantId: true,
+            subscriptionId: true,
+            amountKz: true,
+            method: true,
+            reference: true,
+            notes: true,
+            paidAt: true,
+            createdAt: true,
+            restaurant: {
+              select: { id: true, name: true, slug: true },
+            },
+            subscription: {
+              select: { id: true, plan: true, status: true },
+            },
+          },
+        });
+
+        return payment;
+      });
+
+      res.status(201).json({
+        payment: {
+          ...result,
+          amountKz: Number(result.amountKz),
+        },
+        subscriptionRenewed: Boolean(data.renewSubscription),
+      });
+    } catch {
+      res.status(503).json({
+        error: 'DATABASE_ERROR',
+        message: 'Não foi possível registar o pagamento manual.',
+      });
+    }
+  });
+
+  router.get('/orders', async (req: AuthenticatedRequest, res: Response) => {
+    const statusParam = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+
+    try {
+      const prisma = getPrismaClient();
+      const whereClause: Record<string, unknown> = {};
+      if (
+        statusParam === 'PENDING' ||
+        statusParam === 'CONFIRMED' ||
+        statusParam === 'PREPARING' ||
+        statusParam === 'READY' ||
+        statusParam === 'COMPLETED' ||
+        statusParam === 'CANCELLED'
+      ) {
+        whereClause.status = statusParam;
+      }
+
+      const orders = await prisma.order.findMany({
+        where: whereClause,
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+        select: {
+          id: true,
+          orderNumber: true,
+          customerName: true,
+          customerPhone: true,
+          fulfillmentType: true,
+          deliveryFeeKz: true,
+          totalKz: true,
+          status: true,
+          createdAt: true,
+          restaurant: {
+            select: { id: true, name: true, slug: true },
+          },
+          items: {
+            select: {
+              id: true,
+              productName: true,
+              selectedOptionsSummary: true,
+              quantity: true,
+              subtotalKz: true,
+            },
+          },
+        },
+      });
+
+      res.status(200).json({
+        orders: orders.map((order) => ({
+          ...order,
+          deliveryFeeKz: Number(order.deliveryFeeKz),
+          totalKz: Number(order.totalKz),
+          items: order.items.map((item) => ({
+            ...item,
+            subtotalKz: Number(item.subtotalKz),
+          })),
+        })),
+      });
+    } catch {
+      res.status(503).json({
+        error: 'DATABASE_ERROR',
+        message: 'Erro ao carregar os pedidos globais.',
+      });
+    }
+  });
+
+  return router;
+}

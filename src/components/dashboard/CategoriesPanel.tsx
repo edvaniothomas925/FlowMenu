@@ -1,0 +1,363 @@
+import { useState } from 'react';
+import type { FormEvent } from 'react';
+import { ArrowDown, ArrowUp, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { createCategorySchema, updateCategorySchema } from '../../shared/validation.ts';
+import type { CategoryRecord } from '../../types/menu.ts';
+
+interface CategoriesPanelProps {
+  restaurantId: string;
+  categories: CategoryRecord[];
+  loading: boolean;
+  canAdmin: boolean;
+  busyAction: boolean;
+  onCreateCategory: (payload: {
+    restaurantId: string;
+    name: string;
+    description?: string | null;
+    sortOrder: number;
+    isActive: boolean;
+  }) => Promise<boolean>;
+  onUpdateCategory: (
+    categoryId: string,
+    payload: {
+      name?: string;
+      description?: string | null;
+      sortOrder?: number;
+      isActive?: boolean;
+    },
+  ) => Promise<boolean>;
+  onMoveCategory: (category: CategoryRecord, direction: 'up' | 'down') => Promise<void>;
+  onRequestDeleteCategory: (category: CategoryRecord) => void;
+  onValidationError: (message: string) => void;
+}
+
+export function CategoriesPanel({
+  restaurantId,
+  categories,
+  loading,
+  canAdmin,
+  busyAction,
+  onCreateCategory,
+  onUpdateCategory,
+  onMoveCategory,
+  onRequestDeleteCategory,
+  onValidationError,
+}: CategoriesPanelProps) {
+  const [showForm, setShowForm] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [sortOrder, setSortOrder] = useState(0);
+  const [isActive, setIsActive] = useState(true);
+
+  function openCreateForm(): void {
+    setEditingId(null);
+    setName('');
+    setDescription('');
+    const nextOrder =
+      categories.length > 0 ? Math.max(...categories.map((c) => c.sortOrder)) + 1 : 0;
+    setSortOrder(nextOrder);
+    setIsActive(true);
+    setShowForm(true);
+  }
+
+  function openEditForm(cat: CategoryRecord): void {
+    setEditingId(cat.id);
+    setName(cat.name);
+    setDescription(cat.description ?? '');
+    setSortOrder(cat.sortOrder);
+    setIsActive(cat.isActive);
+    setShowForm(true);
+  }
+
+  function closeForm(): void {
+    setShowForm(false);
+    setEditingId(null);
+  }
+
+  async function handleSubmit(event: FormEvent): Promise<void> {
+    event.preventDefault();
+
+    if (editingId) {
+      const parsed = updateCategorySchema.safeParse({
+        name,
+        description: description.trim() || null,
+        sortOrder,
+        isActive,
+      });
+      if (!parsed.success) {
+        onValidationError(parsed.error.issues[0]?.message ?? 'Dados da categoria inválidos.');
+        return;
+      }
+      const ok = await onUpdateCategory(editingId, parsed.data);
+      if (ok) closeForm();
+      return;
+    }
+
+    const parsed = createCategorySchema.safeParse({
+      restaurantId,
+      name,
+      description: description.trim() || null,
+      sortOrder,
+      isActive,
+    });
+    if (!parsed.success) {
+      onValidationError(parsed.error.issues[0]?.message ?? 'Dados da categoria inválidos.');
+      return;
+    }
+
+    const ok = await onCreateCategory({
+      restaurantId: parsed.data.restaurantId,
+      name: parsed.data.name,
+      description: parsed.data.description ?? null,
+      sortOrder: parsed.data.sortOrder,
+      isActive: parsed.data.isActive,
+    });
+    if (ok) closeForm();
+  }
+
+  return (
+    <section className="space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold text-[#0F1F18]">Categorias do Cardápio</h2>
+          <p className="text-xs text-[#556960]">
+            Organize secções como Entradas, Pratos Principais, Bebidas ou Sobremesas.
+          </p>
+        </div>
+
+        {canAdmin && (
+          <button
+            type="button"
+            onClick={openCreateForm}
+            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-[#16A34A] hover:bg-[#15803D] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Nova Categoria</span>
+          </button>
+        )}
+      </div>
+
+      {showForm && canAdmin && (
+        <div className="bg-white border border-[#DDE4E0] rounded-xl p-6 space-y-4">
+          <div className="flex items-center justify-between gap-4">
+            <h3 className="text-base font-bold text-[#0F1F18]">
+              {editingId ? 'Editar Categoria' : 'Criar Categoria'}
+            </h3>
+            <button
+              type="button"
+              onClick={closeForm}
+              aria-label="Fechar formulário de categoria"
+              className="p-1.5 rounded-lg text-[#556960] hover:bg-[#F4F6F5] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <form onSubmit={(e) => void handleSubmit(e)} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <label htmlFor="cat-name" className="block text-xs font-semibold text-[#2A3B33]">
+                Nome da categoria
+              </label>
+              <input
+                id="cat-name"
+                type="text"
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Ex.: Pratos Principais"
+                className="w-full px-3.5 py-2 text-sm border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="cat-order" className="block text-xs font-semibold text-[#2A3B33]">
+                Ordem de apresentação
+              </label>
+              <input
+                id="cat-order"
+                type="number"
+                min={0}
+                max={9999}
+                value={sortOrder}
+                onChange={(e) => setSortOrder(Number(e.target.value) || 0)}
+                className="w-full px-3.5 py-2 text-sm font-mono tabular-nums border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
+              />
+            </div>
+
+            <div className="sm:col-span-2 space-y-1.5">
+              <label htmlFor="cat-desc" className="block text-xs font-semibold text-[#2A3B33]">
+                Descrição (opcional)
+              </label>
+              <input
+                id="cat-desc"
+                type="text"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Ex.: Grelhados na brasa e acompanhamentos típicos"
+                className="w-full px-3.5 py-2 text-sm border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
+              />
+            </div>
+
+            <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-4 pt-2">
+              <label className="inline-flex items-center gap-2 text-sm text-[#2A3B33] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={isActive}
+                  onChange={(e) => setIsActive(e.target.checked)}
+                  className="rounded border-[#DDE4E0]"
+                />
+                <span>Categoria activa no cardápio público</span>
+              </label>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={closeForm}
+                  className="px-4 py-2 text-sm font-semibold text-[#2A3B33] bg-[#F4F6F5] hover:bg-[#E7ECEA] rounded-lg cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={busyAction}
+                  className="px-5 py-2 text-sm font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-lg cursor-pointer disabled:opacity-60"
+                >
+                  {busyAction ? 'A guardar...' : editingId ? 'Guardar Categoria' : 'Criar Categoria'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      <div className="bg-white border border-[#DDE4E0] rounded-xl overflow-hidden">
+        {loading ? (
+          <div className="p-8 text-sm text-[#556960]">A carregar categorias...</div>
+        ) : categories.length === 0 ? (
+          <div className="p-10 text-center space-y-3">
+            <p className="text-base font-bold text-[#0F1F18]">Nenhuma categoria criada</p>
+            <p className="text-sm text-[#556960]">
+              Crie categorias para estruturar o cardápio antes de registar produtos.
+            </p>
+            {canAdmin && (
+              <button
+                type="button"
+                onClick={openCreateForm}
+                className="px-4 py-2 text-sm font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-lg cursor-pointer"
+              >
+                Criar Primeira Categoria
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-[#E9EEEC] bg-[#F8FAF9] text-xs font-semibold text-[#475850]">
+                  <th className="py-3 px-6">Ordem</th>
+                  <th className="py-3 px-6">Categoria</th>
+                  <th className="py-3 px-6 text-right">Produtos</th>
+                  <th className="py-3 px-6">Estado</th>
+                  {canAdmin && <th className="py-3 px-6 text-right">Acções</th>}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EEF2F0] text-sm">
+                {categories.map((cat, idx) => (
+                  <tr key={cat.id} className="hover:bg-[#F8FAF9]">
+                    <td className="py-3.5 px-6 whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        <span className="font-mono text-xs tabular-nums text-[#556960] w-6">
+                          {cat.sortOrder}
+                        </span>
+                        {canAdmin && (
+                          <div className="inline-flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              disabled={busyAction || idx === 0}
+                              onClick={() => void onMoveCategory(cat, 'up')}
+                              aria-label={`Subir categoria ${cat.name}`}
+                              className="p-1 rounded text-[#556960] hover:bg-[#E7ECEA] hover:text-[#0F1F18] disabled:opacity-30 cursor-pointer"
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyAction || idx === categories.length - 1}
+                              onClick={() => void onMoveCategory(cat, 'down')}
+                              aria-label={`Descer categoria ${cat.name}`}
+                              className="p-1 rounded text-[#556960] hover:bg-[#E7ECEA] hover:text-[#0F1F18] disabled:opacity-30 cursor-pointer"
+                            >
+                              <ArrowDown className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </td>
+
+                    <td className="py-3.5 px-6">
+                      <p className="font-semibold text-[#0F1F18]">{cat.name}</p>
+                      {cat.description && (
+                        <p className="text-xs text-[#556960] line-clamp-1">{cat.description}</p>
+                      )}
+                    </td>
+
+                    <td className="py-3.5 px-6 text-right font-mono tabular-nums text-[#2A3B33]">
+                      {cat._count?.products ?? 0}
+                    </td>
+
+                    <td className="py-3.5 px-6 whitespace-nowrap">
+                      {canAdmin ? (
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() =>
+                            void onUpdateCategory(cat.id, { isActive: !cat.isActive })
+                          }
+                          className={`text-xs font-semibold hover:underline cursor-pointer disabled:opacity-60 ${
+                            cat.isActive ? 'text-[#16A34A]' : 'text-[#788A81]'
+                          }`}
+                        >
+                          {cat.isActive ? 'Activa' : 'Inactiva'}
+                        </button>
+                      ) : (
+                        <span
+                          className={`text-xs font-semibold ${
+                            cat.isActive ? 'text-[#16A34A]' : 'text-[#788A81]'
+                          }`}
+                        >
+                          {cat.isActive ? 'Activa' : 'Inactiva'}
+                        </span>
+                      )}
+                    </td>
+
+                    {canAdmin && (
+                      <td className="py-3.5 px-6 text-right whitespace-nowrap space-x-1">
+                        <button
+                          type="button"
+                          onClick={() => openEditForm(cat)}
+                          aria-label={`Editar categoria ${cat.name}`}
+                          className="p-2 text-[#0B3B2B] hover:bg-[#E7ECEA] rounded-lg cursor-pointer"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onRequestDeleteCategory(cat)}
+                          aria-label={`Eliminar categoria ${cat.name}`}
+                          className="p-2 text-[#DC2626] hover:bg-[#FEF2F2] rounded-lg cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

@@ -1,0 +1,209 @@
+import type {
+  BillingCycleId,
+  PaymentMethodId,
+  PlanTierId,
+  SubscriptionStatusId,
+} from '../shared/health.ts';
+import type { FulfillmentType, OrderStatusValue } from '../shared/order.ts';
+import type { GlobalRole, RestaurantStatus } from './auth.ts';
+
+export interface AdminOverviewMetrics {
+  totalRestaurants: number;
+  activeRestaurants: number;
+  draftRestaurants: number;
+  suspendedRestaurants: number;
+  totalMenus: number;
+  publishedMenus: number;
+  totalUsers: number;
+  activeUsers: number;
+  totalOrders: number;
+  activeSubscriptions: number;
+  pastDueSubscriptions: number;
+  pendingRenewalRequestsCount?: number;
+  sponsoredRestaurantsCount?: number;
+  totalPaymentsCount: number;
+  totalRevenueKz: number;
+  planDistribution: {
+    START: number;
+    PRO: number;
+    PREMIUM: number;
+  };
+}
+
+export interface AdminRecentPayment {
+  id: string;
+  amountKz: number;
+  method: string;
+  reference: string | null;
+  paidAt: string;
+  restaurant: {
+    id: string;
+    name: string;
+    slug: string;
+  };
+  subscription: {
+    id: string;
+    plan: PlanTierId;
+  };
+}
+
+export interface AdminOverviewResponse {
+  metrics: AdminOverviewMetrics;
+  recentPayments: AdminRecentPayment[];
+}
+
+export interface AdminUserRecord {
+  id: string;
+  name: string;
+  email: string;
+  phone: string | null;
+  globalRole: GlobalRole;
+  isActive: boolean;
+  createdAt: string;
+  _count: {
+    memberships: number;
+    customerOrders: number;
+  };
+}
+
+export interface AdminMenuRecord {
+  id: string;
+  title: string;
+  isPublished: boolean;
+  publishedAt: string | null;
+  updatedAt: string;
+  _count: {
+    categories: number;
+  };
+  restaurant: {
+    id: string;
+    name: string;
+    slug: string;
+    status: RestaurantStatus;
+    isSponsoredFeature?: boolean;
+    sponsoredUntil?: string | null;
+    _count: {
+      products: number;
+    };
+    subscriptions: Array<{
+      id: string;
+      plan: PlanTierId;
+      status: SubscriptionStatusId;
+    }>;
+  };
+}
+
+export interface AdminSubscriptionRecord {
+  id: string;
+  restaurantId: string;
+  plan: PlanTierId;
+  status: SubscriptionStatusId;
+  billingCycle?: BillingCycleId;
+  setupFeeKz: number;
+  monthlyFeeKz: number;
+  startsAt: string;
+  expiresAt: string | null;
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+  restaurant: {
+    id: string;
+    name: string;
+    slug: string;
+    status: RestaurantStatus;
+    isSponsoredFeature?: boolean;
+    sponsoredUntil?: string | null;
+  };
+  paymentsCount?: number;
+  totalPaidKz?: number;
+}
+
+export interface AdminPaymentRecord {
+  id: string;
+  restaurantId: string;
+  subscriptionId: string;
+  amountKz: number;
+  method: PaymentMethodId | string;
+  reference: string | null;
+  notes: string | null;
+  paidAt: string;
+  createdAt: string;
+  restaurant: {
+    id: string;
+    name: string;
+    slug: string;
+  };
+  subscription: {
+    id: string;
+    plan: PlanTierId;
+    status: SubscriptionStatusId;
+  };
+}
+
+export interface AdminOrderRecord {
+  id: string;
+  orderNumber: string;
+  customerName: string;
+  customerPhone: string | null;
+  fulfillmentType: FulfillmentType | string;
+  deliveryFeeKz: number;
+  totalKz: number;
+  status: OrderStatusValue;
+  createdAt: string;
+  restaurant: {
+    id: string;
+    name: string;
+    slug: string;
+  };
+  items: Array<{
+    id: string;
+    productName: string;
+    selectedOptionsSummary?: string | null;
+    quantity: number;
+    subtotalKz: number;
+  }>;
+}
+
+export interface RestaurantSubscriptionSummary {
+  id: string;
+  plan: PlanTierId;
+  status: SubscriptionStatusId;
+  billingCycle?: BillingCycleId;
+  setupFeeKz: number;
+  monthlyFeeKz: number;
+  startsAt: string;
+  expiresAt: string | null;
+  notes: string | null;
+  createdAt: string;
+  payments: Array<{
+    id: string;
+    amountKz: number;
+    method: string;
+    reference: string | null;
+    paidAt: string;
+  }>;
+}
+
+export type RenewalRequestStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+
+export interface RenewalRequestRecord {
+  id: string;
+  restaurantId?: string;
+  subscriptionId?: string | null;
+  plan: PlanTierId;
+  billingCycle: BillingCycleId;
+  amountKz: number;
+  method: PaymentMethodId | string;
+  reference: string;
+  proofUrl: string | null;
+  notes: string | null;
+  status: RenewalRequestStatus;
+  reviewedAt: string | null;
+  createdAt: string;
+  restaurant?: {
+    id: string;
+    name: string;
+    slug: string;
+    status: RestaurantStatus;
+  };
+}

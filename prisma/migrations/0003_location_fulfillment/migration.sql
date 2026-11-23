@@ -1,0 +1,14 @@
+-- AlterTable
+ALTER TABLE "public"."orders"
+ADD COLUMN IF NOT EXISTS "fulfillment_type" TEXT NOT NULL DEFAULT 'ENTREGA',
+ADD COLUMN IF NOT EXISTS "delivery_fee_kz" DECIMAL(10, 2) NOT NULL DEFAULT 0;
+
+-- AlterTable
+ALTER TABLE "public"."restaurant_settings"
+ADD COLUMN IF NOT EXISTS "neighborhood" TEXT,
+ADD COLUMN IF NOT EXISTS "latitude" DOUBLE PRECISION,
+ADD COLUMN IF NOT EXISTS "longitude" DOUBLE PRECISION,
+ADD COLUMN IF NOT EXISTS "google_maps_url" TEXT,
+ADD COLUMN IF NOT EXISTS "estimated_prep_minutes" INTEGER,
+ADD COLUMN IF NOT EXISTS "delivery_fee_kz" DECIMAL(10, 2),
+ADD COLUMN IF NOT EXISTS "is_open_now" BOOLEAN NOT NULL DEFAULT true;
