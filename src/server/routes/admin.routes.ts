@@ -3,12 +3,18 @@ import type { Response } from 'express';
 import { getPrismaClient } from '../db/prisma.ts';
 import { requireAuth, requireSuperAdmin } from '../middleware/auth.ts';
 import type { AuthenticatedRequest } from '../middleware/auth.ts';
+import { notifyRestaurantMembers } from '../services/notifications.ts';
 import { syncExpiredSubscriptions } from '../services/subscriptionEnforcement.ts';
 import {
   getBillingCycleSpec,
   getCommercialPlanSpec,
+  PLAN_LABELS,
 } from '../../shared/health.ts';
 import { isSponsorActive } from '../../shared/growth.ts';
+import {
+  buildSubscriptionDecisionNotificationCopy,
+  buildSubscriptionUpdatedNotificationCopy,
+} from '../../shared/notifications.ts';
 import {
   computeRenewedExpirationDate,
   parseExpirationDateInput,
@@ -154,6 +160,7 @@ export function createAdminRouter(): Router {
       const users = await prisma.user.findMany({
         where: whereClause,
         orderBy: { createdAt: 'desc' },
+        take: 200,
         select: {
           id: true,
           name: true,
@@ -230,6 +237,7 @@ export function createAdminRouter(): Router {
       await syncExpiredSubscriptions(prisma, { force: true });
       const menus = await prisma.menu.findMany({
         orderBy: { updatedAt: 'desc' },
+        take: 200,
         select: {
           id: true,
           title: true,
@@ -396,6 +404,12 @@ export function createAdminRouter(): Router {
           reference: true,
           notes: true,
           status: true,
+          restaurant: {
+            select: {
+              name: true,
+              slug: true,
+            },
+          },
         },
       });
 
@@ -430,6 +444,24 @@ export function createAdminRouter(): Router {
             reviewedAt: true,
             notes: true,
           },
+        });
+        const rejectCopy = buildSubscriptionDecisionNotificationCopy({
+          restaurantName: requestRecord.restaurant.name,
+          approved: false,
+          planLabel: PLAN_LABELS[requestRecord.plan],
+          notes: parsed.data.notes ?? null,
+        });
+        await notifyRestaurantMembers({
+          prisma,
+          restaurantId: requestRecord.restaurantId,
+          restaurantName: requestRecord.restaurant.name,
+          restaurantSlug: requestRecord.restaurant.slug,
+          roles: ['RESTAURANT_ADMIN'],
+          category: 'SUBSCRIPTION_ALERT',
+          title: rejectCopy.title,
+          message: rejectCopy.message,
+          actionPath: '/painel?secao=billing',
+          referenceId: rejected.id,
         });
         res.status(200).json({ renewalRequest: rejected });
         return;
@@ -519,6 +551,25 @@ export function createAdminRouter(): Router {
         return { approved, subscription: targetSub };
       });
 
+      const approveCopy = buildSubscriptionDecisionNotificationCopy({
+        restaurantName: requestRecord.restaurant.name,
+        approved: true,
+        planLabel: PLAN_LABELS[outcome.subscription.plan],
+        expiresAt: outcome.subscription.expiresAt,
+      });
+      await notifyRestaurantMembers({
+        prisma,
+        restaurantId: requestRecord.restaurantId,
+        restaurantName: requestRecord.restaurant.name,
+        restaurantSlug: requestRecord.restaurant.slug,
+        roles: ['RESTAURANT_ADMIN'],
+        category: 'SUBSCRIPTION_ALERT',
+        title: approveCopy.title,
+        message: approveCopy.message,
+        actionPath: '/painel?secao=billing',
+        referenceId: outcome.approved.id,
+      });
+
       res.status(200).json(outcome);
     } catch {
       res.status(503).json({
@@ -551,6 +602,7 @@ export function createAdminRouter(): Router {
       const subscriptions = await prisma.subscription.findMany({
         where: whereClause,
         orderBy: { createdAt: 'desc' },
+        take: 200,
         select: {
           id: true,
           restaurantId: true,
@@ -705,6 +757,25 @@ export function createAdminRouter(): Router {
         return sub;
       });
 
+      const createdSubCopy = buildSubscriptionUpdatedNotificationCopy({
+        restaurantName: created.restaurant.name,
+        planLabel: PLAN_LABELS[created.plan],
+        statusLabel: created.status,
+        expiresAt: created.expiresAt,
+      });
+      await notifyRestaurantMembers({
+        prisma,
+        restaurantId: created.restaurantId,
+        restaurantName: created.restaurant.name,
+        restaurantSlug: created.restaurant.slug,
+        roles: ['RESTAURANT_ADMIN'],
+        category: 'SUBSCRIPTION_ALERT',
+        title: createdSubCopy.title,
+        message: createdSubCopy.message,
+        actionPath: '/painel?secao=billing',
+        referenceId: created.id,
+      });
+
       res.status(201).json({
         subscription: {
           ...created,
@@ -847,6 +918,25 @@ export function createAdminRouter(): Router {
         }
 
         return sub;
+      });
+
+      const updatedSubCopy = buildSubscriptionUpdatedNotificationCopy({
+        restaurantName: updated.restaurant.name,
+        planLabel: PLAN_LABELS[updated.plan],
+        statusLabel: updated.status,
+        expiresAt: updated.expiresAt,
+      });
+      await notifyRestaurantMembers({
+        prisma,
+        restaurantId: updated.restaurantId,
+        restaurantName: updated.restaurant.name,
+        restaurantSlug: updated.restaurant.slug,
+        roles: ['RESTAURANT_ADMIN'],
+        category: 'SUBSCRIPTION_ALERT',
+        title: updatedSubCopy.title,
+        message: updatedSubCopy.message,
+        actionPath: '/painel?secao=billing',
+        referenceId: updated.id,
       });
 
       res.status(200).json({

@@ -28,6 +28,7 @@ export function Navbar() {
     : isRestaurantOrAdmin
       ? '/painel'
       : '/meus-pedidos';
+  const alertsPath = isRestaurantOrAdmin ? '/painel?secao=orders' : '/meus-pedidos';
 
   return (
     <>
@@ -64,13 +65,13 @@ export function Navbar() {
 
             {isAuthenticated && (
               <Link
-                to="/meus-pedidos"
+                to={alertsPath}
                 className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] border border-[#DDE4E0] rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 <Bell className="w-3.5 h-3.5" />
                 <span>Alertas</span>
                 {unreadNotificationsCount > 0 && (
-                  <span className="font-mono font-bold text-[#16A34A]">
+                  <span className="font-mono font-bold tabular-nums text-[#16A34A]">
                     ({unreadNotificationsCount})
                   </span>
                 )}
@@ -123,11 +124,11 @@ export function Navbar() {
             </button>
             {isAuthenticated && (
               <Link
-                to="/meus-pedidos"
+                to={alertsPath}
                 onClick={() => setMobileMenuOpen(false)}
                 className="block w-full text-center px-4 py-2.5 text-sm font-semibold text-[#0B3B2B] bg-[#F4F6F5] border border-[#DDE4E0] rounded-lg"
               >
-                Os Meus Pedidos ({unreadNotificationsCount} alertas)
+                {isRestaurantOrAdmin ? 'Painel e Alertas' : 'Os Meus Pedidos'} ({unreadNotificationsCount} alertas)
               </Link>
             )}
             <Link

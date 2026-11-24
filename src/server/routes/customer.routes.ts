@@ -1,16 +1,37 @@
 import { Router } from 'express';
 import type { Response } from 'express';
 import { getPrismaClient } from '../db/prisma.ts';
-import { subscribeOrderAlerts } from '../events/orderAlerts.ts';
-import type { OrderAlertEventPayload } from '../events/orderAlerts.ts';
+import { subscribeUserNotifications } from '../events/orderAlerts.ts';
+import type { UnifiedNotificationEventPayload } from '../events/orderAlerts.ts';
 import { requireAuth } from '../middleware/auth.ts';
 import type { AuthenticatedRequest } from '../middleware/auth.ts';
+import { createRateLimiter } from '../security/rateLimit.ts';
+import {
+  listUnifiedNotificationsForUser,
+  markUnifiedNotificationsRead,
+  notifyRestaurantMembers,
+} from '../services/notifications.ts';
 import { evaluateLoyaltyProgress } from '../../shared/growth.ts';
+import { buildNewReviewNotificationCopy } from '../../shared/notifications.ts';
 import {
   createReviewSchema,
   markNotificationsReadSchema,
   uuidParamSchema,
 } from '../../shared/validation.ts';
+
+const reviewLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 20,
+  keyPrefix: 'customer_review',
+  message: 'Demasiadas avaliações enviadas em pouco tempo. Aguarde alguns minutos.',
+});
+
+const favoriteLimiter = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  maxRequests: 60,
+  keyPrefix: 'customer_favorite',
+  message: 'Demasiadas alterações de favoritos em pouco tempo.',
+});
 
 export function createCustomerRouter(): Router {
   const router = Router();
@@ -222,7 +243,10 @@ export function createCustomerRouter(): Router {
     }
   });
 
-  router.post('/favorites/:restaurantId', async (req: AuthenticatedRequest, res: Response) => {
+  router.post(
+    '/favorites/:restaurantId',
+    favoriteLimiter,
+    async (req: AuthenticatedRequest, res: Response) => {
     const idCheck = uuidParamSchema.safeParse(req.params.restaurantId);
     if (!idCheck.success) {
       res.status(400).json({ error: 'VALIDATION_ERROR', message: 'ID de restaurante inválido.' });
@@ -264,7 +288,10 @@ export function createCustomerRouter(): Router {
     }
   });
 
-  router.delete('/favorites/:restaurantId', async (req: AuthenticatedRequest, res: Response) => {
+  router.delete(
+    '/favorites/:restaurantId',
+    favoriteLimiter,
+    async (req: AuthenticatedRequest, res: Response) => {
     const idCheck = uuidParamSchema.safeParse(req.params.restaurantId);
     if (!idCheck.success) {
       res.status(400).json({ error: 'VALIDATION_ERROR', message: 'ID de restaurante inválido.' });
@@ -289,7 +316,7 @@ export function createCustomerRouter(): Router {
     }
   });
 
-  router.post('/reviews', async (req: AuthenticatedRequest, res: Response) => {
+  router.post('/reviews', reviewLimiter, async (req: AuthenticatedRequest, res: Response) => {
     const parsed = createReviewSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
@@ -308,10 +335,12 @@ export function createCustomerRouter(): Router {
         where: { id: data.orderId },
         select: {
           id: true,
+          orderNumber: true,
           customerUserId: true,
           restaurantId: true,
           status: true,
           review: { select: { id: true } },
+          restaurant: { select: { name: true, slug: true } },
         },
       });
 
@@ -357,6 +386,26 @@ export function createCustomerRouter(): Router {
         },
       });
 
+      const copy = buildNewReviewNotificationCopy({
+        restaurantName: order.restaurant.name,
+        orderNumber: order.orderNumber,
+        customerName: auth.name,
+        rating: review.rating,
+        comment: review.comment,
+      });
+      await notifyRestaurantMembers({
+        prisma,
+        restaurantId: order.restaurantId,
+        restaurantName: order.restaurant.name,
+        restaurantSlug: order.restaurant.slug,
+        roles: ['RESTAURANT_ADMIN'],
+        category: 'NEW_REVIEW',
+        title: copy.title,
+        message: copy.message,
+        actionPath: '/painel?secao=overview',
+        referenceId: review.id,
+      });
+
       res.status(201).json({ review });
     } catch {
       res.status(503).json({
@@ -370,54 +419,8 @@ export function createCustomerRouter(): Router {
     const auth = req.auth!;
     try {
       const prisma = getPrismaClient();
-      const [notifications, unreadCount] = await Promise.all([
-        prisma.orderNotification.findMany({
-          where: { userId: auth.userId },
-          orderBy: { createdAt: 'desc' },
-          take: 40,
-          select: {
-            id: true,
-            orderId: true,
-            restaurantId: true,
-            status: true,
-            title: true,
-            message: true,
-            isRead: true,
-            createdAt: true,
-            order: {
-              select: {
-                orderNumber: true,
-              },
-            },
-            restaurant: {
-              select: {
-                name: true,
-                slug: true,
-              },
-            },
-          },
-        }),
-        prisma.orderNotification.count({
-          where: { userId: auth.userId, isRead: false },
-        }),
-      ]);
-
-      res.status(200).json({
-        notifications: notifications.map((n) => ({
-          id: n.id,
-          orderId: n.orderId,
-          restaurantId: n.restaurantId,
-          orderNumber: n.order.orderNumber,
-          restaurantName: n.restaurant.name,
-          restaurantSlug: n.restaurant.slug,
-          status: n.status,
-          title: n.title,
-          message: n.message,
-          isRead: n.isRead,
-          createdAt: n.createdAt.toISOString(),
-        })),
-        unreadCount,
-      });
+      const result = await listUnifiedNotificationsForUser(prisma, auth.userId);
+      res.status(200).json(result);
     } catch {
       res.status(503).json({
         error: 'DATABASE_ERROR',
@@ -439,29 +442,12 @@ export function createCustomerRouter(): Router {
 
     try {
       const prisma = getPrismaClient();
-      if (parsed.data.notificationId) {
-        await prisma.orderNotification.updateMany({
-          where: {
-            id: parsed.data.notificationId,
-            userId: auth.userId,
-          },
-          data: { isRead: true },
-        });
-      } else {
-        await prisma.orderNotification.updateMany({
-          where: {
-            userId: auth.userId,
-            isRead: false,
-          },
-          data: { isRead: true },
-        });
-      }
-
-      const unreadCount = await prisma.orderNotification.count({
-        where: { userId: auth.userId, isRead: false },
-      });
-
-      res.status(200).json({ unreadCount });
+      const result = await markUnifiedNotificationsRead(
+        prisma,
+        auth.userId,
+        parsed.data.notificationId,
+      );
+      res.status(200).json(result);
     } catch {
       res.status(503).json({
         error: 'DATABASE_ERROR',
@@ -486,9 +472,15 @@ export function createCustomerRouter(): Router {
 
     writeEvent('ready', { connected: true });
 
-    const unsubscribe = subscribeOrderAlerts(auth.userId, (payload: OrderAlertEventPayload) => {
-      writeEvent('order_alert', payload);
-    });
+    const unsubscribe = subscribeUserNotifications(
+      auth.userId,
+      (payload: UnifiedNotificationEventPayload) => {
+        writeEvent('notification', payload);
+        if (payload.category === 'ORDER_STATUS') {
+          writeEvent('order_alert', payload);
+        }
+      },
+    );
 
     const heartbeat = setInterval(() => {
       if (!res.writableEnded) {

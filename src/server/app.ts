@@ -8,12 +8,16 @@ import { createCategoriesRouter } from './routes/categories.routes.ts';
 import { createCustomerRouter } from './routes/customer.routes.ts';
 import { createHealthRouter } from './routes/health.routes.ts';
 import { createMenusRouter } from './routes/menus.routes.ts';
+import { createNotificationsRouter } from './routes/notifications.routes.ts';
 import { createOrdersRouter } from './routes/orders.routes.ts';
 import { createProductsRouter } from './routes/products.routes.ts';
 import { createPublicRouter } from './routes/public.routes.ts';
 import { createRestaurantsRouter } from './routes/restaurants.routes.ts';
 import { createThemesRouter } from './routes/themes.routes.ts';
 import { createUploadsRouter } from './routes/uploads.routes.ts';
+import { createRateLimiter } from './security/rateLimit.ts';
+
+class CorsForbiddenError extends Error {}
 
 export function createApiApp(): Express {
   const app = express();
@@ -41,6 +45,22 @@ export function createApiApp(): Express {
     ]),
   );
 
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader(
+      'Permissions-Policy',
+      'geolocation=(self), camera=(self), microphone=(), payment=(), usb=()',
+    );
+    if (env.nodeEnv === 'production') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
+
   app.use(
     cors({
       origin: (origin, callback) => {
@@ -52,21 +72,33 @@ export function createApiApp(): Express {
           callback(null, true);
           return;
         }
-        callback(new Error('Origem não autorizada pela política CORS.'));
+        callback(new CorsForbiddenError('Origem não autorizada pela política CORS.'));
       },
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
       allowedHeaders: ['Content-Type', 'Authorization'],
       credentials: false,
+      maxAge: 600,
     }),
   );
 
-  app.use((_req: Request, res: Response, next: NextFunction) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  const globalApiLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxRequests: 240,
+    keyPrefix: 'global_api',
+    message: 'Demasiados pedidos ao servidor num curto período. Aguarde alguns segundos.',
+  });
+
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Content-Security-Policy', "default-src 'none'; base-uri 'none'; form-action 'none'");
+    if (!req.path.startsWith('/public/menus')) {
+      res.setHeader('Cache-Control', 'no-store, private');
+      res.setHeader('Pragma', 'no-cache');
+    }
     next();
   });
 
-  app.use(express.json({ limit: '1mb' }));
+  app.use('/api', globalApiLimiter);
+  app.use(express.json({ limit: '512kb' }));
 
   app.use('/api', createHealthRouter());
   app.use('/api/public', createPublicRouter());
@@ -79,6 +111,7 @@ export function createApiApp(): Express {
   app.use('/api/themes', createThemesRouter());
   app.use('/api/orders', createOrdersRouter());
   app.use('/api/customer', createCustomerRouter());
+  app.use('/api/notifications', createNotificationsRouter());
   app.use('/api/uploads', createUploadsRouter());
 
   app.use('/api', (_req: Request, res: Response) => {
@@ -89,6 +122,28 @@ export function createApiApp(): Express {
   });
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof CorsForbiddenError) {
+      res.status(403).json({
+        error: 'CORS_FORBIDDEN',
+        message: err.message,
+      });
+      return;
+    }
+
+    if (
+      err instanceof SyntaxError &&
+      typeof err === 'object' &&
+      err !== null &&
+      'status' in err &&
+      (err as { status?: unknown }).status === 400
+    ) {
+      res.status(400).json({
+        error: 'INVALID_JSON',
+        message: 'Formato JSON inválido no corpo do pedido.',
+      });
+      return;
+    }
+
     const message = err instanceof Error ? err.message : 'Erro interno no servidor.';
     console.error('[FlowMenu API Error]:', message);
     res.status(500).json({
@@ -99,3 +154,4 @@ export function createApiApp(): Express {
 
   return app;
 }
+

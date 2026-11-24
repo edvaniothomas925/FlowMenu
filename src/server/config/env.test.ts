@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getPilotBillingInfo, parseServerEnv } from './env.ts';
+import type { PrismaClient } from '@prisma/client';
+import {
+  deriveJwtSecretFromEnv,
+  getPilotBillingInfo,
+  parseServerEnv,
+  resolveJwtSecret,
+} from './env.ts';
 
 test('parseServerEnv flags missing DATABASE_URL without throwing', () => {
   const config = parseServerEnv({
@@ -91,4 +97,74 @@ test('resolveSyncDatabaseUrl prefers DIRECT_URL and rejects empty or placeholder
   );
 });
 
+test('deriveJwtSecretFromEnv stretches short secrets deterministically and preserves strong secrets', () => {
+  assert.equal(deriveJwtSecretFromEnv(undefined), null);
+  assert.equal(deriveJwtSecretFromEnv('   '), null);
+
+  const shortA = deriveJwtSecretFromEnv('minha-chave');
+  const shortB = deriveJwtSecretFromEnv('minha-chave');
+  const shortC = deriveJwtSecretFromEnv('outra-chave');
+
+  assert.ok(shortA && shortA.length === 64);
+  assert.equal(shortA, shortB);
+  assert.notEqual(shortA, shortC);
+
+  const strong = 'super-strong-jwt-secret-with-more-than-16-chars';
+  assert.equal(deriveJwtSecretFromEnv(`  ${strong}  `), strong);
+});
+
+test('resolveJwtSecret shares persisted DB key across cold instances and auto-heals missing table', async () => {
+  const prevJwtSecret = process.env.JWT_SECRET;
+  const prevDbUrl = process.env.DATABASE_URL;
+  delete process.env.JWT_SECRET;
+  process.env.DATABASE_URL =
+    'postgresql://user:pass@ep-demo.eu-west-2.aws.neon.tech/flowmenu?sslmode=require';
+  globalThis._flowmenuJwtSecret = undefined;
+  globalThis._flowmenuJwtSecretPromise = undefined;
+
+  let tableCreated = false;
+  const store = new Map<string, string>();
+
+  const mockPrisma = {
+    $executeRaw: async (_strings: TemplateStringsArray, key: string, value: string) => {
+      if (!tableCreated) {
+        throw new Error('relation "system_configs" does not exist');
+      }
+      if (!store.has(key)) {
+        store.set(key, value);
+      }
+      return 1;
+    },
+    $executeRawUnsafe: async (sql: string) => {
+      if (sql.includes('CREATE TABLE IF NOT EXISTS "system_configs"')) {
+        tableCreated = true;
+      }
+      return 0;
+    },
+    $queryRaw: async (_strings: TemplateStringsArray, key: string) => {
+      const value = store.get(key);
+      return value ? [{ value }] : [];
+    },
+  } as unknown as PrismaClient;
+
+  try {
+    const secretInstanceA = await resolveJwtSecret(mockPrisma);
+    assert.equal(tableCreated, true);
+    assert.ok(secretInstanceA.length >= 32);
+
+    // Simulate a second serverless container with empty in-memory cache
+    globalThis._flowmenuJwtSecret = undefined;
+    globalThis._flowmenuJwtSecretPromise = undefined;
+
+    const secretInstanceB = await resolveJwtSecret(mockPrisma);
+    assert.equal(secretInstanceB, secretInstanceA);
+  } finally {
+    globalThis._flowmenuJwtSecret = undefined;
+    globalThis._flowmenuJwtSecretPromise = undefined;
+    if (prevJwtSecret !== undefined) process.env.JWT_SECRET = prevJwtSecret;
+    else delete process.env.JWT_SECRET;
+    if (prevDbUrl !== undefined) process.env.DATABASE_URL = prevDbUrl;
+    else delete process.env.DATABASE_URL;
+  }
+});
 

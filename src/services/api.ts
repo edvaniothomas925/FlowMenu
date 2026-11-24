@@ -68,6 +68,19 @@ export class ApiError extends Error {
   }
 }
 
+let unauthorizedSessionHandler: (() => void) | null = null;
+
+export function registerUnauthorizedHandler(handler: () => void): () => void {
+  unauthorizedSessionHandler = handler;
+  return () => {
+    if (unauthorizedSessionHandler === handler) {
+      unauthorizedSessionHandler = null;
+    }
+  };
+}
+
+const SESSION_INVALID_CODES = new Set(['INVALID_TOKEN', 'ACCOUNT_DISABLED', 'UNAUTHORIZED']);
+
 async function requestJson<T>(
   url: string,
   options: {
@@ -100,14 +113,24 @@ async function requestJson<T>(
       signal: controller.signal,
     });
 
-    const data = (await response.json()) as T & { error?: string; message?: string };
+    const data = (await response.json().catch(() => null)) as
+      | (T & { error?: string; message?: string })
+      | null;
 
     if (!response.ok && !(options.allow503Body && response.status === 503)) {
+      const code = data?.error ?? 'API_ERROR';
+      if (options.token && response.status === 401 && SESSION_INVALID_CODES.has(code)) {
+        unauthorizedSessionHandler?.();
+      }
       throw new ApiError(
-        data.message ?? `Pedido falhou com estado HTTP ${response.status}`,
+        data?.message ?? `Pedido falhou com estado HTTP ${response.status}`,
         response.status,
-        data.error ?? 'API_ERROR',
+        code,
       );
+    }
+
+    if (data === null) {
+      throw new ApiError('Resposta inválida do servidor.', response.status, 'INVALID_RESPONSE');
     }
 
     return data;
@@ -554,14 +577,105 @@ export function postPublicTableCall(
     callType: TableCallType;
     notes?: string | null;
   },
+  token?: string | null,
 ): Promise<{ tableCall: TableCallRecord }> {
   return requestJson<{ tableCall: TableCallRecord }>(
     `/api/public/table-calls/${encodeURIComponent(slug)}`,
     {
       method: 'POST',
+      token: token ?? undefined,
       body: payload,
     },
   );
+}
+
+export function fetchPublicTableCallStatus(
+  slug: string,
+  callId: string,
+): Promise<{ tableCall: TableCallRecord }> {
+  return requestJson<{ tableCall: TableCallRecord }>(
+    `/api/public/table-calls/${encodeURIComponent(slug)}/${encodeURIComponent(callId)}`,
+  );
+}
+
+export function subscribePublicTableCallStatus(
+  slug: string,
+  callId: string,
+  onStatus: (tableCall: TableCallRecord) => void,
+  onError?: (status?: number) => void,
+): () => void {
+  const controller = new AbortController();
+
+  async function runStream(): Promise<void> {
+    try {
+      const response = await fetch(
+        `/api/public/table-calls/${encodeURIComponent(slug)}/${encodeURIComponent(callId)}/stream`,
+        {
+          method: 'GET',
+          headers: {
+            Accept: 'text/event-stream',
+          },
+          signal: controller.signal,
+        },
+      );
+
+      if (!response.ok || !response.body) {
+        onError?.(response.status);
+        return;
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (!controller.signal.aborted) {
+        const { value, done } = await reader.read();
+        if (done) {
+          if (!controller.signal.aborted) {
+            onError?.();
+          }
+          break;
+        }
+        buffer += decoder.decode(value, { stream: true });
+
+        const frames = buffer.split('\n\n');
+        buffer = frames.pop() ?? '';
+
+        for (const frame of frames) {
+          const lines = frame.split('\n');
+          let eventName = 'message';
+          const dataParts: string[] = [];
+
+          for (const line of lines) {
+            if (line.startsWith('event:')) {
+              eventName = line.slice(6).trim();
+            } else if (line.startsWith('data:')) {
+              dataParts.push(line.slice(5).trim());
+            }
+          }
+
+          if (eventName === 'table_call_status' && dataParts.length > 0) {
+            try {
+              const payload = JSON.parse(dataParts.join('\n')) as TableCallRecord;
+              onStatus(payload);
+            } catch {
+              // Ignore malformed SSE event payload
+            }
+          }
+        }
+      }
+    } catch {
+      if (!controller.signal.aborted) {
+        onError?.();
+      }
+    }
+  }
+
+  void runStream();
+
+  return () => {
+    controller.abort();
+  };
 }
 
 export function postPublicOrder(
@@ -748,32 +862,36 @@ export function fetchCustomerNotifications(
   token: string,
 ): Promise<{ notifications: OrderNotificationRecord[]; unreadCount: number }> {
   return requestJson<{ notifications: OrderNotificationRecord[]; unreadCount: number }>(
-    '/api/customer/notifications',
+    '/api/notifications',
     { token },
   );
 }
+
+export const fetchUnifiedNotifications = fetchCustomerNotifications;
 
 export function markCustomerNotificationsRead(
   token: string,
   notificationId?: string,
 ): Promise<{ unreadCount: number }> {
-  return requestJson<{ unreadCount: number }>('/api/customer/notifications/read', {
+  return requestJson<{ unreadCount: number }>('/api/notifications/read', {
     method: 'PATCH',
     token,
     body: notificationId ? { notificationId } : {},
   });
 }
 
+export const markUnifiedNotificationsReadApi = markCustomerNotificationsRead;
+
 export function subscribeCustomerOrderAlerts(
   token: string,
   onAlert: (alert: OrderNotificationRecord) => void,
-  onError?: () => void,
+  onError?: (status?: number) => void,
 ): () => void {
   const controller = new AbortController();
 
   async function runStream(): Promise<void> {
     try {
-      const response = await fetch('/api/customer/notifications/stream', {
+      const response = await fetch('/api/notifications/stream', {
         method: 'GET',
         headers: {
           Accept: 'text/event-stream',
@@ -783,7 +901,10 @@ export function subscribeCustomerOrderAlerts(
       });
 
       if (!response.ok || !response.body) {
-        onError?.();
+        if (response.status === 401) {
+          unauthorizedSessionHandler?.();
+        }
+        onError?.(response.status);
         return;
       }
 
@@ -793,7 +914,12 @@ export function subscribeCustomerOrderAlerts(
 
       while (!controller.signal.aborted) {
         const { value, done } = await reader.read();
-        if (done) break;
+        if (done) {
+          if (!controller.signal.aborted) {
+            onError?.();
+          }
+          break;
+        }
         buffer += decoder.decode(value, { stream: true });
 
         const frames = buffer.split('\n\n');
@@ -812,7 +938,7 @@ export function subscribeCustomerOrderAlerts(
             }
           }
 
-          if (eventName === 'order_alert' && dataParts.length > 0) {
+          if (eventName === 'notification' && dataParts.length > 0) {
             try {
               const payload = JSON.parse(dataParts.join('\n')) as OrderNotificationRecord;
               onAlert(payload);
@@ -835,6 +961,8 @@ export function subscribeCustomerOrderAlerts(
     controller.abort();
   };
 }
+
+export const subscribeUnifiedNotifications = subscribeCustomerOrderAlerts;
 
 export function fetchRestaurantSubscription(
   token: string,

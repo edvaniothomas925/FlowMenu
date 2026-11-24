@@ -1,6 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import type { Request, Response } from 'express';
-import { getJwtSecret, parseServerEnv } from '../config/env.ts';
+import { parseServerEnv, resolveJwtSecret } from '../config/env.ts';
 import { getPrismaClient } from '../db/prisma.ts';
 import {
   extractBearerToken,
@@ -8,7 +9,7 @@ import {
   requireDatabaseConfigured,
 } from '../middleware/auth.ts';
 import type { AuthenticatedRequest } from '../middleware/auth.ts';
-import { revokeTokenId, signAccessToken, verifyAccessToken } from '../security/jwt.ts';
+import { revokeTokenPersisted, signAccessToken, verifyAccessToken } from '../security/jwt.ts';
 import { hashPassword, verifyPassword } from '../security/password.ts';
 import { createRateLimiter } from '../security/rateLimit.ts';
 import { FREE_TRIAL_DAYS, getCommercialPlanSpec } from '../../shared/health.ts';
@@ -187,9 +188,10 @@ export function createAuthRouter(): Router {
           return;
         }
 
+        const jwtSecret = await resolveJwtSecret(prisma);
         const token = signAccessToken(
           { userId: outcome.user.id, email: outcome.user.email, role: outcome.user.globalRole },
-          getJwtSecret(),
+          jwtSecret,
         );
 
         res.status(outcome.status).json({
@@ -268,7 +270,7 @@ export function createAuthRouter(): Router {
             select: { id: true },
           });
           if (slugMatch) {
-            candidateSlug = `${baseSlug}-${Math.random().toString(36).slice(2, 6)}`;
+            candidateSlug = `${baseSlug}-${randomBytes(2).toString('hex')}`;
           }
 
           const proPlanSpec = getCommercialPlanSpec('PRO');
@@ -324,9 +326,10 @@ export function createAuthRouter(): Router {
           return { user, memberships: [membership], restaurant };
         });
 
+        const jwtSecret = await resolveJwtSecret(prisma);
         const token = signAccessToken(
           { userId: result.user.id, email: result.user.email, role: result.user.globalRole },
-          getJwtSecret(),
+          jwtSecret,
         );
 
         res.status(201).json({
@@ -400,9 +403,10 @@ export function createAuthRouter(): Router {
           return;
         }
 
+        const jwtSecret = await resolveJwtSecret(prisma);
         const token = signAccessToken(
           { userId: user.id, email: user.email, role: user.globalRole },
-          getJwtSecret(),
+          jwtSecret,
         );
 
         res.status(200).json({
@@ -426,12 +430,19 @@ export function createAuthRouter(): Router {
     },
   );
 
-  router.post('/logout', (req: Request, res: Response) => {
+  router.post('/logout', async (req: Request, res: Response) => {
     const token = extractBearerToken(req);
     if (token) {
-      const decoded = verifyAccessToken(token, getJwtSecret());
-      if (decoded) {
-        revokeTokenId(decoded.jti, decoded.exp);
+      try {
+        const env = parseServerEnv(process.env);
+        const prisma = env.databaseConfigured ? getPrismaClient() : undefined;
+        const jwtSecret = await resolveJwtSecret(prisma);
+        const decoded = verifyAccessToken(token, jwtSecret);
+        if (decoded) {
+          await revokeTokenPersisted(decoded.jti, decoded.exp, prisma);
+        }
+      } catch {
+        // Ignore DB error on logout cleanup
       }
     }
     res.status(200).json({ loggedOut: true });

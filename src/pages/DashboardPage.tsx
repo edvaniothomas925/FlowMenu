@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
+  Bell,
   Building2,
+  CheckCheck,
   CreditCard,
   Crosshair,
   FolderTree,
@@ -89,6 +91,7 @@ import type {
   SubscriptionStatusId,
 } from '../shared/health.ts';
 import type { OrderStatusValue } from '../shared/order.ts';
+import { NOTIFICATION_CATEGORY_META } from '../shared/notifications.ts';
 import { getPlanEntitlements, resolveEffectivePlan } from '../shared/planFeatures.ts';
 import type { PlanEntitlements } from '../shared/planFeatures.ts';
 import type { ProductOptionGroup } from '../shared/productOptions.ts';
@@ -125,6 +128,7 @@ import type {
   OrderRecord,
   ProductRecord,
   ThemeRecord,
+  UnifiedNotificationRecord,
 } from '../types/menu.ts';
 
 const STATUS_LABELS: Record<RestaurantStatus, { label: string; className: string }> = {
@@ -153,16 +157,35 @@ const SECTION_TITLES: Record<DashboardSectionKey, string> = {
 
 export function DashboardPage() {
   const navigate = useNavigate();
-  const { token, user, isAuthenticated, bootstrapSuperAdmin, logout } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const {
+    token,
+    user,
+    isAuthenticated,
+    notifications,
+    unreadNotificationsCount,
+    markNotificationsRead,
+    bootstrapSuperAdmin,
+    logout,
+  } = useAuth();
 
   const [canClaimSuperAdmin, setCanClaimSuperAdmin] = useState(false);
   const [claimPassword, setClaimPassword] = useState('');
   const [claimingSuperAdmin, setClaimingSuperAdmin] = useState(false);
 
-  const [section, setSection] = useState<DashboardSectionKey>(() =>
-    user?.globalRole === 'SUPER_ADMIN' ? 'admin_overview' : 'overview',
-  );
+  const [section, setSection] = useState<DashboardSectionKey>(() => {
+    const requested = searchParams.get('secao') as DashboardSectionKey | null;
+    if (requested && Object.prototype.hasOwnProperty.call(SECTION_TITLES, requested)) {
+      if (!requested.startsWith('admin_') || user?.globalRole === 'SUPER_ADMIN') {
+        return requested;
+      }
+    }
+    return user?.globalRole === 'SUPER_ADMIN' ? 'admin_overview' : 'overview';
+  });
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [notifPopoverOpen, setNotifPopoverOpen] = useState(false);
+  const notifContainerRef = useRef<HTMLDivElement | null>(null);
+  const lastLiveNotifIdRef = useRef<string | null>(null);
 
   const [restaurants, setRestaurants] = useState<RestaurantSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -267,6 +290,40 @@ export function DashboardPage() {
       navigate('/entrar', { replace: true });
     }
   }, [isAuthenticated, navigate]);
+
+  useEffect(() => {
+    const requested = searchParams.get('secao') as DashboardSectionKey | null;
+    if (!requested || !Object.prototype.hasOwnProperty.call(SECTION_TITLES, requested)) {
+      return;
+    }
+    if (requested.startsWith('admin_') && user?.globalRole !== 'SUPER_ADMIN') {
+      return;
+    }
+    setSection(requested);
+  }, [searchParams, user?.globalRole]);
+
+  useEffect(() => {
+    if (!notifPopoverOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        notifContainerRef.current &&
+        !notifContainerRef.current.contains(event.target as Node)
+      ) {
+        setNotifPopoverOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setNotifPopoverOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [notifPopoverOpen]);
 
   useEffect(() => {
     if (!user || user.globalRole === 'SUPER_ADMIN') {
@@ -666,6 +723,68 @@ export function DashboardPage() {
     loadAdminBilling,
     loadAdminOrders,
   ]);
+
+  useEffect(() => {
+    const newest = notifications[0];
+    if (!newest) return;
+    if (lastLiveNotifIdRef.current === null) {
+      lastLiveNotifIdRef.current = newest.id;
+      return;
+    }
+    if (lastLiveNotifIdRef.current === newest.id) return;
+    lastLiveNotifIdRef.current = newest.id;
+
+    if (
+      (newest.category === 'NEW_ORDER' || newest.category === 'TABLE_CALL') &&
+      section === 'orders'
+    ) {
+      void loadOrders();
+    } else if (newest.category === 'SUBSCRIPTION_ALERT') {
+      void loadRestaurants();
+      if (section === 'billing') {
+        void loadRestaurantBilling();
+      }
+    } else if (newest.category === 'RENEWAL_SUBMITTED' && user?.globalRole === 'SUPER_ADMIN') {
+      if (section === 'admin_subscriptions') void loadAdminBilling();
+      if (section === 'admin_overview') void loadAdminOverview();
+    } else if (newest.category === 'TEAM_ACCESS') {
+      void loadRestaurants();
+    }
+  }, [
+    notifications,
+    section,
+    user?.globalRole,
+    loadOrders,
+    loadRestaurants,
+    loadRestaurantBilling,
+    loadAdminBilling,
+    loadAdminOverview,
+  ]);
+
+  function handleSelectNotification(notif: UnifiedNotificationRecord): void {
+    if (!notif.isRead) {
+      void markNotificationsRead(notif.id);
+    }
+    if (notif.restaurantId && restaurants.some((r) => r.id === notif.restaurantId)) {
+      setSelectedId(notif.restaurantId);
+    }
+    setNotifPopoverOpen(false);
+    if (notif.actionPath) {
+      if (notif.actionPath.startsWith('/painel')) {
+        const queryIdx = notif.actionPath.indexOf('?');
+        const params = new URLSearchParams(queryIdx >= 0 ? notif.actionPath.slice(queryIdx + 1) : '');
+        const targetSection = params.get('secao') as DashboardSectionKey | null;
+        if (targetSection && Object.prototype.hasOwnProperty.call(SECTION_TITLES, targetSection)) {
+          if (!targetSection.startsWith('admin_') || user?.globalRole === 'SUPER_ADMIN') {
+            setSection(targetSection);
+            setSearchParams({ secao: targetSection }, { replace: true });
+            return;
+          }
+        }
+      }
+      navigate(notif.actionPath);
+    }
+  }
 
   async function handleCreateRestaurant(event: FormEvent): Promise<void> {
     event.preventDefault();
@@ -1460,6 +1579,17 @@ export function DashboardPage() {
           ? 'Suspender'
           : 'Reactivar';
 
+  const unreadOrdersAlertsCount = notifications.filter(
+    (n) =>
+      !n.isRead &&
+      (n.category === 'TABLE_CALL' || n.category === 'NEW_ORDER') &&
+      (!selectedRestaurant || !n.restaurantId || n.restaurantId === selectedRestaurant.id),
+  ).length;
+
+  const unreadRenewalsAlertsCount = notifications.filter(
+    (n) => !n.isRead && n.category === 'RENEWAL_SUBMITTED',
+  ).length;
+
   return (
     <div className="min-h-screen bg-[#F4F6F5] text-[#0F1F18] flex">
       {mobileSidebarOpen && (
@@ -1504,6 +1634,8 @@ export function DashboardPage() {
                 </p>
                 {superAdminNavItems.map((item) => {
                   const Icon = item.icon;
+                  const renewalCount =
+                    item.key === 'admin_subscriptions' ? unreadRenewalsAlertsCount : 0;
                   return (
                     <button
                       key={item.key}
@@ -1512,14 +1644,21 @@ export function DashboardPage() {
                         setSection(item.key);
                         setMobileSidebarOpen(false);
                       }}
-                      className={`w-full flex items-center gap-2.5 px-3 py-1.5 text-[13px] leading-tight font-medium rounded-lg transition-colors cursor-pointer ${
+                      className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 text-[13px] leading-tight font-medium rounded-lg transition-colors cursor-pointer ${
                         section === item.key
                           ? 'bg-[#16A34A] text-white'
                           : 'text-[#D1E3DC] hover:bg-white/10'
                       }`}
                     >
-                      <Icon className="w-4 h-4 shrink-0" />
-                      <span className="truncate">{item.label}</span>
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                      {renewalCount > 0 && (
+                        <span className="text-[10px] font-mono font-bold tabular-nums px-1.5 py-0.5 rounded bg-[#D97706] text-white shrink-0">
+                          {renewalCount}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -1537,6 +1676,7 @@ export function DashboardPage() {
                 const disabled = item.requiresRestaurant && !selectedRestaurant;
                 const showBillingAlertDot =
                   item.key === 'billing' && Boolean(selectedBillingStatus?.needsRenewal);
+                const ordersAlertCount = item.key === 'orders' ? unreadOrdersAlertsCount : 0;
                 return (
                   <button
                     key={item.key}
@@ -1560,6 +1700,11 @@ export function DashboardPage() {
                       <Icon className="w-4 h-4 shrink-0" />
                       <span className="truncate">{item.label}</span>
                     </span>
+                    {ordersAlertCount > 0 && (
+                      <span className="text-[10px] font-mono font-bold tabular-nums px-1.5 py-0.5 rounded bg-[#D97706] text-white shrink-0">
+                        {ordersAlertCount}
+                      </span>
+                    )}
                     {showBillingAlertDot && (
                       <span
                         className={`text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
@@ -1623,7 +1768,7 @@ export function DashboardPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
             {restaurants.length > 1 && (
               <select
                 aria-label="Seleccionar estabelecimento activo"
@@ -1642,13 +1787,114 @@ export function DashboardPage() {
               </select>
             )}
 
+            <div ref={notifContainerRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setNotifPopoverOpen((prev) => !prev)}
+                aria-label={`Notificações${unreadNotificationsCount > 0 ? ` (${unreadNotificationsCount} não lidas)` : ''}`}
+                aria-expanded={notifPopoverOpen}
+                data-testid="dashboard-notifications-bell"
+                className="relative inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] border border-[#DDE4E0] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Bell className="w-4 h-4" />
+                <span className="hidden md:inline">Alertas</span>
+                {unreadNotificationsCount > 0 && (
+                  <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold tabular-nums rounded bg-[#D97706] text-white">
+                    {unreadNotificationsCount > 99 ? '99+' : unreadNotificationsCount}
+                  </span>
+                )}
+              </button>
+
+              {notifPopoverOpen && (
+                <div
+                  role="dialog"
+                  aria-label="Centro de Notificações"
+                  className="fixed inset-x-3 top-[72px] sm:inset-x-auto sm:top-auto sm:absolute sm:right-0 sm:mt-2 sm:w-96 bg-white border border-[#DDE4E0] rounded-2xl shadow-xl z-50 overflow-hidden"
+                >
+                  <div className="px-4 py-3 border-b border-[#EEF2F0] flex items-center justify-between gap-2 bg-[#F8FAF9]">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-bold text-[#0F1F18]">Notificações</span>
+                      {unreadNotificationsCount > 0 && (
+                        <span className="text-[11px] font-mono font-semibold tabular-nums text-[#B45309]">
+                          ({unreadNotificationsCount} novas)
+                        </span>
+                      )}
+                    </div>
+                    {unreadNotificationsCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void markNotificationsRead()}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0B3B2B] hover:underline cursor-pointer"
+                      >
+                        <CheckCheck className="w-3.5 h-3.5" />
+                        <span>Marcar lidas</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {notifications.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-[#556960]">
+                      Ainda não existem alertas para esta conta. Novos pedidos, chamadas de mesa e renovações aparecerão aqui em tempo real.
+                    </div>
+                  ) : (
+                    <ul className="max-h-96 overflow-y-auto divide-y divide-[#EEF2F0]">
+                      {notifications.slice(0, 14).map((notif) => {
+                        const catMeta =
+                          NOTIFICATION_CATEGORY_META[notif.category] ??
+                          NOTIFICATION_CATEGORY_META.ORDER_STATUS;
+                        const timeLabel = new Date(notif.createdAt).toLocaleTimeString('pt-PT', {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        });
+                        return (
+                          <li key={notif.id}>
+                            <button
+                              type="button"
+                              onClick={() => handleSelectNotification(notif)}
+                              className={`w-full text-left px-4 py-3 hover:bg-[#F4F6F5] transition-colors cursor-pointer space-y-1 ${
+                                notif.isRead ? 'opacity-70' : 'bg-[#FFFDF5]'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span
+                                  className={`text-[10px] font-bold uppercase tracking-wide ${
+                                    catMeta.tone === 'urgent' || catMeta.tone === 'warning'
+                                      ? 'text-[#B45309]'
+                                      : catMeta.tone === 'info'
+                                        ? 'text-[#0B3B2B]'
+                                        : 'text-[#15803D]'
+                                  }`}
+                                >
+                                  {catMeta.label}
+                                </span>
+                                <span className="text-[10px] font-mono tabular-nums text-[#556960]">
+                                  {timeLabel}
+                                </span>
+                              </div>
+                              <p className="text-xs font-bold text-[#0F1F18] leading-snug">
+                                {notif.title}
+                              </p>
+                              <p className="text-[11px] text-[#475850] leading-relaxed line-clamp-2">
+                                {notif.message}
+                              </p>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
               onClick={() => setShowCreateForm((prev) => !prev)}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              <span>Novo Restaurante</span>
+              <span className="hidden sm:inline">Novo Restaurante</span>
+              <span className="sm:hidden">Novo</span>
             </button>
           </div>
         </header>

@@ -1,7 +1,7 @@
 import type { NextFunction, Request, Response } from 'express';
-import { getJwtSecret, parseServerEnv } from '../config/env.ts';
+import { parseServerEnv, resolveJwtSecret } from '../config/env.ts';
 import { getPrismaClient } from '../db/prisma.ts';
-import { verifyAccessToken } from '../security/jwt.ts';
+import { isTokenRevokedPersisted, verifyAccessToken } from '../security/jwt.ts';
 import type { GlobalRoleValue } from '../security/jwt.ts';
 import type { PlanTierId } from '../../shared/health.ts';
 import type { PlanEntitlements } from '../../shared/planFeatures.ts';
@@ -90,17 +90,18 @@ export async function requireAuth(
     return;
   }
 
-  const decoded = verifyAccessToken(token, getJwtSecret());
-  if (!decoded) {
-    res.status(401).json({
-      error: 'INVALID_TOKEN',
-      message: 'Sessão inválida ou expirada. Inicie sessão novamente.',
-    });
-    return;
-  }
-
   try {
     const prisma = getPrismaClient();
+    const jwtSecret = await resolveJwtSecret(prisma);
+    const decoded = verifyAccessToken(token, jwtSecret);
+    if (!decoded || (await isTokenRevokedPersisted(decoded.jti, prisma))) {
+      res.status(401).json({
+        error: 'INVALID_TOKEN',
+        message: 'Sessão inválida ou expirada. Inicie sessão novamente.',
+      });
+      return;
+    }
+
     const user = await prisma.user.findUnique({
       where: { id: decoded.sub },
       select: {

@@ -7,7 +7,15 @@ import {
   requireRestaurantPlanContext,
 } from '../middleware/planGate.ts';
 import { buildCloudinarySignature, getCloudinaryConfig } from '../security/cloudinary.ts';
+import { createRateLimiter } from '../security/rateLimit.ts';
 import { cloudinarySignatureRequestSchema } from '../../shared/validation.ts';
+
+const uploadSignatureLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 40,
+  keyPrefix: 'upload_signature',
+  message: 'Demasiados pedidos de envio de imagem em pouco tempo. Aguarde alguns minutos.',
+});
 
 function validateSignatureBody(req: Request, res: Response, next: NextFunction): void {
   const parsed = cloudinarySignatureRequestSchema.safeParse(req.body);
@@ -35,6 +43,7 @@ export function createUploadsRouter(): Router {
 
   router.post(
     '/signature',
+    uploadSignatureLimiter,
     requireAuth,
     validateSignatureBody,
     requireRestaurantPlanContext({

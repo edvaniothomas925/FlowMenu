@@ -7,6 +7,7 @@ import {
   Bell,
   BellRing,
   Check,
+  CheckCircle2,
   Clock,
   Copy,
   Crosshair,
@@ -38,15 +39,18 @@ import {
   ApiError,
   deleteFavoriteRestaurant,
   fetchPublicMenu,
+  fetchPublicTableCallStatus,
   postAddFavoriteRestaurant,
   postPublicOrder,
   postPublicTableCall,
+  subscribePublicTableCallStatus,
 } from '../services/api.ts';
 import {
   buildGoogleMapsDirectionsUrl,
   parseRepeatOrderItemsParam,
 } from '../shared/geo.ts';
 import { formatKz } from '../shared/health.ts';
+import { buildTableCallResolvedCopy } from '../shared/notifications.ts';
 import {
   FULFILLMENT_LABELS,
   buildWhatsappClickToChatUrl,
@@ -68,6 +72,7 @@ import type {
   CreatePublicOrderResponse,
   PublicMenuProduct,
   PublicMenuResponse,
+  TableCallRecord,
   TableCallType,
 } from '../types/menu.ts';
 
@@ -116,6 +121,7 @@ export function PublicMenuPage() {
   const [tableCallBusy, setTableCallBusy] = useState(false);
   const [tableCallFeedback, setTableCallFeedback] = useState<string | null>(null);
   const [tableCallError, setTableCallError] = useState<string | null>(null);
+  const [activeTableCall, setActiveTableCall] = useState<TableCallRecord | null>(null);
 
   const [isFavorite, setIsFavorite] = useState(false);
   const [favoriteBusy, setFavoriteBusy] = useState(false);
@@ -197,6 +203,86 @@ export function PublicMenuPage() {
   useEffect(() => {
     void loadMenu();
   }, [loadMenu]);
+
+  useEffect(() => {
+    if (!menuData || !activeTableCall || activeTableCall.status !== 'OPEN') {
+      return;
+    }
+
+    const restaurantSlug = menuData.restaurant.slug;
+    const callId = activeTableCall.id;
+    let active = true;
+    let reconnectTimer: number | undefined;
+    let unsubscribe = () => {};
+
+    const syncStatusOnce = () => {
+      void fetchPublicTableCallStatus(restaurantSlug, callId)
+        .then((res) => {
+          if (active) {
+            setActiveTableCall(res.tableCall);
+          }
+        })
+        .catch(() => {
+          // Ignore transient polling failures
+        });
+    };
+
+    const connectStream = () => {
+      if (!active || document.visibilityState === 'hidden') return;
+      unsubscribe();
+      unsubscribe = subscribePublicTableCallStatus(
+        restaurantSlug,
+        callId,
+        (updated) => {
+          if (active) {
+            setActiveTableCall(updated);
+          }
+        },
+        () => {
+          if (!active || document.visibilityState === 'hidden') return;
+          if (reconnectTimer !== undefined) {
+            window.clearTimeout(reconnectTimer);
+          }
+          reconnectTimer = window.setTimeout(connectStream, 6000);
+        },
+      );
+    };
+
+    const handleVisibility = () => {
+      if (!active) return;
+      if (document.visibilityState === 'visible') {
+        syncStatusOnce();
+        connectStream();
+      } else {
+        unsubscribe();
+        if (reconnectTimer !== undefined) {
+          window.clearTimeout(reconnectTimer);
+          reconnectTimer = undefined;
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    if (document.visibilityState !== 'hidden') {
+      connectStream();
+    }
+
+    const pollId = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') {
+        syncStatusOnce();
+      }
+    }, 6000);
+
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', handleVisibility);
+      unsubscribe();
+      if (reconnectTimer !== undefined) {
+        window.clearTimeout(reconnectTimer);
+      }
+      window.clearInterval(pollId);
+    };
+  }, [menuData, activeTableCall?.id, activeTableCall?.status]);
 
   useEffect(() => {
     if (!menuData || repeatLoadedSlug === menuData.restaurant.slug) return;
@@ -424,10 +510,15 @@ export function PublicMenuPage() {
     setTableCallError(null);
     setTableCallFeedback(null);
     try {
-      await postPublicTableCall(menuData.restaurant.slug, {
-        tableLabel: trimmedTable,
-        callType,
-      });
+      const res = await postPublicTableCall(
+        menuData.restaurant.slug,
+        {
+          tableLabel: trimmedTable,
+          callType,
+        },
+        token,
+      );
+      setActiveTableCall(res.tableCall);
       setTableCallFeedback(
         callType === 'PEDIR_CONTA'
           ? `Pedido de conta enviado para a Mesa ${trimmedTable}.`
@@ -862,13 +953,21 @@ export function PublicMenuPage() {
 
             {isAuthenticated ? (
               <Link
-                to="/meus-pedidos"
+                to={
+                  user && (user.globalRole === 'SUPER_ADMIN' || user.memberships.length > 0)
+                    ? '/painel?secao=orders'
+                    : '/meus-pedidos'
+                }
                 className="px-3 py-2 text-xs font-semibold rounded-lg bg-white/15 hover:bg-white/25 transition-colors inline-flex items-center gap-1.5"
               >
                 <Bell className="w-3.5 h-3.5" />
-                <span>Os Meus Pedidos</span>
+                <span>
+                  {user && (user.globalRole === 'SUPER_ADMIN' || user.memberships.length > 0)
+                    ? 'Painel / Alertas'
+                    : 'Os Meus Pedidos'}
+                </span>
                 {unreadNotificationsCount > 0 && (
-                  <span className="font-mono font-bold">({unreadNotificationsCount})</span>
+                  <span className="font-mono font-bold tabular-nums">({unreadNotificationsCount})</span>
                 )}
               </Link>
             ) : (
@@ -1094,8 +1193,57 @@ export function PublicMenuPage() {
               </div>
             </div>
 
-            {tableCallFeedback && (
-              <p className="text-xs font-semibold text-[#15803D]">{tableCallFeedback}</p>
+            {activeTableCall?.status === 'RESOLVED' ? (
+              (() => {
+                const resolvedCopy = buildTableCallResolvedCopy({
+                  restaurantName: restaurant.name,
+                  tableLabel: activeTableCall.tableLabel,
+                  callType: activeTableCall.callType,
+                });
+                return (
+                  <div
+                    role="status"
+                    data-testid="table-call-resolved-banner"
+                    className="p-3 rounded-xl bg-[#F0FDF4] border border-[#BBF7D0] text-[#166534] flex items-start justify-between gap-3"
+                  >
+                    <div className="flex items-start gap-2 min-w-0">
+                      <CheckCircle2 className="w-4 h-4 text-[#16A34A] shrink-0 mt-0.5" />
+                      <div className="text-xs space-y-0.5">
+                        <p className="font-bold">{resolvedCopy.title}</p>
+                        <p className="text-[#15803D]">{resolvedCopy.message}</p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTableCall(null);
+                        setTableCallFeedback(null);
+                      }}
+                      aria-label="Fechar confirmação da mesa"
+                      className="p-1 text-[#15803D] hover:bg-[#DCFCE7] rounded cursor-pointer shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                );
+              })()
+            ) : activeTableCall?.status === 'OPEN' ? (
+              <div
+                role="status"
+                data-testid="table-call-pending-banner"
+                className="p-3 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E] flex items-center gap-2 text-xs font-semibold"
+              >
+                <Clock className="w-4 h-4 text-[#D97706] shrink-0" />
+                <span>
+                  {activeTableCall.callType === 'PEDIR_CONTA'
+                    ? `Pedido de conta da Mesa ${activeTableCall.tableLabel} enviado. A aguardar confirmação da equipa...`
+                    : `Chamada para a Mesa ${activeTableCall.tableLabel} enviada. A aguardar resposta da equipa...`}
+                </span>
+              </div>
+            ) : (
+              tableCallFeedback && (
+                <p className="text-xs font-semibold text-[#15803D]">{tableCallFeedback}</p>
+              )
             )}
             {tableCallError && (
               <p role="alert" className="text-xs font-semibold text-[#DC2626]">

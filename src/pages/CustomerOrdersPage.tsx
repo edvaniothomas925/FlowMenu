@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -31,6 +31,7 @@ import {
 import { serializeRepeatOrderItemsParam } from '../shared/geo.ts';
 import { REVIEW_QUICK_TAGS } from '../shared/growth.ts';
 import { formatKz } from '../shared/health.ts';
+import { NOTIFICATION_CATEGORY_META } from '../shared/notifications.ts';
 import {
   buildWhatsappClickToChatUrl,
   FULFILLMENT_LABELS,
@@ -122,15 +123,24 @@ export function CustomerOrdersPage() {
     void loadOrders();
   }, [loadOrders]);
 
-  // Whenever live notifications update, refresh order cards & loyalty cards cleanly
+  const lastNotifIdRef = useRef<string | null>(null);
+
+  // Whenever a NEW live notification arrives after mount, refresh order cards & loyalty cards cleanly
   useEffect(() => {
-    if (notifications.length > 0 && token) {
+    const latestId = notifications[0]?.id ?? null;
+    if (!latestId) return;
+    if (lastNotifIdRef.current === null) {
+      lastNotifIdRef.current = latestId;
+      return;
+    }
+    if (lastNotifIdRef.current !== latestId && token) {
+      lastNotifIdRef.current = latestId;
       void Promise.all([
         fetchCustomerOrders(token).then((res) => setOrders(res.orders)),
         fetchCustomerLoyaltyCards(token).then((res) => setLoyaltyCards(res.loyaltyCards)),
       ]).catch(() => {});
     }
-  }, [notifications.length, notifications[0]?.id, token]);
+  }, [notifications, token]);
 
   async function handleEnableBrowserNotifications(): Promise<void> {
     if (typeof window === 'undefined' || !('Notification' in window)) {
@@ -338,8 +348,18 @@ export function CustomerOrdersPage() {
             </p>
           ) : (
             <ul className="divide-y divide-[#EEF2F0]">
-              {notifications.slice(0, 8).map((notif) => {
-                const statusMeta = ORDER_STATUS_META[notif.status];
+              {notifications.slice(0, 12).map((notif) => {
+                const statusMeta = notif.status ? ORDER_STATUS_META[notif.status] : null;
+                const categoryMeta =
+                  NOTIFICATION_CATEGORY_META[notif.category] ?? NOTIFICATION_CATEGORY_META.ORDER_STATUS;
+                const badgeLabel = statusMeta ? statusMeta.label : categoryMeta.label;
+                const badgeClassName = statusMeta
+                  ? statusMeta.className
+                  : categoryMeta.tone === 'urgent' || categoryMeta.tone === 'warning'
+                    ? 'text-[#B45309]'
+                    : categoryMeta.tone === 'info'
+                      ? 'text-[#0B3B2B]'
+                      : 'text-[#15803D]';
                 const timeLabel = new Date(notif.createdAt).toLocaleString('pt-PT', {
                   day: '2-digit',
                   month: 'short',
@@ -362,8 +382,8 @@ export function CustomerOrdersPage() {
                           />
                         )}
                         <span className="text-sm font-bold text-[#0F1F18]">{notif.title}</span>
-                        <span className={`text-xs font-semibold ${statusMeta.className}`}>
-                          {statusMeta.label}
+                        <span className={`text-xs font-semibold ${badgeClassName}`}>
+                          {badgeLabel}
                         </span>
                       </div>
                       <p className="text-xs text-[#475850]">{notif.message}</p>
@@ -371,6 +391,19 @@ export function CustomerOrdersPage() {
 
                     <div className="flex items-center gap-3 shrink-0">
                       <span className="text-xs text-[#556960] font-mono">{timeLabel}</span>
+                      {notif.actionPath && notif.actionPath !== '/meus-pedidos' && (
+                        <Link
+                          to={notif.actionPath}
+                          onClick={() => {
+                            if (!notif.isRead) {
+                              void markNotificationsRead(notif.id);
+                            }
+                          }}
+                          className="text-xs font-semibold text-[#0B3B2B] hover:underline"
+                        >
+                          Abrir
+                        </Link>
+                      )}
                       {!notif.isRead && (
                         <button
                           type="button"

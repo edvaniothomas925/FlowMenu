@@ -1,25 +1,69 @@
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
-  fetchCustomerNotifications,
   fetchMe,
-  markCustomerNotificationsRead,
+  fetchUnifiedNotifications,
+  markUnifiedNotificationsReadApi,
   postBootstrapSuperAdmin,
   postLogin,
   postLogout,
   postRegister,
-  subscribeCustomerOrderAlerts,
+  registerUnauthorizedHandler,
+  subscribeUnifiedNotifications,
 } from '../services/api.ts';
+import { NOTIFICATION_CATEGORY_META } from '../shared/notifications.ts';
 import type { AuthUser } from '../types/auth.ts';
-import type { OrderNotificationRecord } from '../types/menu.ts';
+import type { UnifiedNotificationRecord } from '../types/menu.ts';
+
+function playNotificationChime(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(660, now);
+    osc.frequency.exponentialRampToValueAtTime(880, now + 0.14);
+    gain.gain.setValueAtTime(0.06, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.29);
+    osc.onended = () => {
+      void ctx.close().catch(() => {});
+    };
+  } catch {
+    // Ignore browser audio autoplay restrictions
+  }
+}
+
+function triggerBrowserNotification(alert: UnifiedNotificationRecord): void {
+  if (
+    typeof window !== 'undefined' &&
+    'Notification' in window &&
+    window.Notification.permission === 'granted'
+  ) {
+    try {
+      new window.Notification(alert.title, { body: alert.message });
+    } catch {
+      // Ignore browser notification restrictions
+    }
+  }
+}
 
 interface AuthContextValue {
   token: string | null;
   user: AuthUser | null;
   isAuthenticated: boolean;
-  notifications: OrderNotificationRecord[];
+  notifications: UnifiedNotificationRecord[];
   unreadNotificationsCount: number;
-  latestAlert: OrderNotificationRecord | null;
+  latestAlert: UnifiedNotificationRecord | null;
   login: (payload: { email: string; password: string }) => Promise<AuthUser>;
   register: (payload: {
     name: string;
@@ -45,88 +89,170 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<AuthUser | null>(null);
-  const [notifications, setNotifications] = useState<OrderNotificationRecord[]>([]);
+  const [notifications, setNotifications] = useState<UnifiedNotificationRecord[]>([]);
   const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
-  const [latestAlert, setLatestAlert] = useState<OrderNotificationRecord | null>(null);
+  const [latestAlert, setLatestAlert] = useState<UnifiedNotificationRecord | null>(null);
+
+  const seenNotificationIdsRef = useRef<Set<string>>(new Set());
+  const notificationsHydratedRef = useRef(false);
+
+  const clearClientSession = useCallback(() => {
+    setToken(null);
+    setUser(null);
+    setNotifications([]);
+    setUnreadNotificationsCount(0);
+    setLatestAlert(null);
+    seenNotificationIdsRef.current.clear();
+    notificationsHydratedRef.current = false;
+  }, []);
+
+  useEffect(() => {
+    return registerUnauthorizedHandler(clearClientSession);
+  }, [clearClientSession]);
+
+  const notifyIncomingAlert = useCallback((alert: UnifiedNotificationRecord) => {
+    setLatestAlert(alert);
+    if (NOTIFICATION_CATEGORY_META[alert.category]?.playChime) {
+      playNotificationChime();
+    }
+    triggerBrowserNotification(alert);
+  }, []);
 
   const refreshNotifications = useCallback(async () => {
     if (!token) {
       setNotifications([]);
       setUnreadNotificationsCount(0);
+      seenNotificationIdsRef.current.clear();
+      notificationsHydratedRef.current = false;
       return;
     }
     try {
-      const res = await fetchCustomerNotifications(token);
+      const res = await fetchUnifiedNotifications(token);
+      if (!notificationsHydratedRef.current) {
+        for (const item of res.notifications) {
+          seenNotificationIdsRef.current.add(item.id);
+        }
+        notificationsHydratedRef.current = true;
+      } else {
+        const newlyArrivedUnread = res.notifications.filter(
+          (item) => !item.isRead && !seenNotificationIdsRef.current.has(item.id),
+        );
+        for (const item of res.notifications) {
+          seenNotificationIdsRef.current.add(item.id);
+        }
+        if (newlyArrivedUnread.length > 0) {
+          notifyIncomingAlert(newlyArrivedUnread[0]);
+        }
+      }
       setNotifications(res.notifications);
       setUnreadNotificationsCount(res.unreadCount);
     } catch {
       // Ignore transient network failures while keeping current UI state
     }
-  }, [token]);
+  }, [token, notifyIncomingAlert]);
 
   useEffect(() => {
     if (!token || !user) {
       setNotifications([]);
       setUnreadNotificationsCount(0);
       setLatestAlert(null);
+      seenNotificationIdsRef.current.clear();
+      notificationsHydratedRef.current = false;
       return;
     }
 
     let active = true;
     let reconnectTimer: number | undefined;
+    let retryAttempt = 0;
     let unsubscribe = () => {};
 
     void refreshNotifications();
 
+    const scheduleReconnect = () => {
+      if (!active || document.visibilityState === 'hidden') return;
+      const delayMs = Math.min(60000, 5000 * Math.pow(2, Math.min(retryAttempt, 3)));
+      retryAttempt += 1;
+      if (reconnectTimer !== undefined) {
+        window.clearTimeout(reconnectTimer);
+      }
+      reconnectTimer = window.setTimeout(connectStream, delayMs);
+    };
+
     const connectStream = () => {
-      if (!active) return;
+      if (!active || document.visibilityState === 'hidden') return;
       unsubscribe();
-      unsubscribe = subscribeCustomerOrderAlerts(
+      unsubscribe = subscribeUnifiedNotifications(
         token,
         (alert) => {
           if (!active) return;
+          retryAttempt = 0;
+          if (seenNotificationIdsRef.current.has(alert.id)) {
+            return;
+          }
+          seenNotificationIdsRef.current.add(alert.id);
+          notificationsHydratedRef.current = true;
           setNotifications((prev) => {
             if (prev.some((n) => n.id === alert.id)) return prev;
-            return [alert, ...prev].slice(0, 40);
+            return [alert, ...prev].slice(0, 50);
           });
           setUnreadNotificationsCount((prev) => prev + (alert.isRead ? 0 : 1));
-          setLatestAlert(alert);
-
-          if (
-            typeof window !== 'undefined' &&
-            'Notification' in window &&
-            window.Notification.permission === 'granted'
-          ) {
-            try {
-              new window.Notification(alert.title, { body: alert.message });
-            } catch {
-              // Ignore browser notification restrictions
-            }
+          if (!alert.isRead) {
+            notifyIncomingAlert(alert);
           }
         },
-        () => {
+        (status) => {
           if (!active) return;
-          reconnectTimer = window.setTimeout(connectStream, 5000);
+          if (status === 401 || status === 403) {
+            return;
+          }
+          scheduleReconnect();
         },
       );
     };
 
-    connectStream();
+    const handleVisibilityChange = () => {
+      if (!active) return;
+      if (document.visibilityState === 'visible') {
+        retryAttempt = 0;
+        void refreshNotifications();
+        connectStream();
+      } else {
+        unsubscribe();
+        if (reconnectTimer !== undefined) {
+          window.clearTimeout(reconnectTimer);
+          reconnectTimer = undefined;
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    if (document.visibilityState !== 'hidden') {
+      connectStream();
+    }
+
+    const isOperator = user.globalRole === 'SUPER_ADMIN' || user.memberships.length > 0;
+    const pollMs = isOperator ? 8000 : 12000;
+
     const pollInterval = window.setInterval(() => {
-      void refreshNotifications();
-    }, 20000);
+      if (document.visibilityState !== 'hidden') {
+        void refreshNotifications();
+      }
+    }, pollMs);
 
     return () => {
       active = false;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       unsubscribe();
       if (reconnectTimer !== undefined) {
         window.clearTimeout(reconnectTimer);
       }
       window.clearInterval(pollInterval);
     };
-  }, [token, user, refreshNotifications]);
+  }, [token, user, refreshNotifications, notifyIncomingAlert]);
 
   const login = useCallback(async (payload: { email: string; password: string }) => {
+    seenNotificationIdsRef.current.clear();
+    notificationsHydratedRef.current = false;
     const res = await postLogin(payload);
     setToken(res.token);
     setUser(res.user);
@@ -141,6 +267,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       password: string;
       restaurantName?: string;
     }) => {
+      seenNotificationIdsRef.current.clear();
+      notificationsHydratedRef.current = false;
       const res = await postRegister(payload);
       setToken(res.token);
       setUser(res.user);
@@ -151,6 +279,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const bootstrapSuperAdmin = useCallback(
     async (payload: { name: string; email: string; password: string }) => {
+      seenNotificationIdsRef.current.clear();
+      notificationsHydratedRef.current = false;
       const res = await postBootstrapSuperAdmin(payload);
       setToken(res.token);
       setUser(res.user);
@@ -168,7 +298,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const markNotificationsRead = useCallback(
     async (notificationId?: string) => {
       if (!token) return;
-      const res = await markCustomerNotificationsRead(token, notificationId);
+      const res = await markUnifiedNotificationsReadApi(token, notificationId);
       setUnreadNotificationsCount(res.unreadCount);
       setNotifications((prev) =>
         prev.map((n) =>
@@ -188,11 +318,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     const activeToken = token;
-    setToken(null);
-    setUser(null);
-    setNotifications([]);
-    setUnreadNotificationsCount(0);
-    setLatestAlert(null);
+    clearClientSession();
     if (activeToken) {
       try {
         await postLogout(activeToken);
@@ -200,7 +326,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // Ignore network errors on logout after clearing local session memory
       }
     }
-  }, [token]);
+  }, [token, clearClientSession]);
 
   return (
     <AuthContext.Provider

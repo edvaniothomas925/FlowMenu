@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import type { Response } from 'express';
 import { getPrismaClient } from '../db/prisma.ts';
-import { emitOrderAlert } from '../events/orderAlerts.ts';
+import { emitOrderAlert, emitTableCallStatus } from '../events/orderAlerts.ts';
 import { requireAuth } from '../middleware/auth.ts';
 import type { AuthenticatedRequest } from '../middleware/auth.ts';
 import {
@@ -9,7 +9,12 @@ import {
   requireResourcePlanContext,
   requireRestaurantPlanContext,
 } from '../middleware/planGate.ts';
+import { dispatchSystemNotifications } from '../services/notifications.ts';
 import { computeRestaurantAnalytics, evaluateLoyaltyProgress } from '../../shared/growth.ts';
+import {
+  buildLoyaltyRedeemedNotificationCopy,
+  buildTableCallResolvedCopy,
+} from '../../shared/notifications.ts';
 import { buildOrderStatusNotificationCopy } from '../../shared/order.ts';
 import type { OrderStatusValue } from '../../shared/order.ts';
 import { updateOrderStatusSchema } from '../../shared/validation.ts';
@@ -307,7 +312,19 @@ export function createOrdersRouter(): Router {
       resolveResource: (prisma, id) =>
         prisma.tableCall.findUnique({
           where: { id },
-          select: { id: true, restaurantId: true },
+          select: {
+            id: true,
+            restaurantId: true,
+            customerUserId: true,
+            tableLabel: true,
+            callType: true,
+            restaurant: {
+              select: {
+                name: true,
+                slug: true,
+              },
+            },
+          },
         }),
       allowedRoles: ['RESTAURANT_ADMIN', 'STAFF'],
       staffPermission: 'canManageOrders',
@@ -317,7 +334,14 @@ export function createOrdersRouter(): Router {
       staffDeniedMessage: 'A sua conta não tem permissão para gerir mesas.',
     }),
     async (req: AuthenticatedRequest, res: Response) => {
-      const existing = req.resolvedResource as { id: string; restaurantId: string };
+      const existing = req.resolvedResource as {
+        id: string;
+        restaurantId: string;
+        customerUserId: string | null;
+        tableLabel: string;
+        callType: 'CHAMAR_EMPREGADO' | 'PEDIR_CONTA';
+        restaurant: { name: string; slug: string };
+      };
 
       try {
         const prisma = getPrismaClient();
@@ -338,6 +362,36 @@ export function createOrdersRouter(): Router {
             resolvedAt: true,
           },
         });
+
+        emitTableCallStatus({
+          id: updated.id,
+          restaurantId: updated.restaurantId,
+          tableLabel: updated.tableLabel,
+          callType: updated.callType,
+          status: 'RESOLVED',
+          resolvedAt: updated.resolvedAt ? updated.resolvedAt.toISOString() : null,
+        });
+
+        if (existing.customerUserId) {
+          const copy = buildTableCallResolvedCopy({
+            restaurantName: existing.restaurant.name,
+            tableLabel: updated.tableLabel,
+            callType: updated.callType,
+          });
+          await dispatchSystemNotifications({
+            prisma,
+            userIds: [existing.customerUserId],
+            restaurantId: existing.restaurantId,
+            restaurantName: existing.restaurant.name,
+            restaurantSlug: existing.restaurant.slug,
+            category: 'TABLE_CALL_RESOLVED',
+            audience: 'CUSTOMER',
+            title: copy.title,
+            message: copy.message,
+            actionPath: `/menu/${existing.restaurant.slug}`,
+            referenceId: updated.id,
+          });
+        }
 
         res.status(200).json({ tableCall: updated });
       } catch {
@@ -360,15 +414,19 @@ export function createOrdersRouter(): Router {
           where: { id },
           select: {
             id: true,
+            userId: true,
             restaurantId: true,
             stampsCount: true,
             redeemedCount: true,
             restaurant: {
               select: {
+                name: true,
+                slug: true,
                 settings: {
                   select: {
                     loyaltyEnabled: true,
                     loyaltyTargetOrders: true,
+                    loyaltyRewardText: true,
                   },
                 },
               },
@@ -385,13 +443,17 @@ export function createOrdersRouter(): Router {
     async (req: AuthenticatedRequest, res: Response) => {
       const card = req.resolvedResource as {
         id: string;
+        userId: string;
         restaurantId: string;
         stampsCount: number;
         redeemedCount: number;
         restaurant: {
+          name: string;
+          slug: string;
           settings: {
             loyaltyEnabled: boolean;
             loyaltyTargetOrders: number;
+            loyaltyRewardText: string | null;
           } | null;
         };
       };
@@ -418,6 +480,24 @@ export function createOrdersRouter(): Router {
             stampsCount: true,
             redeemedCount: true,
           },
+        });
+
+        const copy = buildLoyaltyRedeemedNotificationCopy({
+          restaurantName: card.restaurant.name,
+          rewardText: card.restaurant.settings?.loyaltyRewardText ?? null,
+        });
+        await dispatchSystemNotifications({
+          prisma,
+          userIds: [card.userId],
+          restaurantId: card.restaurantId,
+          restaurantName: card.restaurant.name,
+          restaurantSlug: card.restaurant.slug,
+          category: 'LOYALTY_REWARD',
+          audience: 'CUSTOMER',
+          title: copy.title,
+          message: copy.message,
+          actionPath: '/meus-pedidos',
+          referenceId: card.id,
         });
 
         res.status(200).json({ card: updated });

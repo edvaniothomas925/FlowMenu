@@ -48,7 +48,7 @@ export default defineConfig(() => {
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [
             {
-              urlPattern: /^\/api\/public\/menus/,
+              urlPattern: /^\/api\/public\/menus(?:\?.*)?$/,
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'flowmenu-public-menus',

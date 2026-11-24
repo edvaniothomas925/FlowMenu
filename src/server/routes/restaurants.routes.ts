@@ -12,6 +12,7 @@ import {
   requireRestaurantPlanContext,
 } from '../middleware/planGate.ts';
 import { getPilotBillingInfo } from '../config/env.ts';
+import { createRateLimiter } from '../security/rateLimit.ts';
 import {
   buildPlanUpgradeErrorBody,
   syncExpiredSubscriptions,
@@ -19,10 +20,20 @@ import {
 import {
   computeBillingCyclePricing,
   FREE_TRIAL_DAYS,
+  getBillingCycleSpec,
   getCommercialPlanSpec,
+  PLAN_LABELS,
 } from '../../shared/health.ts';
+import {
+  buildRenewalSubmittedNotificationCopy,
+  buildTeamAddedNotificationCopy,
+} from '../../shared/notifications.ts';
 import { getPlanEntitlements, resolveEffectivePlan } from '../../shared/planFeatures.ts';
 import { evaluateSubscriptionAccess } from '../../shared/subscription.ts';
+import {
+  dispatchSystemNotifications,
+  notifySuperAdmins,
+} from '../services/notifications.ts';
 import {
   addMembershipSchema,
   createRenewalRequestSchema,
@@ -33,6 +44,20 @@ import {
   updateRestaurantStatusSchema,
   uuidParamSchema,
 } from '../../shared/validation.ts';
+
+const createRestaurantLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 15,
+  keyPrefix: 'create_restaurant',
+  message: 'Demasiados pedidos de criação de estabelecimento. Aguarde alguns minutos.',
+});
+
+const renewalRequestLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 12,
+  keyPrefix: 'renewal_request',
+  message: 'Demasiados envios de comprovativo em pouco tempo. Aguarde alguns minutos.',
+});
 
 export function createRestaurantsRouter(): Router {
   const router = Router();
@@ -194,7 +219,7 @@ export function createRestaurantsRouter(): Router {
     }
   });
 
-  router.post('/', async (req: AuthenticatedRequest, res: Response) => {
+  router.post('/', createRestaurantLimiter, async (req: AuthenticatedRequest, res: Response) => {
     const auth = req.auth!;
     const parsed = createRestaurantSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -210,6 +235,20 @@ export function createRestaurantsRouter(): Router {
 
     try {
       const prisma = getPrismaClient();
+
+      if (auth.globalRole !== 'SUPER_ADMIN') {
+        const ownedCount = await prisma.membership.count({
+          where: { userId: auth.userId, role: 'RESTAURANT_ADMIN' },
+        });
+        if (ownedCount >= 10) {
+          res.status(403).json({
+            error: 'TENANT_LIMIT_REACHED',
+            message:
+              'Atingiu o limite máximo de 10 estabelecimentos por conta. Contacte a FlowBusiness para contas multi-rede.',
+          });
+          return;
+        }
+      }
 
       let targetOwnerId = auth.userId;
       if (data.ownerEmail) {
@@ -722,32 +761,59 @@ export function createRestaurantsRouter(): Router {
           return;
         }
 
-        const membership = await prisma.membership.create({
-          data: {
-            userId: targetUser.id,
-            restaurantId,
-            role: parsed.data.role,
-            canManageOrders: parsed.data.canManageOrders,
-            canManageAvailability: parsed.data.canManageAvailability,
-          },
-          select: {
-            id: true,
-            restaurantId: true,
-            role: true,
-            canManageOrders: true,
-            canManageAvailability: true,
-            createdAt: true,
-            user: {
-              select: {
-                id: true,
-                name: true,
-                email: true,
-                globalRole: true,
-                isActive: true,
+        const [restaurantInfo, membership] = await Promise.all([
+          prisma.restaurant.findUnique({
+            where: { id: restaurantId },
+            select: { name: true, slug: true },
+          }),
+          prisma.membership.create({
+            data: {
+              userId: targetUser.id,
+              restaurantId,
+              role: parsed.data.role,
+              canManageOrders: parsed.data.canManageOrders,
+              canManageAvailability: parsed.data.canManageAvailability,
+            },
+            select: {
+              id: true,
+              restaurantId: true,
+              role: true,
+              canManageOrders: true,
+              canManageAvailability: true,
+              createdAt: true,
+              user: {
+                select: {
+                  id: true,
+                  name: true,
+                  email: true,
+                  globalRole: true,
+                  isActive: true,
+                },
               },
             },
-          },
-        });
+          }),
+        ]);
+
+        if (restaurantInfo && targetUser.id !== req.auth!.userId) {
+          const copy = buildTeamAddedNotificationCopy({
+            restaurantName: restaurantInfo.name,
+            roleLabel:
+              parsed.data.role === 'RESTAURANT_ADMIN' ? 'Administrador' : 'Equipa / Staff',
+          });
+          await dispatchSystemNotifications({
+            prisma,
+            userIds: [targetUser.id],
+            restaurantId,
+            restaurantName: restaurantInfo.name,
+            restaurantSlug: restaurantInfo.slug,
+            category: 'TEAM_ACCESS',
+            audience: 'RESTAURANT',
+            title: copy.title,
+            message: copy.message,
+            actionPath: '/painel?secao=overview',
+            referenceId: membership.id,
+          });
+        }
 
         res.status(201).json({ membership });
       } catch {
@@ -1024,6 +1090,7 @@ export function createRestaurantsRouter(): Router {
   // Nota: Permitido mesmo quando a conta está SUSPENDED para que o proprietário possa regularizar a assinatura.
   router.post(
     '/:id/renewal-requests',
+    renewalRequestLimiter,
     requireRestaurantAccess(['RESTAURANT_ADMIN']),
     async (req: AuthenticatedRequest, res: Response) => {
       const restaurantId = String(req.params.id);
@@ -1064,33 +1131,60 @@ export function createRestaurantsRouter(): Router {
             : planSpec.monthlyFeeKz;
         const pricing = computeBillingCyclePricing(authoritativeMonthly, data.billingCycle);
 
-        const created = await prisma.renewalRequest.create({
-          data: {
+        const [restaurantInfo, created] = await Promise.all([
+          prisma.restaurant.findUnique({
+            where: { id: restaurantId },
+            select: { name: true, slug: true },
+          }),
+          prisma.renewalRequest.create({
+            data: {
+              restaurantId,
+              subscriptionId: currentSub?.id ?? null,
+              plan: data.plan,
+              billingCycle: data.billingCycle,
+              amountKz: pricing.totalAmountKz.toFixed(2),
+              method: data.method,
+              reference: data.reference,
+              proofUrl: data.proofUrl ? data.proofUrl : null,
+              notes: data.notes ? data.notes : null,
+              status: 'PENDING',
+            },
+            select: {
+              id: true,
+              plan: true,
+              billingCycle: true,
+              amountKz: true,
+              method: true,
+              reference: true,
+              proofUrl: true,
+              notes: true,
+              status: true,
+              reviewedAt: true,
+              createdAt: true,
+            },
+          }),
+        ]);
+
+        if (restaurantInfo) {
+          const cycleSpec = getBillingCycleSpec(data.billingCycle);
+          const copy = buildRenewalSubmittedNotificationCopy({
+            restaurantName: restaurantInfo.name,
+            planLabel: PLAN_LABELS[data.plan],
+            cycleLabel: cycleSpec.shortLabel,
+            amountKz: pricing.totalAmountKz,
+          });
+          await notifySuperAdmins({
+            prisma,
             restaurantId,
-            subscriptionId: currentSub?.id ?? null,
-            plan: data.plan,
-            billingCycle: data.billingCycle,
-            amountKz: pricing.totalAmountKz.toFixed(2),
-            method: data.method,
-            reference: data.reference,
-            proofUrl: data.proofUrl ? data.proofUrl : null,
-            notes: data.notes ? data.notes : null,
-            status: 'PENDING',
-          },
-          select: {
-            id: true,
-            plan: true,
-            billingCycle: true,
-            amountKz: true,
-            method: true,
-            reference: true,
-            proofUrl: true,
-            notes: true,
-            status: true,
-            reviewedAt: true,
-            createdAt: true,
-          },
-        });
+            restaurantName: restaurantInfo.name,
+            restaurantSlug: restaurantInfo.slug,
+            category: 'RENEWAL_SUBMITTED',
+            title: copy.title,
+            message: copy.message,
+            actionPath: '/painel?secao=admin_subscriptions',
+            referenceId: created.id,
+          });
+        }
 
         res.status(201).json({
           renewalRequest: {

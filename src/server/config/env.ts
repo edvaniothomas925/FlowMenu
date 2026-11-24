@@ -1,9 +1,13 @@
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
+import type { PrismaClient } from '@prisma/client';
 import { z } from 'zod';
 
 declare global {
   var _flowmenuJwtSecret: string | undefined;
+  var _flowmenuJwtSecretPromise: Promise<string> | undefined;
 }
+
+const JWT_CONFIG_KEY = 'jwt_signing_secret';
 
 const postgresUrlSchema = z
   .string()
@@ -28,15 +32,97 @@ export interface ServerEnvConfig {
   databaseValidationMessage: string | null;
 }
 
-export function getJwtSecret(): string {
-  const configured = process.env.JWT_SECRET?.trim();
-  if (configured && configured.length >= 16) {
+export function deriveJwtSecretFromEnv(rawSecret: string | undefined): string | null {
+  const configured = rawSecret?.trim();
+  if (!configured) {
+    return null;
+  }
+  if (configured.length >= 16) {
     return configured;
+  }
+  // Deterministically stretch shorter user-supplied secrets to a 256-bit key
+  // so every serverless container derives the exact same signing key.
+  return createHmac('sha256', 'flowmenu-jwt-kdf-v1').update(configured).digest('hex');
+}
+
+export function getJwtSecret(): string {
+  const fromEnv = deriveJwtSecretFromEnv(process.env.JWT_SECRET);
+  if (fromEnv) {
+    return fromEnv;
   }
   if (!globalThis._flowmenuJwtSecret) {
     globalThis._flowmenuJwtSecret = randomBytes(32).toString('hex');
   }
   return globalThis._flowmenuJwtSecret;
+}
+
+async function loadOrProvisionDbJwtSecret(prisma: PrismaClient): Promise<string> {
+  const generatedCandidate = randomBytes(32).toString('hex');
+
+  const tryReadOrInsert = async (): Promise<string> => {
+    await prisma.$executeRaw`
+      INSERT INTO "system_configs" ("key", "value", "updated_at")
+      VALUES (${JWT_CONFIG_KEY}, ${generatedCandidate}, CURRENT_TIMESTAMP)
+      ON CONFLICT ("key") DO NOTHING
+    `;
+    const rows = await prisma.$queryRaw<Array<{ value: string }>>`
+      SELECT "value" FROM "system_configs" WHERE "key" = ${JWT_CONFIG_KEY} LIMIT 1
+    `;
+    const persisted = rows[0]?.value?.trim();
+    if (persisted && persisted.length >= 32) {
+      return persisted;
+    }
+    return generatedCandidate;
+  };
+
+  try {
+    return await tryReadOrInsert();
+  } catch {
+    // Auto-heal if system_configs table was not yet pushed on a remote serverless deployment.
+    await prisma.$executeRawUnsafe(`
+      CREATE TABLE IF NOT EXISTS "system_configs" (
+        "key" TEXT NOT NULL,
+        "value" TEXT NOT NULL,
+        "updated_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT "system_configs_pkey" PRIMARY KEY ("key")
+      )
+    `);
+    return await tryReadOrInsert();
+  }
+}
+
+export async function resolveJwtSecret(prisma?: PrismaClient): Promise<string> {
+  const fromEnv = deriveJwtSecretFromEnv(process.env.JWT_SECRET);
+  if (fromEnv) {
+    return fromEnv;
+  }
+
+  if (globalThis._flowmenuJwtSecret) {
+    return globalThis._flowmenuJwtSecret;
+  }
+
+  const env = parseServerEnv(process.env);
+  if (!prisma || !env.databaseConfigured) {
+    return getJwtSecret();
+  }
+
+  if (!globalThis._flowmenuJwtSecretPromise) {
+    globalThis._flowmenuJwtSecretPromise = loadOrProvisionDbJwtSecret(prisma)
+      .then((secret) => {
+        globalThis._flowmenuJwtSecret = secret;
+        return secret;
+      })
+      .catch((error: unknown) => {
+        globalThis._flowmenuJwtSecretPromise = undefined;
+        console.warn(
+          '[FlowMenu JWT] Falha ao ler chave persistida no PostgreSQL:',
+          error instanceof Error ? error.message : 'ERROR',
+        );
+        return getJwtSecret();
+      });
+  }
+
+  return globalThis._flowmenuJwtSecretPromise;
 }
 
 function normalizeOriginHost(hostOrUrl: string | undefined): string | null {

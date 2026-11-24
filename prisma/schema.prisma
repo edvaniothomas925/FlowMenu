@@ -70,6 +70,24 @@ enum RenewalRequestStatus {
   REJECTED
 }
 
+enum NotificationCategory {
+  TABLE_CALL
+  TABLE_CALL_RESOLVED
+  NEW_ORDER
+  ORDER_STATUS
+  NEW_REVIEW
+  LOYALTY_REWARD
+  SUBSCRIPTION_ALERT
+  RENEWAL_SUBMITTED
+  TEAM_ACCESS
+}
+
+enum NotificationAudience {
+  CUSTOMER
+  RESTAURANT
+  SUPER_ADMIN
+}
+
 model User {
   id           String       @id @default(uuid()) @db.Uuid
   name         String
@@ -84,6 +102,8 @@ model User {
   memberships         Membership[]
   customerOrders      Order[]              @relation("CustomerOrders")
   notifications       OrderNotification[]
+  systemNotifications SystemNotification[]
+  tableCalls          TableCall[]          @relation("CustomerTableCalls")
   loyaltyCards        LoyaltyCard[]
   reviews             Review[]
   favoriteRestaurants FavoriteRestaurant[]
@@ -104,21 +124,22 @@ model Restaurant {
   createdAt          DateTime         @default(now()) @map("created_at")
   updatedAt          DateTime         @updatedAt @map("updated_at")
 
-  memberships        Membership[]
-  menus              Menu[]
-  categories         Category[]
-  products           Product[]
-  orders             Order[]
-  orderNotifications OrderNotification[]
-  subscriptions      Subscription[]
-  payments           Payment[]
-  theme              Theme?
-  settings           RestaurantSettings?
-  tableCalls         TableCall[]
-  loyaltyCards       LoyaltyCard[]
-  reviews            Review[]
-  favoriteBy         FavoriteRestaurant[]
-  renewalRequests    RenewalRequest[]
+  memberships         Membership[]
+  menus               Menu[]
+  categories          Category[]
+  products            Product[]
+  orders              Order[]
+  orderNotifications  OrderNotification[]
+  systemNotifications SystemNotification[]
+  subscriptions       Subscription[]
+  payments            Payment[]
+  theme               Theme?
+  settings            RestaurantSettings?
+  tableCalls          TableCall[]
+  loyaltyCards        LoyaltyCard[]
+  reviews             Review[]
+  favoriteBy          FavoriteRestaurant[]
+  renewalRequests     RenewalRequest[]
 
   @@index([status])
   @@index([isSponsoredFeature])
@@ -292,6 +313,7 @@ model Subscription {
   renewalRequests RenewalRequest[]
 
   @@index([restaurantId, status])
+  @@index([status, expiresAt])
   @@map("subscriptions")
 }
 
@@ -359,16 +381,18 @@ model RestaurantSettings {
 }
 
 model TableCall {
-  id           String          @id @default(uuid()) @db.Uuid
-  restaurantId String          @map("restaurant_id") @db.Uuid
-  tableLabel   String          @map("table_label")
-  callType     TableCallType   @map("call_type")
-  status       TableCallStatus @default(OPEN)
-  notes        String?
-  createdAt    DateTime        @default(now()) @map("created_at")
-  resolvedAt   DateTime?       @map("resolved_at")
+  id             String          @id @default(uuid()) @db.Uuid
+  restaurantId   String          @map("restaurant_id") @db.Uuid
+  customerUserId String?         @map("customer_user_id") @db.Uuid
+  tableLabel     String          @map("table_label")
+  callType       TableCallType   @map("call_type")
+  status         TableCallStatus @default(OPEN)
+  notes          String?
+  createdAt      DateTime        @default(now()) @map("created_at")
+  resolvedAt     DateTime?       @map("resolved_at")
 
-  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  customerUser User?      @relation("CustomerTableCalls", fields: [customerUserId], references: [id], onDelete: SetNull)
 
   @@index([restaurantId, status, createdAt])
   @@map("table_calls")
@@ -447,4 +471,43 @@ model RenewalRequest {
   @@index([restaurantId, createdAt])
   @@map("renewal_requests")
 }
+
+model SystemConfig {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("system_configs")
+}
+
+model RevokedToken {
+  jti       String   @id
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([expiresAt])
+  @@map("revoked_tokens")
+}
+
+model SystemNotification {
+  id           String               @id @default(uuid()) @db.Uuid
+  userId       String               @map("user_id") @db.Uuid
+  restaurantId String?              @map("restaurant_id") @db.Uuid
+  category     NotificationCategory
+  audience     NotificationAudience @default(CUSTOMER)
+  title        String
+  message      String
+  actionPath   String?              @map("action_path")
+  referenceId  String?              @map("reference_id")
+  isRead       Boolean              @default(false) @map("is_read")
+  createdAt    DateTime             @default(now()) @map("created_at")
+
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  restaurant Restaurant? @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt])
+  @@index([restaurantId, createdAt])
+  @@map("system_notifications")
+}
+
 

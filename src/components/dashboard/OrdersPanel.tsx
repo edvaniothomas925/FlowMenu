@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Award,
   Bell,
@@ -11,6 +11,7 @@ import {
   RefreshCw,
   TrendingUp,
 } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext.tsx';
 import {
   ApiError,
   fetchOrderAnalytics,
@@ -81,12 +82,14 @@ export function OrdersPanel({
   onRequestUpgrade,
   onNotify,
 }: OrdersPanelProps) {
+  const { notifications } = useAuth();
   const [analyticsDays, setAnalyticsDays] = useState<7 | 30>(30);
   const [analyticsData, setAnalyticsData] = useState<RestaurantAnalyticsResponse | null>(null);
   const [tableCalls, setTableCalls] = useState<TableCallRecord[]>([]);
   const [loadingGrowth, setLoadingGrowth] = useState(false);
   const [growthBusyId, setGrowthBusyId] = useState<string | null>(null);
   const [copiedReport, setCopiedReport] = useState(false);
+  const lastLiveSignalRef = useRef<string | null>(null);
 
   const loadGrowthPanels = useCallback(async () => {
     if (
@@ -128,6 +131,23 @@ export function OrdersPanel({
   useEffect(() => {
     void loadGrowthPanels();
   }, [loadGrowthPanels, orders]);
+
+  useEffect(() => {
+    const latestRelevant = notifications.find(
+      (n) =>
+        (n.category === 'TABLE_CALL' || n.category === 'NEW_ORDER') &&
+        (!n.restaurantId || n.restaurantId === restaurantId),
+    );
+    if (!latestRelevant) return;
+    if (lastLiveSignalRef.current === null) {
+      lastLiveSignalRef.current = latestRelevant.id;
+      return;
+    }
+    if (lastLiveSignalRef.current !== latestRelevant.id) {
+      lastLiveSignalRef.current = latestRelevant.id;
+      void loadGrowthPanels();
+    }
+  }, [notifications, restaurantId, loadGrowthPanels]);
 
   async function handleResolveTableCall(call: TableCallRecord): Promise<void> {
     setGrowthBusyId(call.id);

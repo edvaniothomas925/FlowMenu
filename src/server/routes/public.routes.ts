@@ -1,15 +1,17 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import type { Request, Response } from 'express';
-import { getJwtSecret, parseServerEnv } from '../config/env.ts';
+import { parseServerEnv, resolveJwtSecret } from '../config/env.ts';
 import { getPrismaClient } from '../db/prisma.ts';
+import { emitOrderAlert, subscribeTableCallStatus } from '../events/orderAlerts.ts';
 import { extractBearerToken } from '../middleware/auth.ts';
 import {
   requirePublicSlugPlanAccess,
   type PublicSlugRequest,
 } from '../middleware/planGate.ts';
-import { verifyAccessToken } from '../security/jwt.ts';
+import { isTokenRevokedPersisted, verifyAccessToken } from '../security/jwt.ts';
 import { createRateLimiter } from '../security/rateLimit.ts';
+import { notifyRestaurantMembers } from '../services/notifications.ts';
 import {
   checkRestaurantBillingAccess,
   syncExpiredSubscriptions,
@@ -27,6 +29,10 @@ import {
 } from '../../shared/geo.ts';
 import { evaluateLoyaltyProgress, isSponsorActive } from '../../shared/growth.ts';
 import {
+  buildNewOrderRestaurantNotificationCopy,
+  buildTableCallNotificationCopy,
+} from '../../shared/notifications.ts';
+import {
   buildOrderStatusNotificationCopy,
   buildWhatsappClickToChatUrl,
   computeOrderSummary,
@@ -39,6 +45,7 @@ import {
   createPublicOrderSchema,
   createTableCallSchema,
   SLUG_REGEX,
+  uuidParamSchema,
 } from '../../shared/validation.ts';
 
 const publicOrderLimiter = createRateLimiter({
@@ -97,29 +104,28 @@ export function createPublicRouter(): Router {
       const prisma = getPrismaClient();
       await syncExpiredSubscriptions(prisma);
 
-      const allPublishedForFacets = await prisma.restaurant.findMany({
+      const distinctSettingsForFacets = await prisma.restaurantSettings.findMany({
         where: {
-          status: { not: 'SUSPENDED' },
-          menus: { some: { isPublished: true } },
-        },
-        select: {
-          settings: {
-            select: {
-              city: true,
-              neighborhood: true,
-            },
+          restaurant: {
+            status: { not: 'SUSPENDED' },
+            menus: { some: { isPublished: true } },
           },
         },
+        select: {
+          city: true,
+          neighborhood: true,
+        },
+        distinct: ['city', 'neighborhood'],
       });
 
       const citySet = new Set<string>();
       const neighborhoodSet = new Set<string>();
-      for (const item of allPublishedForFacets) {
-        if (item.settings?.city?.trim()) {
-          citySet.add(item.settings.city.trim());
+      for (const item of distinctSettingsForFacets) {
+        if (item.city?.trim()) {
+          citySet.add(item.city.trim());
         }
-        if (item.settings?.neighborhood?.trim()) {
-          neighborhoodSet.add(item.settings.neighborhood.trim());
+        if (item.neighborhood?.trim()) {
+          neighborhoodSet.add(item.neighborhood.trim());
         }
       }
 
@@ -195,9 +201,6 @@ export function createPublicRouter(): Router {
               loyaltyEnabled: true,
             },
           },
-          reviews: {
-            select: { rating: true },
-          },
           products: {
             where: {
               isAvailable: true,
@@ -240,6 +243,27 @@ export function createPublicRouter(): Router {
           },
         },
       });
+
+      const restaurantIds = restaurants.map((r) => r.id);
+      const reviewStatsRows =
+        restaurantIds.length > 0
+          ? await prisma.review.groupBy({
+              by: ['restaurantId'],
+              where: { restaurantId: { in: restaurantIds } },
+              _avg: { rating: true },
+              _count: { id: true },
+            })
+          : [];
+      const reviewStatsByRestaurant = new Map(
+        reviewStatsRows.map((row) => [
+          row.restaurantId,
+          {
+            count: row._count.id,
+            avg:
+              row._avg.rating !== null ? Math.round(row._avg.rating * 10) / 10 : null,
+          },
+        ]),
+      );
 
       const now = new Date();
 
@@ -285,13 +309,9 @@ export function createPublicRouter(): Router {
             ? calculateDistanceKm(rawLat, rawLng, settings.latitude, settings.longitude)
             : null;
 
-        const reviewCount = r.reviews.length;
-        const ratingAvg =
-          reviewCount > 0
-            ? Math.round(
-                (r.reviews.reduce((sum, rev) => sum + rev.rating, 0) / reviewCount) * 10,
-              ) / 10
-            : null;
+        const reviewStats = reviewStatsByRestaurant.get(r.id);
+        const reviewCount = reviewStats?.count ?? 0;
+        const ratingAvg = reviewStats?.avg ?? null;
 
         const isSponsored = isSponsorActive(r.isSponsoredFeature, r.sponsoredUntil, now);
 
@@ -353,6 +373,7 @@ export function createPublicRouter(): Router {
         return 0;
       });
 
+      res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=30');
       res.status(200).json({
         databaseConfigured: true,
         facets: {
@@ -381,16 +402,20 @@ export function createPublicRouter(): Router {
     }
 
     const token = extractBearerToken(req);
-    let viewerUserId: string | null = null;
-    if (token) {
-      const decoded = verifyAccessToken(token, getJwtSecret());
-      if (decoded) {
-        viewerUserId = decoded.sub;
-      }
-    }
 
     try {
       const prisma = getPrismaClient();
+      let viewerUserId: string | null = null;
+      if (token) {
+        res.setHeader('Cache-Control', 'private, no-store');
+        const jwtSecret = await resolveJwtSecret(prisma);
+        const decoded = verifyAccessToken(token, jwtSecret);
+        if (decoded && !(await isTokenRevokedPersisted(decoded.jti, prisma))) {
+          viewerUserId = decoded.sub;
+        }
+      } else {
+        res.setHeader('Cache-Control', 'public, max-age=10, stale-while-revalidate=20');
+      }
       const restaurant = await prisma.restaurant.findUnique({
         where: { slug },
         select: {
@@ -710,12 +735,28 @@ export function createPublicRouter(): Router {
       }
 
       const restaurant = req.publicRestaurantAccess!.restaurant;
+      const restaurantSlug = String(req.params.slug || '').trim().toLowerCase();
+      const token = extractBearerToken(req);
 
       try {
         const prisma = getPrismaClient();
+        let customerUserId: string | null = null;
+        if (token) {
+          try {
+            const jwtSecret = await resolveJwtSecret(prisma);
+            const decoded = verifyAccessToken(token, jwtSecret);
+            if (decoded && !(await isTokenRevokedPersisted(decoded.jti, prisma))) {
+              customerUserId = decoded.sub;
+            }
+          } catch {
+            // Keep anonymous table call working if token lookup fails
+          }
+        }
+
         const call = await prisma.tableCall.create({
           data: {
             restaurantId: restaurant.id,
+            customerUserId,
             tableLabel: parsed.data.tableLabel,
             callType: parsed.data.callType,
             notes: parsed.data.notes ? parsed.data.notes : null,
@@ -730,6 +771,25 @@ export function createPublicRouter(): Router {
           },
         });
 
+        const copy = buildTableCallNotificationCopy({
+          restaurantName: restaurant.name,
+          tableLabel: call.tableLabel,
+          callType: call.callType,
+          notes: call.notes,
+        });
+        await notifyRestaurantMembers({
+          prisma,
+          restaurantId: restaurant.id,
+          restaurantName: restaurant.name,
+          restaurantSlug,
+          requireOrderPermission: true,
+          category: 'TABLE_CALL',
+          title: copy.title,
+          message: copy.message,
+          actionPath: '/painel?secao=orders',
+          referenceId: call.id,
+        });
+
         res.status(201).json({ tableCall: call });
       } catch {
         res.status(503).json({
@@ -739,6 +799,125 @@ export function createPublicRouter(): Router {
       }
     },
   );
+
+  router.get('/table-calls/:slug/:callId', async (req: Request, res: Response) => {
+    const slug = String(req.params.slug || '').trim().toLowerCase();
+    const idCheck = uuidParamSchema.safeParse(req.params.callId);
+    if (!slug || !SLUG_REGEX.test(slug) || !idCheck.success) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Identificador inválido.' });
+      return;
+    }
+
+    res.setHeader('Cache-Control', 'no-store, private');
+
+    try {
+      const prisma = getPrismaClient();
+      const call = await prisma.tableCall.findFirst({
+        where: {
+          id: idCheck.data,
+          restaurant: { slug },
+        },
+        select: {
+          id: true,
+          tableLabel: true,
+          callType: true,
+          status: true,
+          notes: true,
+          createdAt: true,
+          resolvedAt: true,
+        },
+      });
+
+      if (!call) {
+        res.status(404).json({ error: 'NOT_FOUND', message: 'Chamada de mesa não encontrada.' });
+        return;
+      }
+
+      res.status(200).json({ tableCall: call });
+    } catch {
+      res.status(503).json({
+        error: 'DATABASE_ERROR',
+        message: 'Erro ao consultar estado da chamada.',
+      });
+    }
+  });
+
+  router.get('/table-calls/:slug/:callId/stream', async (req: Request, res: Response) => {
+    const slug = String(req.params.slug || '').trim().toLowerCase();
+    const idCheck = uuidParamSchema.safeParse(req.params.callId);
+    if (!slug || !SLUG_REGEX.test(slug) || !idCheck.success) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', message: 'Identificador inválido.' });
+      return;
+    }
+
+    try {
+      const prisma = getPrismaClient();
+      const existing = await prisma.tableCall.findFirst({
+        where: {
+          id: idCheck.data,
+          restaurant: { slug },
+        },
+        select: {
+          id: true,
+          restaurantId: true,
+          tableLabel: true,
+          callType: true,
+          status: true,
+          resolvedAt: true,
+        },
+      });
+
+      if (!existing) {
+        res.status(404).json({ error: 'NOT_FOUND', message: 'Chamada de mesa não encontrada.' });
+        return;
+      }
+
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
+
+      const writeEvent = (eventName: string, data: unknown) => {
+        if (res.writableEnded) return;
+        res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+      };
+
+      writeEvent('table_call_status', {
+        id: existing.id,
+        restaurantId: existing.restaurantId,
+        tableLabel: existing.tableLabel,
+        callType: existing.callType,
+        status: existing.status,
+        resolvedAt: existing.resolvedAt ? existing.resolvedAt.toISOString() : null,
+      });
+
+      const unsubscribe = subscribeTableCallStatus(existing.id, (payload) => {
+        writeEvent('table_call_status', payload);
+      });
+
+      const heartbeat = setInterval(() => {
+        if (!res.writableEnded) {
+          res.write(': ping\n\n');
+        }
+      }, 25000);
+
+      req.on('close', () => {
+        clearInterval(heartbeat);
+        unsubscribe();
+        if (!res.writableEnded) {
+          res.end();
+        }
+      });
+    } catch {
+      if (!res.headersSent) {
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Erro ao acompanhar chamada de mesa.',
+        });
+      }
+    }
+  });
 
   router.post(
     '/orders/:slug',
@@ -767,8 +946,9 @@ export function createPublicRouter(): Router {
 
         let authenticatedUser: { id: string; phone: string | null } | null = null;
         if (token) {
-          const decoded = verifyAccessToken(token, getJwtSecret());
-          if (!decoded) {
+          const jwtSecret = await resolveJwtSecret(prisma);
+          const decoded = verifyAccessToken(token, jwtSecret);
+          if (!decoded || (await isTokenRevokedPersisted(decoded.jti, prisma))) {
             res.status(401).json({
               error: 'INVALID_TOKEN',
               message: 'A sua sessão expirou. Inicie sessão novamente ou peça sem conta.',
@@ -888,12 +1068,12 @@ export function createPublicRouter(): Router {
           : data.deliveryAddress?.trim() || customerLocationUrl || null;
 
       const dateTag = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-      const suffix = crypto.randomBytes(2).toString('hex').toUpperCase();
+      const suffix = crypto.randomBytes(3).toString('hex').toUpperCase();
       const orderNumber = `FM-${dateTag}-${suffix}`;
       const hasWhatsapp = Boolean(normalizeWhatsappNumber(restaurant.settings?.whatsappNumber));
       const resolvedPhone = data.customerPhone?.trim() || authenticatedUser?.phone || null;
 
-      const createdOrder = await prisma.$transaction(async (tx) => {
+      const txOutcome = await prisma.$transaction(async (tx) => {
         if (authenticatedUser && !authenticatedUser.phone && resolvedPhone) {
           await tx.user.update({
             where: { id: authenticatedUser.id },
@@ -956,9 +1136,10 @@ export function createPublicRouter(): Router {
           },
         });
 
+        let customerNotification = null;
         if (authenticatedUser) {
           const copy = buildOrderStatusNotificationCopy(orderNumber, restaurant.name, 'PENDING');
-          await tx.orderNotification.create({
+          customerNotification = await tx.orderNotification.create({
             data: {
               userId: authenticatedUser.id,
               orderId: order.id,
@@ -967,10 +1148,63 @@ export function createPublicRouter(): Router {
               title: copy.title,
               message: copy.message,
             },
+            select: {
+              id: true,
+              userId: true,
+              orderId: true,
+              restaurantId: true,
+              status: true,
+              title: true,
+              message: true,
+              isRead: true,
+              createdAt: true,
+            },
           });
         }
 
-        return order;
+        return { order, customerNotification };
+      });
+
+      const createdOrder = txOutcome.order;
+
+      const restaurantSlug = String(req.params.slug || '').trim().toLowerCase();
+
+      if (txOutcome.customerNotification) {
+        emitOrderAlert({
+          id: txOutcome.customerNotification.id,
+          userId: txOutcome.customerNotification.userId,
+          orderId: txOutcome.customerNotification.orderId,
+          restaurantId: txOutcome.customerNotification.restaurantId,
+          restaurantName: restaurant.name,
+          restaurantSlug,
+          orderNumber: createdOrder.orderNumber,
+          status: 'PENDING',
+          title: txOutcome.customerNotification.title,
+          message: txOutcome.customerNotification.message,
+          isRead: false,
+          createdAt: txOutcome.customerNotification.createdAt.toISOString(),
+        });
+      }
+
+      const restaurantOrderCopy = buildNewOrderRestaurantNotificationCopy({
+        restaurantName: restaurant.name,
+        orderNumber: createdOrder.orderNumber,
+        customerName: createdOrder.customerName,
+        fulfillmentType: data.fulfillmentType,
+        tableLabel: resolvedTableLabel,
+        totalKz: grandTotalKz,
+      });
+      await notifyRestaurantMembers({
+        prisma,
+        restaurantId: restaurant.id,
+        restaurantName: restaurant.name,
+        restaurantSlug,
+        requireOrderPermission: true,
+        category: 'NEW_ORDER',
+        title: restaurantOrderCopy.title,
+        message: restaurantOrderCopy.message,
+        actionPath: '/painel?secao=orders',
+        referenceId: createdOrder.id,
       });
 
       const whatsappMessage = formatWhatsappOrderMessage({

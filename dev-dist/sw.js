@@ -81,14 +81,14 @@ define(['./workbox-8d0d8005'], (function (workbox) { 'use strict';
     "revision": "3ca0b8505b4bec776b69afdba2768812"
   }, {
     "url": "/index.html",
-    "revision": "0.avguk0mtako"
+    "revision": "0.snnuh9rnfv8"
   }], {});
   workbox.cleanupOutdatedCaches();
   workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("/index.html"), {
     allowlist: [/^\/$/],
     denylist: [/^\/api\//]
   }));
-  workbox.registerRoute(/^\/api\/public\/menus/, new workbox.NetworkFirst({
+  workbox.registerRoute(/^\/api\/public\/menus(?:\?.*)?$/, new workbox.NetworkFirst({
     "cacheName": "flowmenu-public-menus",
     "networkTimeoutSeconds": 5,
     plugins: [new workbox.ExpirationPlugin({

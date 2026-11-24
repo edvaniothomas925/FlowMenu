@@ -280,19 +280,16 @@ export interface RestaurantAnalyticsResponse {
   loyaltyCards: RestaurantLoyaltyCardRow[];
 }
 
-export interface OrderNotificationRecord {
-  id: string;
-  orderId: string;
-  restaurantId: string;
-  orderNumber: string;
-  restaurantName: string;
-  restaurantSlug: string;
-  status: OrderStatusValue;
-  title: string;
-  message: string;
-  isRead: boolean;
-  createdAt: string;
-}
+export type {
+  NotificationAudience,
+  NotificationCategory,
+  NotificationTone,
+  UnifiedNotificationRecord,
+} from '../shared/notifications.ts';
+
+import type { UnifiedNotificationRecord } from '../shared/notifications.ts';
+
+export type OrderNotificationRecord = UnifiedNotificationRecord;
 
 export interface CreatePublicOrderResponse {
   order: OrderRecord;
