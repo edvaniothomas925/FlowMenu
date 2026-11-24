@@ -189,8 +189,9 @@ export function AuthPage() {
               <div>
                 <p className="font-semibold">Base de dados PostgreSQL por configurar</p>
                 <p className="mt-1 leading-relaxed">
-                  Defina <code className="font-mono">DATABASE_URL</code> (Neon) e execute{' '}
-                  <code className="font-mono">npm run db:push</code> para activar o registo e início de sessão persistentes.
+                  Configure <code className="font-mono">DATABASE_URL</code> (Neon) e{' '}
+                  <code className="font-mono">JWT_SECRET</code> nas variáveis de ambiente da Vercel e faça{' '}
+                  <strong>Redeploy</strong> — as tabelas são criadas automaticamente sem precisar de computador.
                 </p>
               </div>
             </div>

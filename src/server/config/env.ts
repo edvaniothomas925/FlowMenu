@@ -39,6 +39,15 @@ export function getJwtSecret(): string {
   return globalThis._flowmenuJwtSecret;
 }
 
+function normalizeOriginHost(hostOrUrl: string | undefined): string | null {
+  const trimmed = hostOrUrl?.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('https://') || trimmed.startsWith('http://')) {
+    return trimmed;
+  }
+  return `https://${trimmed}`;
+}
+
 export function parseServerEnv(rawEnv: Record<string, string | undefined>): ServerEnvConfig {
   const nodeEnvRaw = rawEnv.NODE_ENV;
   const nodeEnv: ServerEnvConfig['nodeEnv'] =
@@ -47,8 +56,25 @@ export function parseServerEnv(rawEnv: Record<string, string | undefined>): Serv
   const parsedPort = Number.parseInt(rawEnv.PORT ?? '3000', 10);
   const port = Number.isFinite(parsedPort) && parsedPort > 0 && parsedPort < 65536 ? parsedPort : 3000;
 
-  const appUrl = (rawEnv.APP_URL && rawEnv.APP_URL.trim()) || `http://localhost:${port}`;
-  const corsOrigin = (rawEnv.CORS_ORIGIN && rawEnv.CORS_ORIGIN.trim()) || appUrl;
+  const vercelProdOrigin = normalizeOriginHost(rawEnv.VERCEL_PROJECT_PRODUCTION_URL);
+  const vercelPreviewOrigin = normalizeOriginHost(rawEnv.VERCEL_URL);
+  const vercelBranchOrigin = normalizeOriginHost(rawEnv.VERCEL_BRANCH_URL);
+
+  const appUrl =
+    (rawEnv.APP_URL && rawEnv.APP_URL.trim()) ||
+    vercelProdOrigin ||
+    vercelPreviewOrigin ||
+    `http://localhost:${port}`;
+
+  const defaultCorsOrigins = Array.from(
+    new Set(
+      [appUrl, vercelProdOrigin, vercelPreviewOrigin, vercelBranchOrigin].filter(
+        (v): v is string => Boolean(v),
+      ),
+    ),
+  ).join(',');
+
+  const corsOrigin = (rawEnv.CORS_ORIGIN && rawEnv.CORS_ORIGIN.trim()) || defaultCorsOrigins;
 
   const rawDbUrl = rawEnv.DATABASE_URL?.trim() ?? '';
   const rawDirectUrl = rawEnv.DIRECT_URL?.trim() ?? '';

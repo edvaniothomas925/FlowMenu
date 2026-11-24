@@ -60,3 +60,35 @@ test('getPilotBillingInfo exposes configured payment coordinates cleanly', () =>
   assert.equal(info.supportWhatsapp, '244923000000');
 });
 
+test('parseServerEnv detects Vercel production and preview origins automatically', () => {
+  const config = parseServerEnv({
+    NODE_ENV: 'production',
+    VERCEL_PROJECT_PRODUCTION_URL: 'flowmenu-ao.vercel.app',
+    VERCEL_URL: 'flowmenu-ao-git-main.vercel.app',
+  });
+
+  assert.equal(config.appUrl, 'https://flowmenu-ao.vercel.app');
+  assert.ok(config.corsOrigin.includes('https://flowmenu-ao.vercel.app'));
+  assert.ok(config.corsOrigin.includes('https://flowmenu-ao-git-main.vercel.app'));
+});
+
+test('resolveSyncDatabaseUrl prefers DIRECT_URL and rejects empty or placeholder strings', async () => {
+  const { resolveSyncDatabaseUrl } = await import('../../../scripts/vercel-db-sync.mjs');
+
+  assert.equal(resolveSyncDatabaseUrl({}), null);
+  assert.equal(
+    resolveSyncDatabaseUrl({
+      DATABASE_URL: 'postgresql://USER:PASSWORD@HOST-pooler.region.aws.neon.tech/flowmenu?sslmode=require',
+    }),
+    null,
+  );
+  assert.equal(
+    resolveSyncDatabaseUrl({
+      DATABASE_URL: 'postgresql://user:pass@ep-pooler.neon.tech/flowmenu?sslmode=require',
+      DIRECT_URL: 'postgresql://user:pass@ep-direct.neon.tech/flowmenu?sslmode=require',
+    }),
+    'postgresql://user:pass@ep-direct.neon.tech/flowmenu?sslmode=require',
+  );
+});
+
+

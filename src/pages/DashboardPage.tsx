@@ -1462,13 +1462,22 @@ export function DashboardPage() {
 
   return (
     <div className="min-h-screen bg-[#F4F6F5] text-[#0F1F18] flex">
+      {mobileSidebarOpen && (
+        <div
+          onClick={() => setMobileSidebarOpen(false)}
+          aria-hidden="true"
+          className="print:hidden fixed inset-0 z-30 bg-black/45 lg:hidden"
+        />
+      )}
+
       <aside
-        className={`print:hidden fixed inset-y-0 left-0 z-40 w-64 bg-[#0B3B2B] text-white flex flex-col justify-between transition-transform lg:static lg:translate-x-0 ${
+        aria-label="Barra lateral de navegação"
+        className={`print:hidden fixed inset-y-0 left-0 z-40 h-dvh w-64 bg-[#0B3B2B] text-white flex flex-col justify-between overflow-hidden transition-transform lg:translate-x-0 ${
           mobileSidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <div>
-          <div className="h-16 px-6 flex items-center justify-between border-b border-[#195440]">
+        <div className="min-h-0 flex-1 flex flex-col overflow-hidden">
+          <div className="h-16 shrink-0 px-6 flex items-center justify-between border-b border-[#195440]">
             <Link to="/" className="text-lg font-bold tracking-tight text-white whitespace-nowrap">
               FlowMenu
             </Link>
@@ -1482,10 +1491,15 @@ export function DashboardPage() {
             </button>
           </div>
 
-          <nav aria-label="Menu do painel" className="p-4 space-y-4">
+          <nav
+            aria-label="Menu do painel"
+            className={`flex-1 overflow-hidden ${
+              isSuperAdmin ? 'px-3 py-2.5 space-y-2' : 'p-3.5 space-y-3'
+            }`}
+          >
             {isSuperAdmin && (
-              <div className="space-y-1">
-                <p className="px-3.5 text-[10px] font-bold uppercase tracking-wider text-[#8AB8A7]">
+              <div className="space-y-0.5">
+                <p className="px-3 text-[10px] font-bold uppercase tracking-wider text-[#8AB8A7]">
                   FlowBusiness Global
                 </p>
                 {superAdminNavItems.map((item) => {
@@ -1498,23 +1512,23 @@ export function DashboardPage() {
                         setSection(item.key);
                         setMobileSidebarOpen(false);
                       }}
-                      className={`w-full flex items-center gap-3 px-3.5 py-2 text-sm font-medium rounded-lg transition-colors cursor-pointer ${
+                      className={`w-full flex items-center gap-2.5 px-3 py-1.5 text-[13px] leading-tight font-medium rounded-lg transition-colors cursor-pointer ${
                         section === item.key
                           ? 'bg-[#16A34A] text-white'
                           : 'text-[#D1E3DC] hover:bg-white/10'
                       }`}
                     >
                       <Icon className="w-4 h-4 shrink-0" />
-                      <span>{item.label}</span>
+                      <span className="truncate">{item.label}</span>
                     </button>
                   );
                 })}
               </div>
             )}
 
-            <div className="space-y-1">
+            <div className={isSuperAdmin ? 'space-y-0.5' : 'space-y-1'}>
               {isSuperAdmin && (
-                <p className="px-3.5 text-[10px] font-bold uppercase tracking-wider text-[#8AB8A7]">
+                <p className="px-3 text-[10px] font-bold uppercase tracking-wider text-[#8AB8A7]">
                   Gestão do Restaurante
                 </p>
               )}
@@ -1532,13 +1546,17 @@ export function DashboardPage() {
                       setMobileSidebarOpen(false);
                     }}
                     disabled={disabled}
-                    className={`w-full flex items-center justify-between gap-2 px-3.5 py-2 text-sm font-medium rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                    className={`w-full flex items-center justify-between gap-2 font-medium rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                      isSuperAdmin
+                        ? 'px-3 py-1.5 text-[13px] leading-tight'
+                        : 'px-3.5 py-2 text-sm'
+                    } ${
                       section === item.key
                         ? 'bg-[#16A34A] text-white'
                         : 'text-[#D1E3DC] hover:bg-white/10'
                     }`}
                   >
-                    <span className="flex items-center gap-3 min-w-0">
+                    <span className="flex items-center gap-2.5 min-w-0">
                       <Icon className="w-4 h-4 shrink-0" />
                       <span className="truncate">{item.label}</span>
                     </span>
@@ -1560,11 +1578,11 @@ export function DashboardPage() {
           </nav>
         </div>
 
-        <div className="p-4 border-t border-[#195440] space-y-3">
+        <div className="shrink-0 px-4 py-3 border-t border-[#195440] space-y-2.5">
           <div className="text-xs space-y-0.5">
             <p className="font-semibold text-white truncate">{user.name}</p>
             <p className="text-[#A9CEC0] truncate">{user.email}</p>
-            <p className="text-[#8AB8A7] font-mono">
+            <p className="text-[#8AB8A7] font-mono text-[11px]">
               {user.globalRole === 'SUPER_ADMIN' ? 'SUPER ADMIN' : 'CONTA RESTAURANTE'}
             </p>
           </div>
@@ -1581,7 +1599,7 @@ export function DashboardPage() {
         </div>
       </aside>
 
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex-1 flex flex-col min-w-0 lg:pl-64">
         <header className="print:hidden h-16 bg-white border-b border-[#DDE4E0] px-4 sm:px-8 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button

@@ -22,10 +22,24 @@ export function createApiApp(): Express {
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
-  const allowedOrigins = env.corsOrigin
-    .split(',')
-    .map((origin) => origin.trim())
-    .filter(Boolean);
+  const vercelHosts = [
+    process.env.VERCEL_URL,
+    process.env.VERCEL_BRANCH_URL,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL,
+  ]
+    .map((host) => host?.trim())
+    .filter((host): host is string => Boolean(host))
+    .map((host) => (host.startsWith('http') ? host : `https://${host}`));
+
+  const allowedOrigins = Array.from(
+    new Set([
+      ...env.corsOrigin
+        .split(',')
+        .map((origin) => origin.trim())
+        .filter(Boolean),
+      ...vercelHosts,
+    ]),
+  );
 
   app.use(
     cors({
