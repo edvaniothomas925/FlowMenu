@@ -1,21 +1,27 @@
-import { useCallback, useEffect, useState } from 'react';
-import type { FormEvent } from 'react';
+import { useCallback, useEffect, useId, useState } from 'react';
+import type { ChangeEvent, FormEvent } from 'react';
 import {
   AlertTriangle,
   Building,
   Check,
   Copy,
   CreditCard,
+  Image as ImageIcon,
   MessageCircle,
   Send,
   ShieldAlert,
   ShieldCheck,
+  Upload,
+  X,
 } from 'lucide-react';
 import {
   ApiError,
   fetchRestaurantRenewalRequests,
+  fetchUploadStatus,
   postCreateRenewalRequest,
+  uploadImageToCloudinary,
 } from '../../services/api.ts';
+import { compressImageToDataUrl } from '../../utils/compressImage.ts';
 import {
   BILLING_CYCLES,
   COMMERCIAL_PLANS,
@@ -96,9 +102,11 @@ export function SubscriptionStatusPanel({
   const [selectedCycle, setSelectedCycle] = useState<BillingCycleId>(
     subscription?.billingCycle ?? 'QUARTERLY',
   );
+  const proofFileId = useId();
   const [payMethod, setPayMethod] = useState<PaymentMethodId>('MULTICAIXA_EXPRESS');
   const [payReference, setPayReference] = useState('');
   const [proofUrl, setProofUrl] = useState('');
+  const [uploadingProof, setUploadingProof] = useState(false);
   const [payNotes, setPayNotes] = useState('');
   const [submittingProof, setSubmittingProof] = useState(false);
   const [proofError, setProofError] = useState<string | null>(null);
@@ -177,6 +185,48 @@ export function SubscriptionStatusPanel({
       window.setTimeout(() => setCopiedField(null), 2000);
     } catch {
       setCopiedField(null);
+    }
+  }
+
+  async function handleProofFileSelect(event: ChangeEvent<HTMLInputElement>): Promise<void> {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+
+    setProofError(null);
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      setProofError('Formato inválido para o comprovativo. Utilize JPG, PNG ou WebP.');
+      return;
+    }
+    if (file.size > 6 * 1024 * 1024) {
+      setProofError('A foto excede o limite de 6 MB.');
+      return;
+    }
+
+    setUploadingProof(true);
+    try {
+      let resolvedUrl = '';
+      try {
+        const uploadStatus = await fetchUploadStatus(token);
+        if (uploadStatus.configured) {
+          resolvedUrl = await uploadImageToCloudinary(token, restaurantId, 'proof', file);
+        }
+      } catch {
+        resolvedUrl = '';
+      }
+
+      if (!resolvedUrl) {
+        resolvedUrl = await compressImageToDataUrl(file, 960, 0.76);
+      }
+
+      setProofUrl(resolvedUrl);
+      onNotify?.('success', 'Comprovativo anexado. Confirme os dados e clique em Submeter.');
+    } catch (err: unknown) {
+      setProofError(
+        err instanceof Error ? err.message : 'Não foi possível preparar a imagem do comprovativo.',
+      );
+    } finally {
+      setUploadingProof(false);
     }
   }
 
@@ -380,51 +430,68 @@ export function SubscriptionStatusPanel({
           </div>
 
           {billingInfo?.configured ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
-              {(billingInfo.bankName || billingInfo.accountHolder) && (
-                <div className="bg-white border border-[#DDE4E0] rounded-lg p-3 space-y-0.5">
-                  <p className="text-[11px] font-semibold text-[#556960]">Banco / Titular</p>
-                  {billingInfo.bankName && (
-                    <p className="font-bold text-[#0F1F18]">{billingInfo.bankName}</p>
-                  )}
-                  {billingInfo.accountHolder && (
-                    <p className="text-[#475850]">{billingInfo.accountHolder}</p>
-                  )}
-                </div>
-              )}
-
-              {billingInfo.iban && (
-                <div className="bg-white border border-[#DDE4E0] rounded-lg p-3 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-[11px] font-semibold text-[#556960]">IBAN Transferência</p>
-                    <p className="font-mono font-bold text-[#0F1F18] truncate">{billingInfo.iban}</p>
+            <div className="space-y-2.5">
+              <div
+                className={`grid grid-cols-1 sm:grid-cols-2 ${
+                  billingInfo.iban && billingInfo.multicaixaPhone && (billingInfo.bankName || billingInfo.accountHolder)
+                    ? 'lg:grid-cols-3'
+                    : ''
+                } gap-3 text-xs`}
+              >
+                {billingInfo.multicaixaPhone && (
+                  <div className="bg-white border border-[#DDE4E0] rounded-lg p-3 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-semibold text-[#556960]">Multicaixa Express</p>
+                      <p className="font-mono font-bold text-[#0F1F18] truncate">
+                        {billingInfo.multicaixaPhone}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyCoordinate('mcx', billingInfo.multicaixaPhone!)}
+                      className="px-2.5 py-1 text-[11px] font-semibold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] rounded border border-[#DDE4E0] shrink-0 cursor-pointer"
+                    >
+                      {copiedField === 'mcx' ? 'Copiado' : 'Copiar'}
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyCoordinate('iban', billingInfo.iban!)}
-                    className="px-2.5 py-1 text-[11px] font-semibold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] rounded border border-[#DDE4E0] shrink-0 cursor-pointer"
-                  >
-                    {copiedField === 'iban' ? 'Copiado' : 'Copiar'}
-                  </button>
-                </div>
-              )}
+                )}
 
-              {billingInfo.multicaixaPhone && (
-                <div className="bg-white border border-[#DDE4E0] rounded-lg p-3 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-[11px] font-semibold text-[#556960]">Multicaixa Express</p>
-                    <p className="font-mono font-bold text-[#0F1F18] truncate">
-                      {billingInfo.multicaixaPhone}
+                {billingInfo.iban && (
+                  <div className="bg-white border border-[#DDE4E0] rounded-lg p-3 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-semibold text-[#556960]">IBAN Transferência</p>
+                      <p className="font-mono font-bold text-[#0F1F18] truncate">{billingInfo.iban}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyCoordinate('iban', billingInfo.iban!)}
+                      className="px-2.5 py-1 text-[11px] font-semibold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] rounded border border-[#DDE4E0] shrink-0 cursor-pointer"
+                    >
+                      {copiedField === 'iban' ? 'Copiado' : 'Copiar'}
+                    </button>
+                  </div>
+                )}
+
+                {(billingInfo.bankName || billingInfo.accountHolder) && (
+                  <div className="bg-white border border-[#DDE4E0] rounded-lg p-3 space-y-0.5">
+                    <p className="text-[11px] font-semibold text-[#556960]">
+                      {billingInfo.bankName ? 'Banco / Titular' : 'Titular (Multicaixa Express)'}
                     </p>
+                    {billingInfo.bankName && (
+                      <p className="font-bold text-[#0F1F18]">{billingInfo.bankName}</p>
+                    )}
+                    {billingInfo.accountHolder && (
+                      <p className="font-semibold text-[#0F1F18]">{billingInfo.accountHolder}</p>
+                    )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyCoordinate('mcx', billingInfo.multicaixaPhone!)}
-                    className="px-2.5 py-1 text-[11px] font-semibold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] rounded border border-[#DDE4E0] shrink-0 cursor-pointer"
-                  >
-                    {copiedField === 'mcx' ? 'Copiado' : 'Copiar'}
-                  </button>
-                </div>
+                )}
+              </div>
+
+              {billingInfo.multicaixaPhone && !billingInfo.iban && billingInfo.accountHolder && (
+                <p className="text-[11px] text-[#475850]">
+                  Ao transferir pelo Multicaixa Express, confirme no ecrã que o titular apresentado é{' '}
+                  <strong className="text-[#0F1F18]">{billingInfo.accountHolder}</strong> antes de submeter o comprovativo abaixo.
+                </p>
               )}
             </div>
           ) : (
@@ -547,17 +614,67 @@ export function SubscriptionStatusPanel({
             </div>
 
             <div className="space-y-1">
-              <label htmlFor="renewal-proof-url" className="block text-xs font-semibold text-[#2A3B33]">
-                Link do comprovativo (opcional)
+              <label htmlFor={proofFileId} className="block text-xs font-semibold text-[#2A3B33]">
+                Foto / Print do comprovativo
               </label>
-              <input
-                id="renewal-proof-url"
-                type="url"
-                value={proofUrl}
-                onChange={(e) => setProofUrl(e.target.value)}
-                placeholder="https://..."
-                className="w-full px-3 py-2 text-xs border border-[#DDE4E0] rounded-lg"
-              />
+              <div className="flex items-center gap-2">
+                <label
+                  htmlFor={proofFileId}
+                  className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                    uploadingProof
+                      ? 'bg-[#F8FAF9] text-[#86978E] border-[#E9EEEC] cursor-not-allowed'
+                      : 'bg-[#F4F6F5] hover:bg-[#E7ECEA] text-[#0B3B2B] border-[#DDE4E0] cursor-pointer'
+                  }`}
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{uploadingProof ? 'A preparar...' : proofUrl ? 'Trocar foto' : 'Anexar foto'}</span>
+                </label>
+                <input
+                  id={proofFileId}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  disabled={uploadingProof}
+                  onChange={(e) => void handleProofFileSelect(e)}
+                  className="sr-only"
+                />
+
+                {proofUrl.startsWith('data:image/') ? (
+                  <div className="flex items-center gap-2 flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#F0FDF4] border border-[#BBF7D0]">
+                    <img
+                      src={proofUrl}
+                      alt="Pré-visualização do comprovativo"
+                      className="w-6 h-6 rounded object-cover shrink-0 border border-[#DDE4E0]"
+                    />
+                    <span className="text-[11px] font-semibold text-[#166534] truncate">
+                      Imagem anexada
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setProofUrl('')}
+                      aria-label="Remover imagem do comprovativo"
+                      className="p-0.5 text-[#166534] hover:text-[#DC2626] shrink-0 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <input
+                    id="renewal-proof-url"
+                    type="url"
+                    aria-label="Ou cole o link do comprovativo (opcional)"
+                    value={proofUrl}
+                    onChange={(e) => setProofUrl(e.target.value)}
+                    placeholder="Ou link https://..."
+                    className="w-full min-w-0 px-2.5 py-2 text-xs border border-[#DDE4E0] rounded-lg"
+                  />
+                )}
+              </div>
+              {proofUrl && !proofUrl.startsWith('data:image/') && (
+                <p className="text-[11px] text-[#16A34A] inline-flex items-center gap-1">
+                  <ImageIcon className="w-3 h-3" />
+                  <span>Comprovativo pronto para envio</span>
+                </p>
+              )}
             </div>
           </div>
 

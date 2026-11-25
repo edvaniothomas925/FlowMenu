@@ -14,6 +14,7 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         includeAssets: ['icon.svg', 'apple-touch-icon.png'],
         manifest: {
+          id: '/',
           name: 'FlowMenu — Cardápios Digitais por FlowBusiness',
           short_name: 'FlowMenu',
           description: 'Cardápios digitais, pedidos por QR Code e descoberta local em Angola.',
@@ -48,13 +49,13 @@ export default defineConfig(() => {
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [
             {
-              urlPattern: /^\/api\/public\/menus(?:\?.*)?$/,
+              urlPattern: /^\/api\/public\/menus(?:\/[^/?]+)?(?:\?.*)?$/,
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'flowmenu-public-menus',
-                networkTimeoutSeconds: 5,
+                networkTimeoutSeconds: 4,
                 expiration: {
-                  maxEntries: 40,
+                  maxEntries: 60,
                   maxAgeSeconds: 60 * 60 * 24,
                 },
                 cacheableResponse: {
@@ -101,6 +102,25 @@ export default defineConfig(() => {
         },
       },
     ],
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (
+              id.includes('node_modules/react/') ||
+              id.includes('node_modules/react-dom/') ||
+              id.includes('node_modules/react-router')
+            ) {
+              return 'vendor-react';
+            }
+            if (id.includes('node_modules/lucide-react/')) {
+              return 'vendor-icons';
+            }
+            return undefined;
+          },
+        },
+      },
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
@@ -115,3 +135,4 @@ export default defineConfig(() => {
     },
   };
 });
+

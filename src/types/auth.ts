@@ -60,6 +60,10 @@ export interface RestaurantSettingsSummary {
   loyaltyEnabled?: boolean;
   loyaltyTargetOrders?: number;
   loyaltyRewardText?: string | null;
+  paymentBankName?: string | null;
+  paymentIban?: string | null;
+  paymentAccountHolder?: string | null;
+  paymentExpressPhone?: string | null;
 }
 
 export interface RestaurantSubscriptionBrief {

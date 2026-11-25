@@ -46,17 +46,27 @@ export function createUploadsRouter(): Router {
     uploadSignatureLimiter,
     requireAuth,
     validateSignatureBody,
-    requireRestaurantPlanContext({
-      source: 'body',
-      allowedRoles: ['RESTAURANT_ADMIN'],
-      requireActiveBilling: true,
-      accessDeniedMessage: 'Sem permissão para carregar imagens para este estabelecimento.',
-    }),
-    requirePlanFeature((req) =>
-      (req.body as { assetType?: string }).assetType === 'product'
-        ? 'productImages'
-        : 'brandImages',
-    ),
+    (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      const assetType = (req.body as { assetType?: string }).assetType;
+      return requireRestaurantPlanContext({
+        source: 'body',
+        allowedRoles: ['RESTAURANT_ADMIN'],
+        requireActiveBilling: assetType !== 'proof',
+        accessDeniedMessage: 'Sem permissão para carregar imagens para este estabelecimento.',
+      })(req, res, next);
+    },
+    (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+      const assetType = (req.body as { assetType?: string }).assetType;
+      if (assetType === 'proof') {
+        next();
+        return;
+      }
+      return requirePlanFeature((r) =>
+        (r.body as { assetType?: string }).assetType === 'product'
+          ? 'productImages'
+          : 'brandImages',
+      )(req, res, next);
+    },
     (req: AuthenticatedRequest, res: Response) => {
       const config = getCloudinaryConfig();
       if (!config.configured || !config.cloudName || !config.apiKey || !config.apiSecret) {
@@ -68,7 +78,10 @@ export function createUploadsRouter(): Router {
         return;
       }
 
-      const body = req.body as { restaurantId: string; assetType: 'product' | 'logo' | 'cover' };
+      const body = req.body as {
+        restaurantId: string;
+        assetType: 'product' | 'logo' | 'cover' | 'proof';
+      };
       const timestamp = Math.floor(Date.now() / 1000);
       const folder = `flowmenu/${body.restaurantId}/${body.assetType}`;
       const signature = buildCloudinarySignature({ folder, timestamp }, config.apiSecret);

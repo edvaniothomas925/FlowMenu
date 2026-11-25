@@ -3,6 +3,7 @@ import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { parseServerEnv, resolveJwtSecret } from '../config/env.ts';
 import { getPrismaClient } from '../db/prisma.ts';
+import { ensureRestaurantPaymentColumnsOnce } from '../db/paymentSchemaSync.ts';
 import { emitOrderAlert, subscribeTableCallStatus } from '../events/orderAlerts.ts';
 import { extractBearerToken } from '../middleware/auth.ts';
 import {
@@ -13,7 +14,7 @@ import { isTokenRevokedPersisted, verifyAccessToken } from '../security/jwt.ts';
 import { createRateLimiter } from '../security/rateLimit.ts';
 import { notifyRestaurantMembers } from '../services/notifications.ts';
 import {
-  checkRestaurantBillingAccess,
+  resolveLoadedRestaurantBillingAccess,
   syncExpiredSubscriptions,
 } from '../services/subscriptionEnforcement.ts';
 import {
@@ -104,31 +105,6 @@ export function createPublicRouter(): Router {
       const prisma = getPrismaClient();
       await syncExpiredSubscriptions(prisma);
 
-      const distinctSettingsForFacets = await prisma.restaurantSettings.findMany({
-        where: {
-          restaurant: {
-            status: { not: 'SUSPENDED' },
-            menus: { some: { isPublished: true } },
-          },
-        },
-        select: {
-          city: true,
-          neighborhood: true,
-        },
-        distinct: ['city', 'neighborhood'],
-      });
-
-      const citySet = new Set<string>();
-      const neighborhoodSet = new Set<string>();
-      for (const item of distinctSettingsForFacets) {
-        if (item.city?.trim()) {
-          citySet.add(item.city.trim());
-        }
-        if (item.neighborhood?.trim()) {
-          neighborhoodSet.add(item.neighborhood.trim());
-        }
-      }
-
       const whereClause: Record<string, unknown> = {
         status: { not: 'SUSPENDED' },
         menus: {
@@ -166,10 +142,24 @@ export function createPublicRouter(): Router {
         };
       }
 
-      const restaurants = await prisma.restaurant.findMany({
-        where: whereClause,
-        orderBy: [{ updatedAt: 'desc' }],
-        take: 48,
+      const [distinctSettingsForFacets, restaurants] = await Promise.all([
+        prisma.restaurantSettings.findMany({
+          where: {
+            restaurant: {
+              status: { not: 'SUSPENDED' },
+              menus: { some: { isPublished: true } },
+            },
+          },
+          select: {
+            city: true,
+            neighborhood: true,
+          },
+          distinct: ['city', 'neighborhood'],
+        }),
+        prisma.restaurant.findMany({
+          where: whereClause,
+          orderBy: [{ updatedAt: 'desc' }],
+          take: 48,
         select: {
           id: true,
           name: true,
@@ -242,7 +232,19 @@ export function createPublicRouter(): Router {
             },
           },
         },
-      });
+      }),
+    ]);
+
+      const citySet = new Set<string>();
+      const neighborhoodSet = new Set<string>();
+      for (const item of distinctSettingsForFacets) {
+        if (item.city?.trim()) {
+          citySet.add(item.city.trim());
+        }
+        if (item.neighborhood?.trim()) {
+          neighborhoodSet.add(item.neighborhood.trim());
+        }
+      }
 
       const restaurantIds = restaurants.map((r) => r.id);
       const reviewStatsRows =
@@ -405,75 +407,96 @@ export function createPublicRouter(): Router {
 
     try {
       const prisma = getPrismaClient();
+      await ensureRestaurantPaymentColumnsOnce(prisma);
+      res.setHeader('Vary', 'Authorization');
+      const [jwtSecret, restaurant] = await Promise.all([
+        token ? resolveJwtSecret(prisma) : Promise.resolve(null),
+        prisma.restaurant.findUnique({
+          where: { slug },
+          select: {
+            id: true,
+            name: true,
+            slug: true,
+            description: true,
+            logoUrl: true,
+            coverUrl: true,
+            status: true,
+            subscriptions: {
+              orderBy: { createdAt: 'desc' },
+              take: 1,
+              select: {
+                id: true,
+                plan: true,
+                status: true,
+                monthlyFeeKz: true,
+                startsAt: true,
+                expiresAt: true,
+              },
+            },
+            theme: {
+              select: {
+                id: true,
+                restaurantId: true,
+                primaryColor: true,
+                accentColor: true,
+                surfaceColor: true,
+                fontPreset: true,
+                showCoverImage: true,
+                updatedAt: true,
+              },
+            },
+            settings: {
+              select: {
+                whatsappNumber: true,
+                phone: true,
+                address: true,
+                neighborhood: true,
+                city: true,
+                latitude: true,
+                longitude: true,
+                googleMapsUrl: true,
+                openingHours: true,
+                estimatedPrepMinutes: true,
+                deliveryFeeKz: true,
+                isOpenNow: true,
+                instagramUrl: true,
+                facebookUrl: true,
+                acceptsDelivery: true,
+                currencyCode: true,
+                loyaltyEnabled: true,
+                loyaltyTargetOrders: true,
+                loyaltyRewardText: true,
+                paymentBankName: true,
+                paymentIban: true,
+                paymentAccountHolder: true,
+                paymentExpressPhone: true,
+              },
+            },
+            menus: {
+              where: { isPublished: true },
+              orderBy: { createdAt: 'asc' },
+              take: 1,
+              select: {
+                id: true,
+                title: true,
+                isPublished: true,
+                publishedAt: true,
+              },
+            },
+          },
+        }),
+      ]);
+
       let viewerUserId: string | null = null;
-      if (token) {
+      if (token && jwtSecret) {
         res.setHeader('Cache-Control', 'private, no-store');
-        const jwtSecret = await resolveJwtSecret(prisma);
         const decoded = verifyAccessToken(token, jwtSecret);
         if (decoded && !(await isTokenRevokedPersisted(decoded.jti, prisma))) {
           viewerUserId = decoded.sub;
         }
       } else {
-        res.setHeader('Cache-Control', 'public, max-age=10, stale-while-revalidate=20');
+        res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
       }
-      const restaurant = await prisma.restaurant.findUnique({
-        where: { slug },
-        select: {
-          id: true,
-          name: true,
-          slug: true,
-          description: true,
-          logoUrl: true,
-          coverUrl: true,
-          status: true,
-          theme: {
-            select: {
-              id: true,
-              restaurantId: true,
-              primaryColor: true,
-              accentColor: true,
-              surfaceColor: true,
-              fontPreset: true,
-              showCoverImage: true,
-              updatedAt: true,
-            },
-          },
-          settings: {
-            select: {
-              whatsappNumber: true,
-              phone: true,
-              address: true,
-              neighborhood: true,
-              city: true,
-              latitude: true,
-              longitude: true,
-              googleMapsUrl: true,
-              openingHours: true,
-              estimatedPrepMinutes: true,
-              deliveryFeeKz: true,
-              isOpenNow: true,
-              instagramUrl: true,
-              facebookUrl: true,
-              acceptsDelivery: true,
-              currencyCode: true,
-              loyaltyEnabled: true,
-              loyaltyTargetOrders: true,
-              loyaltyRewardText: true,
-            },
-          },
-          menus: {
-            where: { isPublished: true },
-            orderBy: { createdAt: 'asc' },
-            take: 1,
-            select: {
-              id: true,
-              title: true,
-              isPublished: true,
-              publishedAt: true,
-            },
-          },
-        },
-      });
 
       if (!restaurant) {
         res.status(404).json({
@@ -483,7 +506,11 @@ export function createPublicRouter(): Router {
         return;
       }
 
-      const billingCheck = await checkRestaurantBillingAccess(prisma, restaurant.id);
+      const billingCheck = await resolveLoadedRestaurantBillingAccess(
+        prisma,
+        restaurant.id,
+        restaurant,
+      );
       if (!billingCheck.allowed || restaurant.status === 'SUSPENDED') {
         res.status(403).json({
           error: 'RESTAURANT_SUSPENDED',
@@ -592,6 +619,18 @@ export function createPublicRouter(): Router {
               restaurant.settings.deliveryFeeKz !== null
                 ? Number(restaurant.settings.deliveryFeeKz)
                 : null,
+            paymentBankName: entitlements.paymentCoordinates
+              ? restaurant.settings.paymentBankName
+              : null,
+            paymentIban: entitlements.paymentCoordinates
+              ? restaurant.settings.paymentIban
+              : null,
+            paymentAccountHolder: entitlements.paymentCoordinates
+              ? restaurant.settings.paymentAccountHolder
+              : null,
+            paymentExpressPhone: entitlements.paymentCoordinates
+              ? restaurant.settings.paymentExpressPhone
+              : null,
           }
         : {
             whatsappNumber: null,
@@ -613,6 +652,10 @@ export function createPublicRouter(): Router {
             loyaltyEnabled: false,
             loyaltyTargetOrders: 8,
             loyaltyRewardText: null,
+            paymentBankName: null,
+            paymentIban: null,
+            paymentAccountHolder: null,
+            paymentExpressPhone: null,
           };
 
       const loyaltyProgress =
@@ -667,6 +710,7 @@ export function createPublicRouter(): Router {
           canOrderOnline: entitlements.whatsappCartOrders,
           canUseTableCalls: entitlements.tableCalls,
           canUseLoyalty: entitlements.loyaltyProgram,
+          canShowPaymentCoordinates: entitlements.paymentCoordinates,
         },
         theme: effectiveTheme,
         settings: serializedSettings,

@@ -103,6 +103,7 @@ export interface PublicMenuPlanCapabilities {
   canOrderOnline: boolean;
   canUseTableCalls: boolean;
   canUseLoyalty: boolean;
+  canShowPaymentCoordinates?: boolean;
 }
 
 export interface PublicMenuResponse {
@@ -142,6 +143,10 @@ export interface PublicMenuResponse {
     loyaltyEnabled: boolean;
     loyaltyTargetOrders: number;
     loyaltyRewardText: string | null;
+    paymentBankName?: string | null;
+    paymentIban?: string | null;
+    paymentAccountHolder?: string | null;
+    paymentExpressPhone?: string | null;
   };
   loyalty: (LoyaltyProgressEvaluation & { redeemedCount: number }) | null;
   isFavorite: boolean;

@@ -368,3 +368,77 @@ test('requirePlanFeature supports dynamic feature selection for uploads (product
   assert.equal((state.body as Record<string, unknown>).feature, 'brandImages');
   assert.equal((state.body as Record<string, unknown>).requiredPlan, 'PRO');
 });
+
+test('requirePlanFeature enforces PRO for menuTemplates/paymentCoordinates and PREMIUM for kitchenBoardKds', async () => {
+  const templatesGate = requirePlanFeature('menuTemplates');
+  const kdsGate = requirePlanFeature('kitchenBoardKds');
+  const paymentGate = requirePlanFeature('paymentCoordinates');
+
+  const reqStart = {
+    restaurantBilling: {
+      restaurantId: RESTAURANT_ID,
+      allowed: true,
+      restaurantStatus: 'ACTIVE',
+      effectivePlan: 'START',
+      entitlements: getPlanEntitlements('START'),
+      evaluation: evaluateSubscriptionAccess({ restaurantStatus: 'ACTIVE', subscription: null }),
+    },
+  } as unknown as AuthenticatedRequest;
+
+  const resStartTpl = makeRes();
+  let startTplPassed = false;
+  await templatesGate(reqStart, resStartTpl.res, () => {
+    startTplPassed = true;
+  });
+  assert.equal(startTplPassed, false);
+  assert.equal(resStartTpl.state.statusCode, 403);
+  assert.equal((resStartTpl.state.body as Record<string, unknown>).requiredPlan, 'PRO');
+
+  const resStartPay = makeRes();
+  let startPayPassed = false;
+  await paymentGate(reqStart, resStartPay.res, () => {
+    startPayPassed = true;
+  });
+  assert.equal(startPayPassed, false);
+  assert.equal(resStartPay.state.statusCode, 403);
+  assert.equal((resStartPay.state.body as Record<string, unknown>).requiredPlan, 'PRO');
+
+  const reqPro = {
+    restaurantBilling: {
+      ...reqStart.restaurantBilling!,
+      effectivePlan: 'PRO' as const,
+      entitlements: getPlanEntitlements('PRO'),
+    },
+  } as unknown as AuthenticatedRequest;
+
+  const resProTpl = makeRes();
+  let proTplPassed = false;
+  await templatesGate(reqPro, resProTpl.res, () => {
+    proTplPassed = true;
+  });
+  assert.equal(proTplPassed, true);
+
+  const resProKds = makeRes();
+  let proKdsPassed = false;
+  await kdsGate(reqPro, resProKds.res, () => {
+    proKdsPassed = true;
+  });
+  assert.equal(proKdsPassed, false);
+  assert.equal(resProKds.state.statusCode, 403);
+  assert.equal((resProKds.state.body as Record<string, unknown>).requiredPlan, 'PREMIUM');
+
+  const reqPremium = {
+    restaurantBilling: {
+      ...reqStart.restaurantBilling!,
+      effectivePlan: 'PREMIUM' as const,
+      entitlements: getPlanEntitlements('PREMIUM'),
+    },
+  } as unknown as AuthenticatedRequest;
+  const resPremiumKds = makeRes();
+  let premiumKdsPassed = false;
+  await kdsGate(reqPremium, resPremiumKds.res, () => {
+    premiumKdsPassed = true;
+  });
+  assert.equal(premiumKdsPassed, true);
+});
+

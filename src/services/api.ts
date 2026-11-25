@@ -10,6 +10,7 @@ import type {
   TeamMembership,
 } from '../types/auth.ts';
 import type { PlanEntitlements } from '../shared/planFeatures.ts';
+import type { MenuTemplateId } from '../shared/menuTemplates.ts';
 import type {
   CategoryRecord,
   CloudinarySignatureResponse,
@@ -263,10 +264,31 @@ export function putUpdateRestaurant(
     loyaltyEnabled?: boolean;
     loyaltyTargetOrders?: number;
     loyaltyRewardText?: string | null;
+    paymentBankName?: string | null;
+    paymentIban?: string | null;
+    paymentAccountHolder?: string | null;
+    paymentExpressPhone?: string | null;
   },
 ): Promise<{ restaurant: RestaurantSummary }> {
   return requestJson<{ restaurant: RestaurantSummary }>(`/api/restaurants/${restaurantId}`, {
     method: 'PUT',
+    token,
+    body: payload,
+  });
+}
+
+export function postApplyMenuTemplate(
+  token: string,
+  restaurantId: string,
+  payload: { templateId: MenuTemplateId; publishMenu?: boolean },
+): Promise<{
+  templateName: string;
+  createdCategories: number;
+  createdProducts: number;
+  menu: MenuRecord;
+}> {
+  return requestJson(`/api/restaurants/${encodeURIComponent(restaurantId)}/apply-template`, {
+    method: 'POST',
     token,
     body: payload,
   });
@@ -497,7 +519,7 @@ export function fetchUploadStatus(token: string): Promise<UploadStatusResponse> 
 export async function uploadImageToCloudinary(
   token: string,
   restaurantId: string,
-  assetType: 'product' | 'logo' | 'cover',
+  assetType: 'product' | 'logo' | 'cover' | 'proof',
   file: File,
 ): Promise<string> {
   const sig = await requestJson<CloudinarySignatureResponse>('/api/uploads/signature', {

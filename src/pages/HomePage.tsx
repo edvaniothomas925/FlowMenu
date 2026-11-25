@@ -124,6 +124,8 @@ export function HomePage() {
                   <img
                     src={heroDiningImg}
                     alt="Cliente a ler cardápio digital por QR Code numa mesa de restaurante em Luanda"
+                    decoding="async"
+                    fetchPriority="high"
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover"
                   />
@@ -173,6 +175,8 @@ export function HomePage() {
                     <img
                       src={featureTableQrImg}
                       alt="Cartão de mesa com QR Code FlowMenu ao lado de pratos e bebida"
+                      loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover"
                     />
@@ -231,6 +235,8 @@ export function HomePage() {
                     <img
                       src={featureKitchenTabletImg}
                       alt="Gestora de restaurante angolano a acompanhar pedidos digitais num tablet"
+                      loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover"
                     />

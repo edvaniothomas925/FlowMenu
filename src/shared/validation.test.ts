@@ -209,3 +209,53 @@ test('Phase 5 subscription, payment, and user activation schemas validate correc
 
   assert.equal(updateUserActiveSchema.safeParse({ isActive: false }).success, true);
 });
+
+test('isSafeProofImageOrUrl and renewal/template schemas validate safely', async () => {
+  const {
+    applyMenuTemplateSchema,
+    createRenewalRequestSchema,
+    isSafeProofImageOrUrl,
+    updateRestaurantSchema,
+  } = await import('./validation.ts');
+
+  assert.equal(isSafeProofImageOrUrl('https://res.cloudinary.com/demo/image/upload/proof.png'), true);
+  assert.equal(isSafeProofImageOrUrl('data:image/jpeg;base64,/9j/4AAQSkZJRg=='), true);
+  assert.equal(isSafeProofImageOrUrl('data:image/svg+xml;base64,PHN2Zz4='), false);
+  assert.equal(isSafeProofImageOrUrl('javascript:alert(1)'), false);
+
+  assert.equal(
+    createRenewalRequestSchema.safeParse({
+      plan: 'PRO',
+      billingCycle: 'MONTHLY',
+      method: 'MULTICAIXA_EXPRESS',
+      reference: 'MCX-900123',
+      proofUrl: 'data:image/png;base64,iVBORw0KGgo=',
+    }).success,
+    true,
+  );
+
+  assert.equal(
+    updateRestaurantSchema.safeParse({
+      paymentBankName: 'BAI',
+      paymentIban: 'AO06 0040 0000 1234 5678 9012 3',
+      paymentAccountHolder: 'Tasca da Ilha Lda',
+      paymentExpressPhone: '923 555 111',
+    }).success,
+    true,
+  );
+
+  assert.equal(
+    applyMenuTemplateSchema.safeParse({
+      templateId: 'CHURRASQUEIRA',
+      publishMenu: true,
+    }).success,
+    true,
+  );
+  assert.equal(
+    applyMenuTemplateSchema.safeParse({
+      templateId: 'INVALID_TPL',
+    }).success,
+    false,
+  );
+});
+

@@ -1,12 +1,18 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { ArrowDown, ArrowUp, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Lock, Pencil, Plus, Sparkles, Trash2, X } from 'lucide-react';
+import type { PlanTierId } from '../../shared/health.ts';
+import type { MenuTemplateId } from '../../shared/menuTemplates.ts';
+import type { PlanEntitlements } from '../../shared/planFeatures.ts';
 import { createCategorySchema, updateCategorySchema } from '../../shared/validation.ts';
 import type { CategoryRecord } from '../../types/menu.ts';
+import { MenuTemplateSelector } from './MenuTemplateSelector.tsx';
+import { PlanUpgradeNotice } from './PlanUpgradeNotice.tsx';
 
 interface CategoriesPanelProps {
   restaurantId: string;
   categories: CategoryRecord[];
+  entitlements: PlanEntitlements;
   loading: boolean;
   canAdmin: boolean;
   busyAction: boolean;
@@ -28,12 +34,15 @@ interface CategoriesPanelProps {
   ) => Promise<boolean>;
   onMoveCategory: (category: CategoryRecord, direction: 'up' | 'down') => Promise<void>;
   onRequestDeleteCategory: (category: CategoryRecord) => void;
+  onApplyTemplate?: (templateId: MenuTemplateId, publishMenu: boolean) => Promise<boolean>;
+  onRequestUpgrade: (targetPlan: PlanTierId) => void;
   onValidationError: (message: string) => void;
 }
 
 export function CategoriesPanel({
   restaurantId,
   categories,
+  entitlements,
   loading,
   canAdmin,
   busyAction,
@@ -41,9 +50,12 @@ export function CategoriesPanel({
   onUpdateCategory,
   onMoveCategory,
   onRequestDeleteCategory,
+  onApplyTemplate,
+  onRequestUpgrade,
   onValidationError,
 }: CategoriesPanelProps) {
   const [showForm, setShowForm] = useState(false);
+  const [showTemplates, setShowTemplates] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -127,16 +139,58 @@ export function CategoriesPanel({
         </div>
 
         {canAdmin && (
-          <button
-            type="button"
-            onClick={openCreateForm}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-[#16A34A] hover:bg-[#15803D] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Nova Categoria</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onApplyTemplate && (
+              <button
+                type="button"
+                onClick={() => setShowTemplates((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#0B3B2B] bg-white hover:bg-[#F4F6F5] border border-[#DDE4E0] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              >
+                {entitlements.menuTemplates ? (
+                  <Sparkles className="w-4 h-4 text-[#16A34A]" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5 text-[#D97706]" />
+                )}
+                <span>
+                  {showTemplates
+                    ? 'Fechar Modelos'
+                    : entitlements.menuTemplates
+                      ? 'Modelos Prontos'
+                      : 'Modelos Prontos · Pro'}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={openCreateForm}
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-[#16A34A] hover:bg-[#15803D] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Nova Categoria</span>
+            </button>
+          </div>
         )}
       </div>
+
+      {showTemplates && canAdmin && onApplyTemplate && (
+        entitlements.menuTemplates ? (
+          <MenuTemplateSelector
+            busyAction={busyAction}
+            onApplyTemplate={async (templateId, publishMenu) => {
+              const ok = await onApplyTemplate(templateId, publishMenu);
+              if (ok) setShowTemplates(false);
+              return ok;
+            }}
+          />
+        ) : (
+          <PlanUpgradeNotice
+            compact
+            feature="menuTemplates"
+            currentPlan={entitlements.plan}
+            onUpgrade={onRequestUpgrade}
+          />
+        )
+      )}
 
       {showForm && canAdmin && (
         <div className="bg-white border border-[#DDE4E0] rounded-xl p-6 space-y-4">
@@ -235,19 +289,36 @@ export function CategoriesPanel({
         {loading ? (
           <div className="p-8 text-sm text-[#556960]">A carregar categorias...</div>
         ) : categories.length === 0 ? (
-          <div className="p-10 text-center space-y-3">
-            <p className="text-base font-bold text-[#0F1F18]">Nenhuma categoria criada</p>
-            <p className="text-sm text-[#556960]">
-              Crie categorias para estruturar o cardápio antes de registar produtos.
-            </p>
-            {canAdmin && (
-              <button
-                type="button"
-                onClick={openCreateForm}
-                className="px-4 py-2 text-sm font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-lg cursor-pointer"
-              >
-                Criar Primeira Categoria
-              </button>
+          <div className="p-8 sm:p-10 space-y-6">
+            <div className="text-center space-y-3">
+              <p className="text-base font-bold text-[#0F1F18]">Nenhuma categoria criada</p>
+              <p className="text-sm text-[#556960]">
+                Crie categorias manualmente ou importe um cardápio modelo angolano em 1 clique.
+              </p>
+              {canAdmin && (
+                <button
+                  type="button"
+                  onClick={openCreateForm}
+                  className="px-4 py-2 text-sm font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-lg cursor-pointer"
+                >
+                  Criar Primeira Categoria
+                </button>
+              )}
+            </div>
+            {canAdmin && onApplyTemplate && !showTemplates && (
+              entitlements.menuTemplates ? (
+                <MenuTemplateSelector
+                  busyAction={busyAction}
+                  onApplyTemplate={onApplyTemplate}
+                />
+              ) : (
+                <PlanUpgradeNotice
+                  compact
+                  feature="menuTemplates"
+                  currentPlan={entitlements.plan}
+                  onUpgrade={onRequestUpgrade}
+                />
+              )
             )}
           </div>
         ) : (

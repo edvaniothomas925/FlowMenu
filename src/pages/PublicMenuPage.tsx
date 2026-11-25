@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  CreditCard,
   Crosshair,
   ExternalLink,
   Heart,
@@ -30,6 +31,7 @@ import {
   UserCheck,
   Utensils,
   UtensilsCrossed,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { PWAInstallButton } from '../components/PWAInstallButton.tsx';
@@ -90,6 +92,35 @@ function buildCartEntryKey(productId: string, optionIds: readonly string[]): str
   return `${productId}::${[...optionIds].sort().join('|')}`;
 }
 
+const OFFLINE_MENU_CACHE_PREFIX = 'flowmenu:cached-menu:';
+
+function readCachedPublicMenu(slug: string): PublicMenuResponse | null {
+  if (typeof window === 'undefined' || !slug) return null;
+  try {
+    const raw = window.localStorage.getItem(`${OFFLINE_MENU_CACHE_PREFIX}${slug}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PublicMenuResponse;
+    if (!parsed || !parsed.restaurant || !Array.isArray(parsed.categories)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedPublicMenu(slug: string, data: PublicMenuResponse): void {
+  if (typeof window === 'undefined' || !slug) return;
+  try {
+    const sanitized: PublicMenuResponse = {
+      ...data,
+      isFavorite: false,
+      loyalty: null,
+    };
+    window.localStorage.setItem(`${OFFLINE_MENU_CACHE_PREFIX}${slug}`, JSON.stringify(sanitized));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export function PublicMenuPage() {
   const { slug = '' } = useParams<{ slug: string }>();
   const [searchParams] = useSearchParams();
@@ -106,6 +137,7 @@ export function PublicMenuPage() {
   const [menuData, setMenuData] = useState<PublicMenuResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [servingOfflineCache, setServingOfflineCache] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('');
@@ -185,16 +217,25 @@ export function PublicMenuPage() {
     try {
       const data = await fetchPublicMenu(slug, token);
       setMenuData(data);
+      setServingOfflineCache(false);
+      writeCachedPublicMenu(slug, data);
       setIsFavorite(Boolean(data.isFavorite));
       if (!mesaParam && !data.settings.acceptsDelivery) {
         setFulfillmentType((prev) => (prev === 'ENTREGA' ? 'RETIRADA' : prev));
       }
     } catch (err: unknown) {
-      setLoadError(
-        err instanceof ApiError
-          ? err.message
-          : 'Não foi possível carregar este cardápio digital.',
-      );
+      const cached = readCachedPublicMenu(slug);
+      if (cached) {
+        setMenuData(cached);
+        setServingOfflineCache(true);
+        setLoadError(null);
+      } else {
+        setLoadError(
+          err instanceof ApiError
+            ? err.message
+            : 'Não foi possível carregar este cardápio digital.',
+        );
+      }
     } finally {
       setLoading(false);
     }
@@ -769,6 +810,8 @@ export function PublicMenuPage() {
   const canOrderOnline = menuData.planCapabilities?.canOrderOnline ?? true;
   const canUseTableCalls = menuData.planCapabilities?.canUseTableCalls ?? true;
   const canUseLoyalty = menuData.planCapabilities?.canUseLoyalty ?? settings.loyaltyEnabled;
+  const canShowPaymentCoordinates =
+    menuData.planCapabilities?.canShowPaymentCoordinates ?? true;
   const consultativeWhatsappUrl = settings.whatsappNumber
     ? buildWhatsappClickToChatUrl(
         settings.whatsappNumber,
@@ -814,6 +857,8 @@ export function PublicMenuPage() {
           <img
             src={restaurant.coverUrl}
             alt={`Capa de ${restaurant.name}`}
+            decoding="async"
+            fetchPriority="high"
             referrerPolicy="no-referrer"
             className="w-full h-full object-cover"
           />
@@ -830,6 +875,7 @@ export function PublicMenuPage() {
               <img
                 src={restaurant.logoUrl}
                 alt={`Logótipo de ${restaurant.name}`}
+                decoding="async"
                 referrerPolicy="no-referrer"
                 className="w-16 h-16 rounded-2xl border border-white/20 object-cover shrink-0 bg-white"
               />
@@ -1089,6 +1135,28 @@ export function PublicMenuPage() {
       </div>
 
       <main className="max-w-5xl mx-auto px-4 sm:px-6 py-8 space-y-8">
+        {servingOfflineCache && (
+          <div
+            role="status"
+            data-testid="public-menu-offline-cache-banner"
+            className="p-3.5 rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E] flex flex-wrap items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2.5 text-xs">
+              <WifiOff className="w-4 h-4 shrink-0" />
+              <span>
+                <strong>Sem ligação à internet</strong> — a mostrar a versão guardada deste cardápio.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadMenu()}
+              className="px-3 py-1 text-xs font-bold bg-white border border-[#F59E0B] text-[#92400E] rounded-lg cursor-pointer"
+            >
+              Tentar actualizar
+            </button>
+          </div>
+        )}
+
         {!settings.isOpenNow && (
           <div
             role="status"
@@ -1250,6 +1318,12 @@ export function PublicMenuPage() {
                 {tableCallError}
               </p>
             )}
+
+            {activeTableCall?.callType === 'PEDIR_CONTA' &&
+              canShowPaymentCoordinates &&
+              (settings.paymentIban || settings.paymentExpressPhone) && (
+                <RestaurantPaymentCard settings={settings} />
+              )}
           </section>
         ) : (
           <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-white/80 text-[#0F1F18] border border-black/10 text-xs">
@@ -1534,6 +1608,11 @@ export function PublicMenuPage() {
                       </span>
                     </div>
                   </div>
+
+                  {canShowPaymentCoordinates &&
+                    (settings.paymentIban || settings.paymentExpressPhone) && (
+                      <RestaurantPaymentCard settings={settings} />
+                    )}
 
                   <div className="space-y-2.5">
                     {orderResult.whatsappUrl ? (
@@ -2222,6 +2301,8 @@ function PublicProductCard({
             <img
               src={product.imageUrl}
               alt={product.name}
+              loading="lazy"
+              decoding="async"
               referrerPolicy="no-referrer"
               className="w-full h-full object-cover"
             />
@@ -2311,5 +2392,105 @@ function PublicProductCard({
         )}
       </div>
     </article>
+  );
+}
+
+function RestaurantPaymentCard({
+  settings,
+}: {
+  settings: PublicMenuResponse['settings'];
+}) {
+  const [copiedField, setCopiedField] = useState<'express' | 'iban' | null>(null);
+
+  if (!settings.paymentIban && !settings.paymentExpressPhone) {
+    return null;
+  }
+
+  async function handleCopy(field: 'express' | 'iban', value: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedField(field);
+      window.setTimeout(() => setCopiedField(null), 2000);
+    } catch {
+      setCopiedField(null);
+    }
+  }
+
+  return (
+    <div
+      data-testid="restaurant-payment-card"
+      className="rounded-xl border border-[#DDE4E0] bg-[#F8FAF9] p-4 space-y-2.5 text-[#0F1F18]"
+    >
+      <div className="flex items-center gap-2">
+        <CreditCard className="w-4 h-4 text-[#0B3B2B] shrink-0" />
+        <p className="text-xs font-bold">Dados para Pagamento (Express / Transferência)</p>
+      </div>
+
+      <div className="space-y-2 text-xs">
+        {settings.paymentExpressPhone && (
+          <div className="flex items-center justify-between gap-2 bg-white border border-[#E9EEEC] rounded-lg px-3 py-2">
+            <div className="min-w-0">
+              <p className="text-[11px] text-[#556960]">Multicaixa Express</p>
+              <p className="font-mono font-bold text-[#0B3B2B] truncate">
+                {settings.paymentExpressPhone}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleCopy('express', settings.paymentExpressPhone!)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] border border-[#DDE4E0] rounded-md cursor-pointer shrink-0"
+            >
+              {copiedField === 'express' ? (
+                <>
+                  <Check className="w-3 h-3 text-[#16A34A]" />
+                  <span className="text-[#16A34A]">Copiado</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3 h-3" />
+                  <span>Copiar</span>
+                </>
+              )}
+            </button>
+          </div>
+        )}
+
+        {settings.paymentIban && (
+          <div className="flex items-center justify-between gap-2 bg-white border border-[#E9EEEC] rounded-lg px-3 py-2">
+            <div className="min-w-0">
+              <p className="text-[11px] text-[#556960]">
+                IBAN{settings.paymentBankName ? ` · ${settings.paymentBankName}` : ''}
+              </p>
+              <p className="font-mono font-bold text-[#0F1F18] break-all">
+                {settings.paymentIban}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleCopy('iban', settings.paymentIban!)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] border border-[#DDE4E0] rounded-md cursor-pointer shrink-0"
+            >
+              {copiedField === 'iban' ? (
+                <>
+                  <Check className="w-3 h-3 text-[#16A34A]" />
+                  <span className="text-[#16A34A]">Copiado</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3 h-3" />
+                  <span>Copiar</span>
+                </>
+              )}
+            </button>
+          </div>
+        )}
+
+        {settings.paymentAccountHolder && (
+          <p className="text-[11px] text-[#475850]">
+            Titular: <strong className="text-[#0F1F18]">{settings.paymentAccountHolder}</strong>
+          </p>
+        )}
+      </div>
+    </div>
   );
 }

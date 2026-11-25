@@ -6,8 +6,12 @@ import {
   Check,
   Copy,
   ExternalLink,
+  Flame,
+  LayoutList,
+  Lock,
   MapPin,
   MessageCircle,
+  Printer,
   RefreshCw,
   TrendingUp,
 } from 'lucide-react';
@@ -36,7 +40,9 @@ import type {
   RestaurantAnalyticsResponse,
   TableCallRecord,
 } from '../../types/menu.ts';
+import { KitchenBoardView } from './KitchenBoardView.tsx';
 import { PlanUpgradeNotice } from './PlanUpgradeNotice.tsx';
+import { ThermalReceiptPrint } from './ThermalReceiptPrint.tsx';
 
 interface OrdersPanelProps {
   token: string;
@@ -89,6 +95,8 @@ export function OrdersPanel({
   const [loadingGrowth, setLoadingGrowth] = useState(false);
   const [growthBusyId, setGrowthBusyId] = useState<string | null>(null);
   const [copiedReport, setCopiedReport] = useState(false);
+  const [viewMode, setViewMode] = useState<'list' | 'kds'>('list');
+  const [receiptOrder, setReceiptOrder] = useState<OrderRecord | null>(null);
   const lastLiveSignalRef = useRef<string | null>(null);
 
   const loadGrowthPanels = useCallback(async () => {
@@ -128,9 +136,24 @@ export function OrdersPanel({
     analyticsDays,
   ]);
 
+  const safeOrders = Array.isArray(orders) ? orders : [];
+  const completedOrdersCount = safeOrders.filter((o) => o.status === 'COMPLETED').length;
+  const prevCompletedCountRef = useRef<number | null>(null);
+
   useEffect(() => {
     void loadGrowthPanels();
-  }, [loadGrowthPanels, orders]);
+  }, [loadGrowthPanels]);
+
+  useEffect(() => {
+    if (prevCompletedCountRef.current === null) {
+      prevCompletedCountRef.current = completedOrdersCount;
+      return;
+    }
+    if (prevCompletedCountRef.current !== completedOrdersCount) {
+      prevCompletedCountRef.current = completedOrdersCount;
+      void loadGrowthPanels();
+    }
+  }, [completedOrdersCount, loadGrowthPanels]);
 
   useEffect(() => {
     const latestRelevant = notifications.find(
@@ -224,33 +247,72 @@ export function OrdersPanel({
 
   return (
     <section className="space-y-6">
+      <div className={receiptOrder ? 'print:hidden space-y-6' : 'space-y-6'}>
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold text-[#0F1F18]">Pedidos, Mesas e Resumo do Dia</h2>
           <p className="text-xs text-[#556960]">
-            Acompanhe vendas diárias, chamadas de mesa, carimbos de fidelidade e pedidos em tempo real.
+            Acompanhe vendas diárias, chamadas de mesa, cozinha/balcão e talões térmicos em tempo real.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            onRefresh();
-            void loadGrowthPanels();
-          }}
-          disabled={loading || loadingGrowth}
-          className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-[#0B3B2B] bg-white border border-[#DDE4E0] hover:bg-[#F4F6F5] rounded-lg cursor-pointer self-start sm:self-auto"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading || loadingGrowth ? 'animate-spin' : ''}`} />
-          <span>Actualizar</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <div className="inline-flex items-center gap-1 p-1 bg-[#E7ECEA] rounded-lg">
+            <button
+              type="button"
+              onClick={() => setViewMode('list')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer transition-colors ${
+                viewMode === 'list'
+                  ? 'bg-white text-[#0B3B2B] shadow-2xs'
+                  : 'text-[#475850] hover:text-[#0F1F18]'
+              }`}
+            >
+              <LayoutList className="w-3.5 h-3.5" />
+              <span>Vista Lista</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('kds')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer transition-colors ${
+                viewMode === 'kds'
+                  ? 'bg-white text-[#0B3B2B] shadow-2xs'
+                  : 'text-[#475850] hover:text-[#0F1F18]'
+              }`}
+            >
+              {entitlements.kitchenBoardKds ? (
+                <Flame className="w-3.5 h-3.5 text-[#D97706]" />
+              ) : (
+                <Lock className="w-3.5 h-3.5 text-[#D97706]" />
+              )}
+              <span>
+                {entitlements.kitchenBoardKds
+                  ? 'Modo Cozinha / Balcão'
+                  : 'Modo Cozinha · Premium'}
+              </span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              onRefresh();
+              void loadGrowthPanels();
+            }}
+            disabled={loading || loadingGrowth}
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-[#0B3B2B] bg-white border border-[#DDE4E0] hover:bg-[#F4F6F5] rounded-lg cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading || loadingGrowth ? 'animate-spin' : ''}`} />
+            <span>Actualizar</span>
+          </button>
+        </div>
       </div>
 
-      {(!entitlements.tableCalls || !entitlements.financialAnalytics) && (
+      {(!entitlements.tableCalls || !entitlements.financialAnalytics || !entitlements.kitchenBoardKds) &&
+        !(viewMode === 'kds' && !entitlements.kitchenBoardKds) && (
         <PlanUpgradeNotice
           compact
-          title="Chamadas de Mesa, Fecho Diário e Fidelidade"
-          description="Desbloqueie alertas de mesa em tempo real, resumo financeiro no WhatsApp e cartão de fidelidade digital."
+          title="Modo Cozinha (KDS), Talão Térmico, Mesas e Fidelidade"
+          description="Desbloqueie o quadro de cozinha em tempo real, impressão térmica 80mm/58mm, alertas de mesa, resumo financeiro no WhatsApp e fidelidade digital."
           currentPlan={entitlements.plan}
           requiredPlan="PREMIUM"
           onUpgrade={onRequestUpgrade}
@@ -444,7 +506,7 @@ export function OrdersPanel({
       )}
 
       {/* Loyalty Cards Overview */}
-      {canManageOrders && analyticsData && analyticsData.loyaltyConfig.enabled && (
+      {canManageOrders && analyticsData && analyticsData.loyaltyConfig?.enabled && (
         <section
           aria-label="Programa de Fidelidade — Clientes"
           className="bg-white border border-[#DDE4E0] rounded-xl p-5 space-y-3"
@@ -516,33 +578,35 @@ export function OrdersPanel({
         </section>
       )}
 
-      <div className="flex flex-wrap items-center gap-1 p-1 bg-[#E7ECEA] rounded-lg w-fit max-w-full overflow-x-auto">
-        <button
-          type="button"
-          onClick={() => onStatusFilterChange('')}
-          className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-            statusFilter === ''
-              ? 'bg-white text-[#0B3B2B] shadow-xs'
-              : 'text-[#475850] hover:text-[#0F1F18]'
-          }`}
-        >
-          Todos
-        </button>
-        {ALL_STATUSES.map((st) => (
+      {viewMode === 'list' && (
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-[#E7ECEA] rounded-lg w-fit max-w-full overflow-x-auto">
           <button
-            key={st}
             type="button"
-            onClick={() => onStatusFilterChange(st)}
+            onClick={() => onStatusFilterChange('')}
             className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-              statusFilter === st
+              statusFilter === ''
                 ? 'bg-white text-[#0B3B2B] shadow-xs'
                 : 'text-[#475850] hover:text-[#0F1F18]'
             }`}
           >
-            {ORDER_STATUS_META[st].label}
+            Todos
           </button>
-        ))}
-      </div>
+          {ALL_STATUSES.map((st) => (
+            <button
+              key={st}
+              type="button"
+              onClick={() => onStatusFilterChange(st)}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                statusFilter === st
+                  ? 'bg-white text-[#0B3B2B] shadow-xs'
+                  : 'text-[#475850] hover:text-[#0F1F18]'
+              }`}
+            >
+              {ORDER_STATUS_META[st].label}
+            </button>
+          ))}
+        </div>
+      )}
 
       {!canManageOrders ? (
         <div className="bg-white border border-[#DDE4E0] rounded-xl p-8 text-center text-sm text-[#556960]">
@@ -552,16 +616,32 @@ export function OrdersPanel({
         <div className="bg-white border border-[#DDE4E0] rounded-xl p-8 text-sm text-[#556960]">
           A carregar pedidos...
         </div>
-      ) : orders.length === 0 ? (
+      ) : safeOrders.length === 0 ? (
         <div className="bg-white border border-[#DDE4E0] rounded-xl p-10 text-center space-y-2">
           <p className="text-base font-bold text-[#0F1F18]">Nenhum pedido registado</p>
           <p className="text-sm text-[#556960]">
             Quando os clientes finalizarem pedidos pelo cardápio público, os registos aparecem aqui.
           </p>
         </div>
+      ) : viewMode === 'kds' ? (
+        entitlements.kitchenBoardKds ? (
+          <KitchenBoardView
+            orders={safeOrders}
+            restaurantName={restaurantName}
+            busyAction={busyAction}
+            onUpdateOrderStatus={onUpdateOrderStatus}
+            onPrintReceipt={(ord) => setReceiptOrder(ord)}
+          />
+        ) : (
+          <PlanUpgradeNotice
+            feature="kitchenBoardKds"
+            currentPlan={entitlements.plan}
+            onUpgrade={onRequestUpgrade}
+          />
+        )
       ) : (
         <div className="space-y-4">
-          {orders.map((order) => {
+          {safeOrders.map((order) => {
             const meta = ORDER_STATUS_META[order.status];
             const createdLabel = new Date(order.createdAt).toLocaleString('pt-PT', {
               day: '2-digit',
@@ -684,6 +764,26 @@ export function OrdersPanel({
                       ))}
                     </select>
 
+                    {entitlements.kitchenBoardKds ? (
+                      <button
+                        type="button"
+                        onClick={() => setReceiptOrder(order)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] border border-[#DDE4E0] rounded-lg cursor-pointer"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>Talão</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onRequestUpgrade('PREMIUM')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#92400E] bg-[#FFFBEB] hover:bg-[#FEF3C7] border border-[#FDE68A] rounded-lg cursor-pointer"
+                      >
+                        <Lock className="w-3 h-3" />
+                        <span>Talão · Premium</span>
+                      </button>
+                    )}
+
                     {customerWhatsappUrl && (
                       <a
                         href={customerWhatsappUrl}
@@ -731,6 +831,13 @@ export function OrdersPanel({
           })}
         </div>
       )}
+      </div>
+
+      <ThermalReceiptPrint
+        order={receiptOrder}
+        restaurantName={restaurantName}
+        onClose={() => setReceiptOrder(null)}
+      />
     </section>
   );
 }

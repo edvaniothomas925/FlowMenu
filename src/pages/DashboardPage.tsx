@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -26,21 +26,67 @@ import {
 } from 'lucide-react';
 import { ConfirmModal } from '../components/ConfirmModal.tsx';
 import { ImageUploader } from '../components/ImageUploader.tsx';
-import { SuperAdminMenusPanel } from '../components/admin/SuperAdminMenusPanel.tsx';
-import { SuperAdminOrdersPanel } from '../components/admin/SuperAdminOrdersPanel.tsx';
-import { SuperAdminOverviewPanel } from '../components/admin/SuperAdminOverviewPanel.tsx';
-import { SuperAdminSubscriptionsPanel } from '../components/admin/SuperAdminSubscriptionsPanel.tsx';
-import { SuperAdminUsersPanel } from '../components/admin/SuperAdminUsersPanel.tsx';
+import { PWAInstallButton } from '../components/PWAInstallButton.tsx';
 import { BillingAlertBanner } from '../components/dashboard/BillingAlertBanner.tsx';
-import { CategoriesPanel } from '../components/dashboard/CategoriesPanel.tsx';
-import { OrdersPanel } from '../components/dashboard/OrdersPanel.tsx';
 import { OverviewPanel } from '../components/dashboard/OverviewPanel.tsx';
 import type { DashboardSectionKey } from '../components/dashboard/OverviewPanel.tsx';
-import { ProductsPanel } from '../components/dashboard/ProductsPanel.tsx';
 import { PlanUpgradeNotice } from '../components/dashboard/PlanUpgradeNotice.tsx';
-import { QrCodePanel } from '../components/dashboard/QrCodePanel.tsx';
-import { SubscriptionStatusPanel } from '../components/dashboard/SubscriptionStatusPanel.tsx';
-import { ThemePanel } from '../components/dashboard/ThemePanel.tsx';
+
+const SuperAdminMenusPanel = lazy(() =>
+  import('../components/admin/SuperAdminMenusPanel.tsx').then((m) => ({
+    default: m.SuperAdminMenusPanel,
+  })),
+);
+const SuperAdminOrdersPanel = lazy(() =>
+  import('../components/admin/SuperAdminOrdersPanel.tsx').then((m) => ({
+    default: m.SuperAdminOrdersPanel,
+  })),
+);
+const SuperAdminOverviewPanel = lazy(() =>
+  import('../components/admin/SuperAdminOverviewPanel.tsx').then((m) => ({
+    default: m.SuperAdminOverviewPanel,
+  })),
+);
+const SuperAdminSubscriptionsPanel = lazy(() =>
+  import('../components/admin/SuperAdminSubscriptionsPanel.tsx').then((m) => ({
+    default: m.SuperAdminSubscriptionsPanel,
+  })),
+);
+const SuperAdminUsersPanel = lazy(() =>
+  import('../components/admin/SuperAdminUsersPanel.tsx').then((m) => ({
+    default: m.SuperAdminUsersPanel,
+  })),
+);
+const CategoriesPanel = lazy(() =>
+  import('../components/dashboard/CategoriesPanel.tsx').then((m) => ({
+    default: m.CategoriesPanel,
+  })),
+);
+const OrdersPanel = lazy(() =>
+  import('../components/dashboard/OrdersPanel.tsx').then((m) => ({
+    default: m.OrdersPanel,
+  })),
+);
+const ProductsPanel = lazy(() =>
+  import('../components/dashboard/ProductsPanel.tsx').then((m) => ({
+    default: m.ProductsPanel,
+  })),
+);
+const QrCodePanel = lazy(() =>
+  import('../components/dashboard/QrCodePanel.tsx').then((m) => ({
+    default: m.QrCodePanel,
+  })),
+);
+const SubscriptionStatusPanel = lazy(() =>
+  import('../components/dashboard/SubscriptionStatusPanel.tsx').then((m) => ({
+    default: m.SubscriptionStatusPanel,
+  })),
+);
+const ThemePanel = lazy(() =>
+  import('../components/dashboard/ThemePanel.tsx').then((m) => ({
+    default: m.ThemePanel,
+  })),
+);
 import { useAuth } from '../context/AuthContext.tsx';
 import {
   ApiError,
@@ -73,6 +119,7 @@ import {
   postAddMembership,
   postAdminCreatePayment,
   postAdminCreateSubscription,
+  postApplyMenuTemplate,
   postCreateCategory,
   postCreateProduct,
   postCreateRestaurant,
@@ -90,6 +137,7 @@ import type {
   PlanTierId,
   SubscriptionStatusId,
 } from '../shared/health.ts';
+import type { MenuTemplateId } from '../shared/menuTemplates.ts';
 import type { OrderStatusValue } from '../shared/order.ts';
 import { NOTIFICATION_CATEGORY_META } from '../shared/notifications.ts';
 import { getPlanEntitlements, resolveEffectivePlan } from '../shared/planFeatures.ts';
@@ -267,6 +315,10 @@ export function DashboardPage() {
   const [editLoyaltyEnabled, setEditLoyaltyEnabled] = useState(false);
   const [editLoyaltyTargetOrders, setEditLoyaltyTargetOrders] = useState('8');
   const [editLoyaltyRewardText, setEditLoyaltyRewardText] = useState('');
+  const [editPaymentBankName, setEditPaymentBankName] = useState('');
+  const [editPaymentIban, setEditPaymentIban] = useState('');
+  const [editPaymentAccountHolder, setEditPaymentAccountHolder] = useState('');
+  const [editPaymentExpressPhone, setEditPaymentExpressPhone] = useState('');
   const [detectingGps, setDetectingGps] = useState(false);
 
   const [memberEmail, setMemberEmail] = useState('');
@@ -448,6 +500,10 @@ export function DashboardPage() {
       String(selectedRestaurant.settings?.loyaltyTargetOrders ?? 8),
     );
     setEditLoyaltyRewardText(selectedRestaurant.settings?.loyaltyRewardText ?? '');
+    setEditPaymentBankName(selectedRestaurant.settings?.paymentBankName ?? '');
+    setEditPaymentIban(selectedRestaurant.settings?.paymentIban ?? '');
+    setEditPaymentAccountHolder(selectedRestaurant.settings?.paymentAccountHolder ?? '');
+    setEditPaymentExpressPhone(selectedRestaurant.settings?.paymentExpressPhone ?? '');
   }, [selectedRestaurant]);
 
   const loadMenusAndCategories = useCallback(async () => {
@@ -498,12 +554,16 @@ export function DashboardPage() {
   }, [token, selectedRestaurant, productSearch, productCategoryFilter, productAvailableFilter]);
 
   useEffect(() => {
-    void loadMenusAndCategories();
-  }, [loadMenusAndCategories]);
+    if (!section.startsWith('admin_')) {
+      void loadMenusAndCategories();
+    }
+  }, [section, loadMenusAndCategories]);
 
   useEffect(() => {
-    void loadProducts();
-  }, [loadProducts]);
+    if (!section.startsWith('admin_')) {
+      void loadProducts();
+    }
+  }, [section, loadProducts]);
 
   const loadMemberships = useCallback(async () => {
     if (!token || !selectedRestaurant) {
@@ -543,7 +603,7 @@ export function DashboardPage() {
     setLoadingOrders(true);
     try {
       const res = await fetchOrders(token, selectedRestaurant.id, orderStatusFilter);
-      setOrders(res.orders);
+      setOrders(Array.isArray(res.orders) ? res.orders : []);
     } catch (err: unknown) {
       setFeedback({
         type: 'error',
@@ -943,6 +1003,18 @@ export function DashboardPage() {
       loyaltyEnabled: entitlements.loyaltyProgram ? editLoyaltyEnabled : false,
       loyaltyTargetOrders: Number.isFinite(parsedLoyaltyTarget) ? parsedLoyaltyTarget : 8,
       loyaltyRewardText: editLoyaltyRewardText.trim() || null,
+      paymentBankName: entitlements.paymentCoordinates
+        ? editPaymentBankName.trim() || null
+        : (selectedRestaurant.settings?.paymentBankName ?? null),
+      paymentIban: entitlements.paymentCoordinates
+        ? editPaymentIban.trim() || null
+        : (selectedRestaurant.settings?.paymentIban ?? null),
+      paymentAccountHolder: entitlements.paymentCoordinates
+        ? editPaymentAccountHolder.trim() || null
+        : (selectedRestaurant.settings?.paymentAccountHolder ?? null),
+      paymentExpressPhone: entitlements.paymentCoordinates
+        ? editPaymentExpressPhone.trim() || null
+        : (selectedRestaurant.settings?.paymentExpressPhone ?? null),
     });
 
     if (!parsed.success) {
@@ -963,6 +1035,35 @@ export function DashboardPage() {
         type: 'error',
         text: err instanceof ApiError ? err.message : 'Erro ao actualizar estabelecimento.',
       });
+    } finally {
+      setBusyAction(false);
+    }
+  }
+
+  async function handleApplyMenuTemplate(
+    templateId: MenuTemplateId,
+    publishMenu: boolean,
+  ): Promise<boolean> {
+    if (!token || !selectedRestaurant) return false;
+    setBusyAction(true);
+    setFeedback(null);
+    try {
+      const res = await postApplyMenuTemplate(token, selectedRestaurant.id, {
+        templateId,
+        publishMenu,
+      });
+      await Promise.all([loadMenusAndCategories(), loadProducts(), loadRestaurants()]);
+      setFeedback({
+        type: 'success',
+        text: `Modelo "${res.templateName}" importado: ${res.createdCategories} categorias e ${res.createdProducts} produtos criados.`,
+      });
+      return true;
+    } catch (err: unknown) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof ApiError ? err.message : 'Erro ao importar modelo de cardápio.',
+      });
+      return false;
     } finally {
       setBusyAction(false);
     }
@@ -1731,6 +1832,11 @@ export function DashboardPage() {
               {user.globalRole === 'SUPER_ADMIN' ? 'SUPER ADMIN' : 'CONTA RESTAURANTE'}
             </p>
           </div>
+          <PWAInstallButton
+            variant="contrast"
+            label="Instalar Painel"
+            className="w-full py-2 text-xs"
+          />
           <button
             type="button"
             onClick={() => {
@@ -2113,186 +2219,198 @@ export function DashboardPage() {
             </section>
           )}
 
-          {section === 'admin_overview' && isSuperAdmin && (
-            <SuperAdminOverviewPanel
-              overview={adminOverview}
-              loading={loadingAdminOverview}
-              onRefresh={() => void loadAdminOverview()}
-              onNavigateTab={(tab) => setSection(tab)}
-            />
-          )}
+          <Suspense
+            fallback={
+              <div className="bg-white border border-[#DDE4E0] rounded-xl p-8 text-sm text-[#556960]">
+                A carregar painel...
+              </div>
+            }
+          >
+            {section === 'admin_overview' && isSuperAdmin && (
+              <SuperAdminOverviewPanel
+                overview={adminOverview}
+                loading={loadingAdminOverview}
+                onRefresh={() => void loadAdminOverview()}
+                onNavigateTab={(tab) => setSection(tab)}
+              />
+            )}
 
-          {section === 'admin_users' && isSuperAdmin && (
-            <SuperAdminUsersPanel
-              currentUserId={user.id}
-              users={adminUsers}
-              loading={loadingAdminUsers}
-              busyAction={busyAction}
-              search={adminUserSearch}
-              roleFilter={adminUserRoleFilter}
-              onSearchChange={setAdminUserSearch}
-              onRoleFilterChange={setAdminUserRoleFilter}
-              onToggleUserActive={handleToggleAdminUserActive}
-            />
-          )}
+            {section === 'admin_users' && isSuperAdmin && (
+              <SuperAdminUsersPanel
+                currentUserId={user.id}
+                users={adminUsers}
+                loading={loadingAdminUsers}
+                busyAction={busyAction}
+                search={adminUserSearch}
+                roleFilter={adminUserRoleFilter}
+                onSearchChange={setAdminUserSearch}
+                onRoleFilterChange={setAdminUserRoleFilter}
+                onToggleUserActive={handleToggleAdminUserActive}
+              />
+            )}
 
-          {section === 'admin_menus' && isSuperAdmin && (
-            <SuperAdminMenusPanel
-              menus={adminMenus}
-              loading={loadingAdminMenus}
-              onManageRestaurant={(restId) => {
-                setSelectedId(restId);
-                setSection('overview');
-              }}
-            />
-          )}
+            {section === 'admin_menus' && isSuperAdmin && (
+              <SuperAdminMenusPanel
+                menus={adminMenus}
+                loading={loadingAdminMenus}
+                onManageRestaurant={(restId) => {
+                  setSelectedId(restId);
+                  setSection('overview');
+                }}
+              />
+            )}
 
-          {section === 'admin_subscriptions' && isSuperAdmin && (
-            <SuperAdminSubscriptionsPanel
-              restaurants={restaurants}
-              subscriptions={adminSubscriptions}
-              payments={adminPayments}
-              renewalRequests={adminRenewalRequests}
-              loading={loadingAdminBilling}
-              busyAction={busyAction}
-              onCreateSubscription={handleAdminCreateSubscription}
-              onUpdateSubscription={handleAdminUpdateSubscription}
-              onCreatePayment={handleAdminCreatePayment}
-              onReviewRenewalRequest={handleAdminReviewRenewalRequest}
-              onToggleSponsor={handleAdminToggleSponsor}
-            />
-          )}
+            {section === 'admin_subscriptions' && isSuperAdmin && (
+              <SuperAdminSubscriptionsPanel
+                restaurants={restaurants}
+                subscriptions={adminSubscriptions}
+                payments={adminPayments}
+                renewalRequests={adminRenewalRequests}
+                loading={loadingAdminBilling}
+                busyAction={busyAction}
+                onCreateSubscription={handleAdminCreateSubscription}
+                onUpdateSubscription={handleAdminUpdateSubscription}
+                onCreatePayment={handleAdminCreatePayment}
+                onReviewRenewalRequest={handleAdminReviewRenewalRequest}
+                onToggleSponsor={handleAdminToggleSponsor}
+              />
+            )}
 
-          {section === 'admin_orders' && isSuperAdmin && (
-            <SuperAdminOrdersPanel
-              orders={adminOrders}
-              loading={loadingAdminOrders}
-              statusFilter={adminOrderStatusFilter}
-              onStatusFilterChange={setAdminOrderStatusFilter}
-              onRefresh={() => void loadAdminOrders()}
-            />
-          )}
+            {section === 'admin_orders' && isSuperAdmin && (
+              <SuperAdminOrdersPanel
+                orders={adminOrders}
+                loading={loadingAdminOrders}
+                statusFilter={adminOrderStatusFilter}
+                onStatusFilterChange={setAdminOrderStatusFilter}
+                onRefresh={() => void loadAdminOrders()}
+              />
+            )}
 
-          {section === 'overview' && selectedRestaurant && (
-            <OverviewPanel
-              restaurant={selectedRestaurant}
-              menu={primaryMenu}
-              categories={categories}
-              products={products}
-              entitlements={entitlements}
-              canAdmin={canAdminSelected}
-              busyAction={busyAction}
-              onTogglePublish={handleToggleMenuPublish}
-              onToggleOpenNow={handleToggleOpenNow}
-              onNavigateSection={(next) => setSection(next)}
-              onRequestUpgrade={handleRequestUpgrade}
-            />
-          )}
+            {section === 'overview' && selectedRestaurant && (
+              <OverviewPanel
+                restaurant={selectedRestaurant}
+                menu={primaryMenu}
+                categories={categories}
+                products={products}
+                entitlements={entitlements}
+                canAdmin={canAdminSelected}
+                busyAction={busyAction}
+                onTogglePublish={handleToggleMenuPublish}
+                onToggleOpenNow={handleToggleOpenNow}
+                onApplyTemplate={handleApplyMenuTemplate}
+                onNavigateSection={(next) => setSection(next)}
+                onRequestUpgrade={handleRequestUpgrade}
+              />
+            )}
 
-          {section === 'billing' && selectedRestaurant && token && (
-            <SubscriptionStatusPanel
-              token={token}
-              restaurantId={selectedRestaurant.id}
-              restaurantName={selectedRestaurant.name}
-              restaurantSlug={selectedRestaurant.slug}
-              restaurantStatus={selectedRestaurant.status}
-              subscription={restaurantSub}
-              billingStatus={restaurantBillingStatus ?? selectedBillingStatus ?? undefined}
-              preferredPlan={preferredUpgradePlan}
-              billingInfo={billingInfo}
-              loading={loadingRestaurantSub}
-              onNotify={(type, text) => setFeedback({ type, text })}
-            />
-          )}
+            {section === 'billing' && selectedRestaurant && token && (
+              <SubscriptionStatusPanel
+                token={token}
+                restaurantId={selectedRestaurant.id}
+                restaurantName={selectedRestaurant.name}
+                restaurantSlug={selectedRestaurant.slug}
+                restaurantStatus={selectedRestaurant.status}
+                subscription={restaurantSub}
+                billingStatus={restaurantBillingStatus ?? selectedBillingStatus ?? undefined}
+                preferredPlan={preferredUpgradePlan}
+                billingInfo={billingInfo}
+                loading={loadingRestaurantSub}
+                onNotify={(type, text) => setFeedback({ type, text })}
+              />
+            )}
 
-          {section === 'orders' && selectedRestaurant && token && (
-            <OrdersPanel
-              token={token}
-              restaurantId={selectedRestaurant.id}
-              restaurantName={selectedRestaurant.name}
-              whatsappNumber={selectedRestaurant.settings?.whatsappNumber}
-              entitlements={entitlements}
-              orders={orders}
-              loading={loadingOrders}
-              canManageOrders={canManageOrdersSelected}
-              busyAction={busyAction}
-              statusFilter={orderStatusFilter}
-              onStatusFilterChange={setOrderStatusFilter}
-              onRefresh={() => void loadOrders()}
-              onUpdateOrderStatus={handleUpdateOrderStatus}
-              onRequestUpgrade={handleRequestUpgrade}
-              onNotify={(type, text) => setFeedback({ type, text })}
-            />
-          )}
+            {section === 'orders' && selectedRestaurant && token && (
+              <OrdersPanel
+                token={token}
+                restaurantId={selectedRestaurant.id}
+                restaurantName={selectedRestaurant.name}
+                whatsappNumber={selectedRestaurant.settings?.whatsappNumber}
+                entitlements={entitlements}
+                orders={orders}
+                loading={loadingOrders}
+                canManageOrders={canManageOrdersSelected}
+                busyAction={busyAction}
+                statusFilter={orderStatusFilter}
+                onStatusFilterChange={setOrderStatusFilter}
+                onRefresh={() => void loadOrders()}
+                onUpdateOrderStatus={handleUpdateOrderStatus}
+                onRequestUpgrade={handleRequestUpgrade}
+                onNotify={(type, text) => setFeedback({ type, text })}
+              />
+            )}
 
-          {section === 'theme' && selectedRestaurant && (
-            <ThemePanel
-              restaurant={selectedRestaurant}
-              theme={theme}
-              entitlements={entitlements}
-              loading={loadingTheme}
-              canAdmin={canAdminSelected}
-              busyAction={busyAction}
-              onSaveTheme={handleSaveTheme}
-              onValidationError={(msg) => setFeedback({ type: 'error', text: msg })}
-              onRequestUpgrade={handleRequestUpgrade}
-            />
-          )}
+            {section === 'theme' && selectedRestaurant && (
+              <ThemePanel
+                restaurant={selectedRestaurant}
+                theme={theme}
+                entitlements={entitlements}
+                loading={loadingTheme}
+                canAdmin={canAdminSelected}
+                busyAction={busyAction}
+                onSaveTheme={handleSaveTheme}
+                onValidationError={(msg) => setFeedback({ type: 'error', text: msg })}
+                onRequestUpgrade={handleRequestUpgrade}
+              />
+            )}
 
-          {section === 'qrcode' && selectedRestaurant && (
-            <QrCodePanel
-              restaurant={selectedRestaurant}
-              menu={primaryMenu}
-              entitlements={entitlements}
-              onNavigateOverview={() => setSection('overview')}
-              onRequestUpgrade={handleRequestUpgrade}
-            />
-          )}
+            {section === 'qrcode' && selectedRestaurant && (
+              <QrCodePanel
+                restaurant={selectedRestaurant}
+                menu={primaryMenu}
+                entitlements={entitlements}
+                onNavigateOverview={() => setSection('overview')}
+                onRequestUpgrade={handleRequestUpgrade}
+              />
+            )}
 
-          {section === 'categories' && selectedRestaurant && (
-            <CategoriesPanel
-              restaurantId={selectedRestaurant.id}
-              categories={categories}
-              loading={loadingCategories}
-              canAdmin={canAdminSelected}
-              busyAction={busyAction}
-              onCreateCategory={handleCreateCategory}
-              onUpdateCategory={handleUpdateCategory}
-              onMoveCategory={handleMoveCategory}
-              onRequestDeleteCategory={(cat) => setConfirmState({ kind: 'delete_category', category: cat })}
-              onValidationError={(msg) => setFeedback({ type: 'error', text: msg })}
-            />
-          )}
+            {section === 'categories' && selectedRestaurant && (
+              <CategoriesPanel
+                restaurantId={selectedRestaurant.id}
+                categories={categories}
+                entitlements={entitlements}
+                loading={loadingCategories}
+                canAdmin={canAdminSelected}
+                busyAction={busyAction}
+                onCreateCategory={handleCreateCategory}
+                onUpdateCategory={handleUpdateCategory}
+                onMoveCategory={handleMoveCategory}
+                onRequestDeleteCategory={(cat) => setConfirmState({ kind: 'delete_category', category: cat })}
+                onApplyTemplate={handleApplyMenuTemplate}
+                onRequestUpgrade={handleRequestUpgrade}
+                onValidationError={(msg) => setFeedback({ type: 'error', text: msg })}
+              />
+            )}
 
-          {section === 'products' && selectedRestaurant && token && (
-            <ProductsPanel
-              token={token}
-              restaurantId={selectedRestaurant.id}
-              restaurantName={selectedRestaurant.name}
-              restaurantSlug={selectedRestaurant.slug}
-              primaryColor={theme?.primaryColor ?? '#0B3B2B'}
-              accentColor={theme?.accentColor ?? '#16A34A'}
-              categories={categories}
-              products={products}
-              entitlements={entitlements}
-              loading={loadingProducts}
-              canAdmin={canAdminSelected}
-              canToggleAvailability={canToggleAvailabilitySelected}
-              busyAction={busyAction}
-              searchQuery={productSearch}
-              categoryFilter={productCategoryFilter}
-              availableFilter={productAvailableFilter}
-              onSearchChange={setProductSearch}
-              onCategoryFilterChange={setProductCategoryFilter}
-              onAvailableFilterChange={setProductAvailableFilter}
-              onCreateProduct={handleCreateProduct}
-              onUpdateProduct={handleUpdateProduct}
-              onRequestDeleteProduct={(prod) => setConfirmState({ kind: 'delete_product', product: prod })}
-              onNavigateCategories={() => setSection('categories')}
-              onValidationError={(msg) => setFeedback({ type: 'error', text: msg })}
-              onRequestUpgrade={handleRequestUpgrade}
-            />
-          )}
+            {section === 'products' && selectedRestaurant && token && (
+              <ProductsPanel
+                token={token}
+                restaurantId={selectedRestaurant.id}
+                restaurantName={selectedRestaurant.name}
+                restaurantSlug={selectedRestaurant.slug}
+                primaryColor={theme?.primaryColor ?? '#0B3B2B'}
+                accentColor={theme?.accentColor ?? '#16A34A'}
+                categories={categories}
+                products={products}
+                entitlements={entitlements}
+                loading={loadingProducts}
+                canAdmin={canAdminSelected}
+                canToggleAvailability={canToggleAvailabilitySelected}
+                busyAction={busyAction}
+                searchQuery={productSearch}
+                categoryFilter={productCategoryFilter}
+                availableFilter={productAvailableFilter}
+                onSearchChange={setProductSearch}
+                onCategoryFilterChange={setProductCategoryFilter}
+                onAvailableFilterChange={setProductAvailableFilter}
+                onCreateProduct={handleCreateProduct}
+                onUpdateProduct={handleUpdateProduct}
+                onRequestDeleteProduct={(prod) => setConfirmState({ kind: 'delete_product', product: prod })}
+                onNavigateCategories={() => setSection('categories')}
+                onValidationError={(msg) => setFeedback({ type: 'error', text: msg })}
+                onRequestUpgrade={handleRequestUpgrade}
+              />
+            )}
+          </Suspense>
 
           {section === 'restaurants' && (
             <section className="space-y-4">
@@ -2831,6 +2949,94 @@ export function DashboardPage() {
                     <PlanUpgradeNotice
                       compact
                       feature="loyaltyProgram"
+                      currentPlan={entitlements.plan}
+                      onUpgrade={handleRequestUpgrade}
+                    />
+                  </div>
+                )}
+
+                {entitlements.paymentCoordinates ? (
+                  <div className="sm:col-span-2 bg-[#F8FAF9] border border-[#E9EEEC] rounded-xl p-4 space-y-3">
+                    <div>
+                      <p className="text-xs font-bold text-[#0F1F18]">
+                        Coordenadas de Pagamento para Clientes (Multicaixa Express / IBAN)
+                      </p>
+                      <p className="text-[11px] text-[#556960]">
+                        Opcional: quando preenchidos, os clientes vêem estes dados para pagar ao finalizar o pedido ou ao pedir a conta na mesa.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <label htmlFor="edit-pay-express" className="block text-xs font-semibold text-[#2A3B33]">
+                          Telemóvel Multicaixa Express
+                        </label>
+                        <input
+                          id="edit-pay-express"
+                          type="text"
+                          maxLength={40}
+                          disabled={!canAdminSelected}
+                          value={editPaymentExpressPhone}
+                          onChange={(e) => setEditPaymentExpressPhone(e.target.value)}
+                          placeholder="+244 923 000 000"
+                          className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <label htmlFor="edit-pay-iban" className="block text-xs font-semibold text-[#2A3B33]">
+                          IBAN do Restaurante
+                        </label>
+                        <input
+                          id="edit-pay-iban"
+                          type="text"
+                          maxLength={50}
+                          disabled={!canAdminSelected}
+                          value={editPaymentIban}
+                          onChange={(e) => setEditPaymentIban(e.target.value)}
+                          placeholder="AO06 0040 0000 ..."
+                          className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <label htmlFor="edit-pay-bank" className="block text-xs font-semibold text-[#2A3B33]">
+                          Banco (opcional)
+                        </label>
+                        <input
+                          id="edit-pay-bank"
+                          type="text"
+                          maxLength={80}
+                          disabled={!canAdminSelected}
+                          value={editPaymentBankName}
+                          onChange={(e) => setEditPaymentBankName(e.target.value)}
+                          placeholder="Ex.: BAI, BFA, Atlântico"
+                          className="w-full px-3 py-2 text-xs bg-white border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <label htmlFor="edit-pay-holder" className="block text-xs font-semibold text-[#2A3B33]">
+                          Titular da Conta (opcional)
+                        </label>
+                        <input
+                          id="edit-pay-holder"
+                          type="text"
+                          maxLength={120}
+                          disabled={!canAdminSelected}
+                          value={editPaymentAccountHolder}
+                          onChange={(e) => setEditPaymentAccountHolder(e.target.value)}
+                          placeholder="Nome do restaurante ou proprietário"
+                          className="w-full px-3 py-2 text-xs bg-white border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="sm:col-span-2">
+                    <PlanUpgradeNotice
+                      compact
+                      feature="paymentCoordinates"
                       currentPlan={entitlements.plan}
                       onUpgrade={handleRequestUpgrade}
                     />

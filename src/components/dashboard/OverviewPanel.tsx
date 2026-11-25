@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
@@ -14,14 +15,18 @@ import {
   Rocket,
   Settings,
   ShoppingBag,
+  Sparkles,
   Users,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { PLAN_LABELS, formatKz } from '../../shared/health.ts';
 import type { PlanTierId } from '../../shared/health.ts';
+import type { MenuTemplateId } from '../../shared/menuTemplates.ts';
 import type { PlanEntitlements } from '../../shared/planFeatures.ts';
 import type { RestaurantSummary } from '../../types/auth.ts';
 import type { CategoryRecord, MenuRecord, ProductRecord } from '../../types/menu.ts';
+import { MenuTemplateSelector } from './MenuTemplateSelector.tsx';
+import { PlanUpgradeNotice } from './PlanUpgradeNotice.tsx';
 
 export type DashboardSectionKey =
   | 'overview'
@@ -50,6 +55,7 @@ interface OverviewPanelProps {
   busyAction: boolean;
   onTogglePublish: (menu: MenuRecord) => Promise<void>;
   onToggleOpenNow: (nextOpen: boolean) => Promise<void>;
+  onApplyTemplate?: (templateId: MenuTemplateId, publishMenu: boolean) => Promise<boolean>;
   onNavigateSection: (section: DashboardSectionKey) => void;
   onRequestUpgrade: (targetPlan: PlanTierId) => void;
 }
@@ -64,9 +70,11 @@ export function OverviewPanel({
   busyAction,
   onTogglePublish,
   onToggleOpenNow,
+  onApplyTemplate,
   onNavigateSection,
   onRequestUpgrade,
 }: OverviewPanelProps) {
+  const [showTemplatesExpanded, setShowTemplatesExpanded] = useState(false);
   const totalCategories = categories.length;
   const activeCategories = categories.filter((c) => c.isActive).length;
   const totalProducts = products.length;
@@ -386,6 +394,56 @@ export function OverviewPanel({
           ))}
         </div>
       </div>
+
+      {/* 1-Click Angolan Menu Templates */}
+      {canAdmin && onApplyTemplate && !isSuspended && (
+        !entitlements.menuTemplates ? (
+          <PlanUpgradeNotice
+            compact
+            feature="menuTemplates"
+            currentPlan={entitlements.plan}
+            onUpgrade={onRequestUpgrade}
+          />
+        ) : totalCategories === 0 || totalProducts === 0 || showTemplatesExpanded ? (
+          <div className="space-y-2">
+            {(totalCategories > 0 && totalProducts > 0) && (
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setShowTemplatesExpanded(false)}
+                  className="text-xs font-semibold text-[#556960] hover:text-[#0F1F18] cursor-pointer"
+                >
+                  Ocultar modelos prontos
+                </button>
+              </div>
+            )}
+            <MenuTemplateSelector
+              busyAction={busyAction}
+              onApplyTemplate={async (templateId, publishMenu) => {
+                const ok = await onApplyTemplate(templateId, publishMenu);
+                if (ok) setShowTemplatesExpanded(false);
+                return ok;
+              }}
+            />
+          </div>
+        ) : (
+          <div className="bg-white border border-[#DDE4E0] rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-xs text-[#475850]">
+              <Sparkles className="w-4 h-4 text-[#16A34A] shrink-0" />
+              <span>
+                Precisa de adicionar rapidamente mais categorias ou pratos típicos angolanos?
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowTemplatesExpanded(true)}
+              className="px-3 py-1.5 text-xs font-semibold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] border border-[#DDE4E0] rounded-lg cursor-pointer"
+            >
+              Ver Cardápios Modelo
+            </button>
+          </div>
+        )
+      )}
 
       <div className="space-y-3">
         <h3 className="text-sm font-bold text-[#0F1F18]">Atalhos de Gestão</h3>

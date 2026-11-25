@@ -20,11 +20,32 @@ export function isSafeHttpUrl(value: string): boolean {
   }
 }
 
+const SAFE_IMAGE_DATA_URL_REGEX = /^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+export const MAX_PROOF_DATA_URL_LENGTH = 450_000;
+
+export function isSafeProofImageOrUrl(value: string): boolean {
+  if (value.startsWith('data:')) {
+    return value.length <= MAX_PROOF_DATA_URL_LENGTH && SAFE_IMAGE_DATA_URL_REGEX.test(value);
+  }
+  return value.length <= 500 && isSafeHttpUrl(value);
+}
+
 export const safeOptionalUrlSchema = z
   .string()
   .trim()
   .max(500, 'O endereço URL é demasiado longo.')
   .refine((val) => val === '' || isSafeHttpUrl(val), 'URL inválido. Utilize https:// ou http://.')
+  .nullable()
+  .optional();
+
+export const safeProofOrUrlSchema = z
+  .string()
+  .trim()
+  .max(MAX_PROOF_DATA_URL_LENGTH, 'A imagem do comprovativo é demasiado grande. Reduza ou envie URL.')
+  .refine(
+    (val) => val === '' || isSafeProofImageOrUrl(val),
+    'Comprovativo inválido. Utilize uma imagem JPG/PNG/WebP ou um link https://.',
+  )
   .nullable()
   .optional();
 
@@ -130,6 +151,15 @@ export const updateRestaurantSchema = z.object({
     .max(30, 'Máximo 30 pedidos para fidelidade.')
     .optional(),
   loyaltyRewardText: z.string().trim().max(160, 'Texto da recompensa demasiado longo.').nullable().optional(),
+  paymentBankName: z.string().trim().max(80, 'Nome do banco demasiado longo.').nullable().optional(),
+  paymentIban: z.string().trim().max(50, 'IBAN demasiado longo.').nullable().optional(),
+  paymentAccountHolder: z.string().trim().max(120, 'Nome do titular demasiado longo.').nullable().optional(),
+  paymentExpressPhone: z.string().trim().max(30, 'Número Multicaixa Express demasiado longo.').nullable().optional(),
+});
+
+export const applyMenuTemplateSchema = z.object({
+  templateId: z.enum(['CHURRASQUEIRA', 'HAMBURGUERIA', 'PASTELARIA', 'BAR_LOUNGE']),
+  publishMenu: z.boolean().optional(),
 });
 
 export const updateRestaurantStatusSchema = z.object({
@@ -237,7 +267,7 @@ export const updateMenuSchema = z.object({
 
 export const cloudinarySignatureRequestSchema = z.object({
   restaurantId: z.string().uuid('Restaurante inválido.'),
-  assetType: z.enum(['product', 'logo', 'cover']),
+  assetType: z.enum(['product', 'logo', 'cover', 'proof']),
 });
 
 export const hexColorSchema = z
@@ -374,7 +404,7 @@ export const createRenewalRequestSchema = z.object({
     .trim()
     .min(3, 'Introduza a referência ou número do comprovativo (mín. 3 caracteres).')
     .max(120),
-  proofUrl: safeOptionalUrlSchema,
+  proofUrl: safeProofOrUrlSchema,
   notes: z.string().trim().max(300).nullable().optional(),
 });
 

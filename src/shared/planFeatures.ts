@@ -10,9 +10,12 @@ export type PlanFeatureKey =
   | 'promoPricing'
   | 'productOptions'
   | 'storyPoster9x16'
+  | 'menuTemplates'
+  | 'paymentCoordinates'
   | 'tableQrIndividual'
   | 'tableQrBatch'
   | 'tableCalls'
+  | 'kitchenBoardKds'
   | 'financialAnalytics'
   | 'loyaltyProgram'
   | 'prioritySupport';
@@ -28,9 +31,12 @@ export interface PlanEntitlements {
   promoPricing: boolean;
   productOptions: boolean;
   storyPoster9x16: boolean;
+  menuTemplates: boolean;
+  paymentCoordinates: boolean;
   tableQrIndividual: boolean;
   tableQrBatch: boolean;
   tableCalls: boolean;
+  kitchenBoardKds: boolean;
   financialAnalytics: boolean;
   loyaltyProgram: boolean;
   prioritySupport: boolean;
@@ -100,6 +106,18 @@ export const PLAN_FEATURE_META: Record<PlanFeatureKey, PlanFeatureMetadata> = {
     description: 'Crie imagens prontas em alta resolução para publicar promoções no WhatsApp Status e Instagram.',
     requiredPlan: 'PRO',
   },
+  menuTemplates: {
+    key: 'menuTemplates',
+    title: 'Cardápios Modelo Angolanos (1 Clique)',
+    description: 'Importe categorias e pratos típicos já estruturados em Kwanzas em segundos para começar mais rápido.',
+    requiredPlan: 'PRO',
+  },
+  paymentCoordinates: {
+    key: 'paymentCoordinates',
+    title: 'Dados de Pagamento Express e IBAN no Cardápio',
+    description: 'Mostre o seu número Multicaixa Express e IBAN directamente ao cliente após o pedido ou pedido de conta.',
+    requiredPlan: 'PRO',
+  },
   tableQrIndividual: {
     key: 'tableQrIndividual',
     title: 'QR Code por Mesa (?mesa=)',
@@ -116,6 +134,12 @@ export const PLAN_FEATURE_META: Record<PlanFeatureKey, PlanFeatureMetadata> = {
     key: 'tableCalls',
     title: 'Chamadas de Mesa em Tempo Real',
     description: 'Receba alertas instantâneos de clientes a chamar o empregado ou a pedir a conta.',
+    requiredPlan: 'PREMIUM',
+  },
+  kitchenBoardKds: {
+    key: 'kitchenBoardKds',
+    title: 'Modo Cozinha / Balcão (KDS) & Talão Térmico',
+    description: 'Painel de preparação em tempo real por colunas com cronómetro de atraso e impressão térmica 80mm/58mm.',
     requiredPlan: 'PREMIUM',
   },
   financialAnalytics: {
@@ -150,9 +174,12 @@ export const PLAN_ENTITLEMENTS_MAP: Record<PlanTierId, PlanEntitlements> = {
     promoPricing: false,
     productOptions: false,
     storyPoster9x16: false,
+    menuTemplates: false,
+    paymentCoordinates: false,
     tableQrIndividual: false,
     tableQrBatch: false,
     tableCalls: false,
+    kitchenBoardKds: false,
     financialAnalytics: false,
     loyaltyProgram: false,
     prioritySupport: false,
@@ -168,9 +195,12 @@ export const PLAN_ENTITLEMENTS_MAP: Record<PlanTierId, PlanEntitlements> = {
     promoPricing: true,
     productOptions: true,
     storyPoster9x16: true,
+    menuTemplates: true,
+    paymentCoordinates: true,
     tableQrIndividual: true,
     tableQrBatch: false,
     tableCalls: false,
+    kitchenBoardKds: false,
     financialAnalytics: false,
     loyaltyProgram: false,
     prioritySupport: false,
@@ -186,9 +216,12 @@ export const PLAN_ENTITLEMENTS_MAP: Record<PlanTierId, PlanEntitlements> = {
     promoPricing: true,
     productOptions: true,
     storyPoster9x16: true,
+    menuTemplates: true,
+    paymentCoordinates: true,
     tableQrIndividual: true,
     tableQrBatch: true,
     tableCalls: true,
+    kitchenBoardKds: true,
     financialAnalytics: true,
     loyaltyProgram: true,
     prioritySupport: true,

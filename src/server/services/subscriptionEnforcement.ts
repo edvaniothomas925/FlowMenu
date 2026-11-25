@@ -93,6 +93,83 @@ export async function syncExpiredSubscriptions(
   return expiredIds.length;
 }
 
+export interface LoadedBillingRestaurantRecord {
+  status: 'DRAFT' | 'ACTIVE' | 'SUSPENDED';
+  subscriptions: Array<{
+    id: string;
+    plan: PlanTierId;
+    status: 'ACTIVE' | 'PAST_DUE' | 'SUSPENDED' | 'CANCELLED';
+    monthlyFeeKz: { toString(): string } | number;
+    startsAt: Date;
+    expiresAt: Date | null;
+  }>;
+}
+
+export async function resolveLoadedRestaurantBillingAccess(
+  prisma: PrismaClient,
+  restaurantId: string,
+  restaurant: LoadedBillingRestaurantRecord | null,
+  now: Date = new Date(),
+): Promise<{
+  allowed: boolean;
+  evaluation: SubscriptionEvaluationResult;
+  restaurantStatus: 'DRAFT' | 'ACTIVE' | 'SUSPENDED';
+  effectivePlan: PlanTierId;
+  entitlements: PlanEntitlements;
+}> {
+  if (!restaurant) {
+    return {
+      allowed: false,
+      restaurantStatus: 'SUSPENDED',
+      effectivePlan: 'START',
+      entitlements: getPlanEntitlements('START'),
+      evaluation: evaluateSubscriptionAccess({
+        restaurantStatus: 'SUSPENDED',
+        subscription: null,
+        now,
+      }),
+    };
+  }
+
+  const latestSubRaw = restaurant.subscriptions[0] ?? null;
+  const latestSub = latestSubRaw
+    ? {
+        ...latestSubRaw,
+        monthlyFeeKz: Number(latestSubRaw.monthlyFeeKz),
+      }
+    : null;
+
+  const evaluation = evaluateSubscriptionAccess({
+    restaurantStatus: restaurant.status,
+    subscription: latestSub,
+    now,
+  });
+
+  if (
+    evaluation.isExpired &&
+    latestSub &&
+    (latestSub.status === 'ACTIVE' || latestSub.status === 'PAST_DUE')
+  ) {
+    await syncExpiredSubscriptions(prisma, { restaurantId, force: true, now });
+  } else if (evaluation.isSuspended && restaurant.status !== 'SUSPENDED') {
+    await prisma.restaurant.update({
+      where: { id: restaurantId },
+      data: { status: 'SUSPENDED' },
+    });
+  }
+
+  const effectivePlan = resolveEffectivePlan(latestSub);
+  const entitlements = getPlanEntitlements(effectivePlan);
+
+  return {
+    allowed: !evaluation.isSuspended,
+    evaluation,
+    restaurantStatus: evaluation.isSuspended ? 'SUSPENDED' : restaurant.status,
+    effectivePlan,
+    entitlements,
+  };
+}
+
 export async function checkRestaurantBillingAccess(
   prisma: PrismaClient,
   restaurantId: string,
@@ -104,8 +181,6 @@ export async function checkRestaurantBillingAccess(
   effectivePlan: PlanTierId;
   entitlements: PlanEntitlements;
 }> {
-  await syncExpiredSubscriptions(prisma, { restaurantId, force: true, now });
-
   const restaurant = await prisma.restaurant.findUnique({
     where: { id: restaurantId },
     select: {
@@ -125,48 +200,5 @@ export async function checkRestaurantBillingAccess(
     },
   });
 
-  if (!restaurant) {
-    return {
-      allowed: false,
-      restaurantStatus: 'SUSPENDED',
-      effectivePlan: 'START',
-      entitlements: getPlanEntitlements('START'),
-      evaluation: evaluateSubscriptionAccess({
-        restaurantStatus: 'SUSPENDED',
-        subscription: null,
-        now,
-      }),
-    };
-  }
-
-  const latestSub = restaurant.subscriptions[0]
-    ? {
-        ...restaurant.subscriptions[0],
-        monthlyFeeKz: Number(restaurant.subscriptions[0].monthlyFeeKz),
-      }
-    : null;
-
-  const evaluation = evaluateSubscriptionAccess({
-    restaurantStatus: restaurant.status,
-    subscription: latestSub,
-    now,
-  });
-
-  const effectivePlan = resolveEffectivePlan(latestSub);
-  const entitlements = getPlanEntitlements(effectivePlan);
-
-  if (evaluation.isSuspended && restaurant.status !== 'SUSPENDED') {
-    await prisma.restaurant.update({
-      where: { id: restaurantId },
-      data: { status: 'SUSPENDED' },
-    });
-  }
-
-  return {
-    allowed: !evaluation.isSuspended,
-    evaluation,
-    restaurantStatus: evaluation.isSuspended ? 'SUSPENDED' : restaurant.status,
-    effectivePlan,
-    entitlements,
-  };
+  return resolveLoadedRestaurantBillingAccess(prisma, restaurantId, restaurant, now);
 }

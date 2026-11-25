@@ -1,3 +1,4 @@
+import compression from 'compression';
 import cors from 'cors';
 import express from 'express';
 import type { Express, NextFunction, Request, Response } from 'express';
@@ -98,6 +99,17 @@ export function createApiApp(): Express {
   });
 
   app.use('/api', globalApiLimiter);
+  app.use(
+    compression({
+      threshold: 1024,
+      filter: (req, res) => {
+        if (req.path.endsWith('/stream') || req.headers.accept?.includes('text/event-stream')) {
+          return false;
+        }
+        return compression.filter(req, res);
+      },
+    }),
+  );
   app.use(express.json({ limit: '512kb' }));
 
   app.use('/api', createHealthRouter());

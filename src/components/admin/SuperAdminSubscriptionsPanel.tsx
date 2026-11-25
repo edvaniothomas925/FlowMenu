@@ -29,7 +29,7 @@ import type {
   SubscriptionStatusId,
 } from '../../shared/health.ts';
 import { evaluateSubscriptionAccess, formatDatePtUtc } from '../../shared/subscription.ts';
-import { isSafeHttpUrl } from '../../shared/validation.ts';
+import { isSafeHttpUrl, isSafeProofImageOrUrl } from '../../shared/validation.ts';
 import type {
   AdminPaymentRecord,
   AdminSubscriptionRecord,
@@ -125,6 +125,7 @@ export function SuperAdminSubscriptionsPanel({
   const [payNotes, setPayNotes] = useState('');
   const [payRenewSubscription, setPayRenewSubscription] = useState(true);
   const [payRenewDays, setPayRenewDays] = useState(30);
+  const [previewProofReq, setPreviewProofReq] = useState<RenewalRequestRecord | null>(null);
 
   const effectiveRestaurantId = subRestaurantId || restaurants[0]?.id || '';
   const selectedPaymentSub =
@@ -246,16 +247,28 @@ export function SuperAdminSubscriptionsPanel({
                     · Ref: <span className="font-mono">{req.reference}</span>
                   </p>
                   {req.notes && <p className="text-[#556960]">Nota: {req.notes}</p>}
-                  {req.proofUrl && isSafeHttpUrl(req.proofUrl) && (
-                    <a
-                      href={req.proofUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 font-semibold text-[#16A34A] hover:underline"
-                    >
-                      <ExternalLink className="w-3 h-3" />
-                      <span>Ver comprovativo</span>
-                    </a>
+                  {req.proofUrl && isSafeProofImageOrUrl(req.proofUrl) && (
+                    <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewProofReq(req)}
+                        className="inline-flex items-center gap-1 font-semibold text-[#16A34A] hover:underline cursor-pointer"
+                      >
+                        <Receipt className="w-3 h-3" />
+                        <span>Ver comprovativo anexado</span>
+                      </button>
+                      {isSafeHttpUrl(req.proofUrl) && (
+                        <a
+                          href={req.proofUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[#0B3B2B] hover:underline"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>Abrir link</span>
+                        </a>
+                      )}
+                    </div>
                   )}
                 </div>
 
@@ -891,6 +904,44 @@ export function SuperAdminSubscriptionsPanel({
           </div>
         )}
       </div>
+
+      {previewProofReq && previewProofReq.proofUrl && isSafeProofImageOrUrl(previewProofReq.proofUrl) && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Pré-visualização do comprovativo de pagamento"
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-lg bg-white border border-[#DDE4E0] rounded-2xl overflow-hidden shadow-2xl">
+            <div className="px-5 py-3.5 border-b border-[#E9EEEC] flex items-center justify-between gap-3 bg-[#F8FAF9]">
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-[#0F1F18] truncate">
+                  Comprovativo · {previewProofReq.restaurant?.name ?? 'Restaurante'}
+                </p>
+                <p className="text-xs font-mono text-[#556960]">
+                  Ref: {previewProofReq.reference} · {formatKz(previewProofReq.amountKz)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewProofReq(null)}
+                aria-label="Fechar pré-visualização do comprovativo"
+                className="p-1.5 rounded-lg text-[#556960] hover:bg-[#E7ECEA] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 bg-[#F4F6F5] max-h-[70vh] overflow-auto flex items-center justify-center">
+              <img
+                src={previewProofReq.proofUrl}
+                alt={`Comprovativo ${previewProofReq.reference}`}
+                referrerPolicy="no-referrer"
+                className="max-w-full max-h-[62vh] rounded-lg border border-[#DDE4E0] object-contain bg-white"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

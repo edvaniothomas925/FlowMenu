@@ -34,8 +34,11 @@ import {
   dispatchSystemNotifications,
   notifySuperAdmins,
 } from '../services/notifications.ts';
+import { ensureRestaurantPaymentColumnsOnce } from '../db/paymentSchemaSync.ts';
+import { getMenuTemplateById } from '../../shared/menuTemplates.ts';
 import {
   addMembershipSchema,
+  applyMenuTemplateSchema,
   createRenewalRequestSchema,
   createRestaurantSchema,
   slugifyRestaurantName,
@@ -71,6 +74,7 @@ export function createRestaurantsRouter(): Router {
 
     try {
       const prisma = getPrismaClient();
+      await ensureRestaurantPaymentColumnsOnce(prisma);
       await syncExpiredSubscriptions(prisma);
       const whereClause: Record<string, unknown> = {};
 
@@ -126,6 +130,10 @@ export function createRestaurantsRouter(): Router {
               loyaltyEnabled: true,
               loyaltyTargetOrders: true,
               loyaltyRewardText: true,
+              paymentBankName: true,
+              paymentIban: true,
+              paymentAccountHolder: true,
+              paymentExpressPhone: true,
             },
           },
           menus: {
@@ -472,12 +480,21 @@ export function createRestaurantsRouter(): Router {
 
       try {
         const prisma = getPrismaClient();
+        await ensureRestaurantPaymentColumnsOnce(prisma);
         const currentRecord = await prisma.restaurant.findUnique({
           where: { id: restaurantId },
           select: {
             logoUrl: true,
             coverUrl: true,
-            settings: { select: { loyaltyEnabled: true } },
+            settings: {
+              select: {
+                loyaltyEnabled: true,
+                paymentBankName: true,
+                paymentIban: true,
+                paymentAccountHolder: true,
+                paymentExpressPhone: true,
+              },
+            },
           },
         });
 
@@ -505,6 +522,31 @@ export function createRestaurantsRouter(): Router {
             .status(403)
             .json(buildPlanUpgradeErrorBody('loyaltyProgram', billing.effectivePlan));
           return;
+        }
+
+        if (!billing.entitlements.paymentCoordinates) {
+          const bankChanged =
+            data.paymentBankName !== undefined &&
+            Boolean(data.paymentBankName) &&
+            data.paymentBankName !== (currentRecord?.settings?.paymentBankName ?? '');
+          const ibanChanged =
+            data.paymentIban !== undefined &&
+            Boolean(data.paymentIban) &&
+            data.paymentIban !== (currentRecord?.settings?.paymentIban ?? '');
+          const holderChanged =
+            data.paymentAccountHolder !== undefined &&
+            Boolean(data.paymentAccountHolder) &&
+            data.paymentAccountHolder !== (currentRecord?.settings?.paymentAccountHolder ?? '');
+          const expressChanged =
+            data.paymentExpressPhone !== undefined &&
+            Boolean(data.paymentExpressPhone) &&
+            data.paymentExpressPhone !== (currentRecord?.settings?.paymentExpressPhone ?? '');
+          if (bankChanged || ibanChanged || holderChanged || expressChanged) {
+            res
+              .status(403)
+              .json(buildPlanUpgradeErrorBody('paymentCoordinates', billing.effectivePlan));
+            return;
+          }
         }
 
         if (data.slug) {
@@ -556,6 +598,10 @@ export function createRestaurantsRouter(): Router {
                   loyaltyEnabled: data.loyaltyEnabled ?? false,
                   loyaltyTargetOrders: data.loyaltyTargetOrders ?? 8,
                   loyaltyRewardText: data.loyaltyRewardText ?? null,
+                  paymentBankName: data.paymentBankName ?? null,
+                  paymentIban: data.paymentIban ?? null,
+                  paymentAccountHolder: data.paymentAccountHolder ?? null,
+                  paymentExpressPhone: data.paymentExpressPhone ?? null,
                 },
                 update: {
                   ...(data.whatsappNumber !== undefined ? { whatsappNumber: data.whatsappNumber } : {}),
@@ -592,6 +638,18 @@ export function createRestaurantsRouter(): Router {
                     : {}),
                   ...(data.loyaltyRewardText !== undefined
                     ? { loyaltyRewardText: data.loyaltyRewardText }
+                    : {}),
+                  ...(data.paymentBankName !== undefined
+                    ? { paymentBankName: data.paymentBankName || null }
+                    : {}),
+                  ...(data.paymentIban !== undefined
+                    ? { paymentIban: data.paymentIban || null }
+                    : {}),
+                  ...(data.paymentAccountHolder !== undefined
+                    ? { paymentAccountHolder: data.paymentAccountHolder || null }
+                    : {}),
+                  ...(data.paymentExpressPhone !== undefined
+                    ? { paymentExpressPhone: data.paymentExpressPhone || null }
                     : {}),
                 },
               },
@@ -1196,6 +1254,136 @@ export function createRestaurantsRouter(): Router {
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao submeter pedido de renovação.',
+        });
+      }
+    },
+  );
+
+  router.post(
+    '/:id/apply-template',
+    requireRestaurantPlanContext({
+      source: 'params',
+      paramName: 'id',
+      allowedRoles: ['RESTAURANT_ADMIN'],
+      requireActiveBilling: true,
+      requiredFeatures: ['menuTemplates'],
+      accessDeniedMessage: 'Apenas administradores do restaurante podem importar modelos de cardápio.',
+    }),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const restaurantId = String(req.params.id);
+      const parsed = applyMenuTemplateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message: parsed.error.issues[0]?.message ?? 'Modelo de cardápio inválido.',
+        });
+        return;
+      }
+
+      const template = getMenuTemplateById(parsed.data.templateId);
+      const shouldPublish = Boolean(parsed.data.publishMenu);
+
+      try {
+        const prisma = getPrismaClient();
+        const result = await prisma.$transaction(async (tx) => {
+          let menu = await tx.menu.findFirst({
+            where: { restaurantId },
+            orderBy: { createdAt: 'asc' },
+          });
+
+          if (!menu) {
+            menu = await tx.menu.create({
+              data: {
+                restaurantId,
+                title: 'Cardápio Principal',
+                isPublished: shouldPublish,
+                publishedAt: shouldPublish ? new Date() : null,
+              },
+            });
+          } else if (shouldPublish && !menu.isPublished) {
+            menu = await tx.menu.update({
+              where: { id: menu.id },
+              data: { isPublished: true, publishedAt: new Date() },
+            });
+          }
+
+          const existingCategories = await tx.category.findMany({
+            where: { restaurantId },
+            select: { id: true, name: true, sortOrder: true },
+          });
+          const categoryMap = new Map(
+            existingCategories.map((c) => [c.name.trim().toLowerCase(), c.id]),
+          );
+          let nextCatOrder =
+            existingCategories.reduce((max, c) => Math.max(max, c.sortOrder), -1) + 1;
+
+          const existingProducts = await tx.product.findMany({
+            where: { restaurantId },
+            select: { name: true, categoryId: true },
+          });
+          const existingProductKeys = new Set(
+            existingProducts.map((p) => `${p.categoryId}:${p.name.trim().toLowerCase()}`),
+          );
+
+          let createdCategories = 0;
+          let createdProducts = 0;
+
+          for (const catSeed of template.categories) {
+            const catKey = catSeed.name.trim().toLowerCase();
+            let categoryId = categoryMap.get(catKey);
+            if (!categoryId) {
+              const createdCat = await tx.category.create({
+                data: {
+                  restaurantId,
+                  menuId: menu.id,
+                  name: catSeed.name,
+                  description: catSeed.description,
+                  sortOrder: nextCatOrder++,
+                  isActive: true,
+                },
+                select: { id: true },
+              });
+              categoryId = createdCat.id;
+              categoryMap.set(catKey, categoryId);
+              createdCategories += 1;
+            }
+
+            let prodOrder = 0;
+            for (const prodSeed of catSeed.products) {
+              const prodKey = `${categoryId}:${prodSeed.name.trim().toLowerCase()}`;
+              if (!existingProductKeys.has(prodKey)) {
+                await tx.product.create({
+                  data: {
+                    restaurantId,
+                    categoryId,
+                    name: prodSeed.name,
+                    description: prodSeed.description,
+                    priceKz: prodSeed.priceKz.toFixed(2),
+                    isAvailable: true,
+                    isFeatured: Boolean(prodSeed.isFeatured),
+                    sortOrder: prodOrder,
+                  },
+                });
+                existingProductKeys.add(prodKey);
+                createdProducts += 1;
+              }
+              prodOrder += 1;
+            }
+          }
+
+          return {
+            templateName: template.name,
+            createdCategories,
+            createdProducts,
+            menu,
+          };
+        });
+
+        res.status(201).json(result);
+      } catch {
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Não foi possível importar o modelo de cardápio.',
         });
       }
     },

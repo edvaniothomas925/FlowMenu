@@ -32,9 +32,12 @@ test('START tier limits team to 1 and disables Pro/Premium capabilities', () => 
   assert.equal(start.promoPricing, false);
   assert.equal(start.productOptions, false);
   assert.equal(start.storyPoster9x16, false);
+  assert.equal(start.menuTemplates, false);
+  assert.equal(start.paymentCoordinates, false);
   assert.equal(start.tableQrIndividual, false);
   assert.equal(start.tableQrBatch, false);
   assert.equal(start.tableCalls, false);
+  assert.equal(start.kitchenBoardKds, false);
   assert.equal(start.financialAnalytics, false);
   assert.equal(start.loyaltyProgram, false);
 });
@@ -49,11 +52,14 @@ test('PRO tier allows 3 team members and Pro features while blocking Premium fea
   assert.equal(pro.promoPricing, true);
   assert.equal(pro.productOptions, true);
   assert.equal(pro.storyPoster9x16, true);
+  assert.equal(pro.menuTemplates, true);
+  assert.equal(pro.paymentCoordinates, true);
   assert.equal(pro.tableQrIndividual, true);
 
   assert.equal(pro.themeAdvanced, false);
   assert.equal(pro.tableQrBatch, false);
   assert.equal(pro.tableCalls, false);
+  assert.equal(pro.kitchenBoardKds, false);
   assert.equal(pro.financialAnalytics, false);
   assert.equal(pro.loyaltyProgram, false);
 });
@@ -61,9 +67,12 @@ test('PRO tier allows 3 team members and Pro features while blocking Premium fea
 test('PREMIUM tier unlocks unlimited team and all Premium capabilities', () => {
   const premium = getPlanEntitlements('PREMIUM');
   assert.equal(premium.maxTeamMembers, null);
+  assert.equal(hasPlanFeature('PREMIUM', 'menuTemplates'), true);
+  assert.equal(hasPlanFeature('PREMIUM', 'paymentCoordinates'), true);
   assert.equal(hasPlanFeature('PREMIUM', 'themeAdvanced'), true);
   assert.equal(hasPlanFeature('PREMIUM', 'tableQrBatch'), true);
   assert.equal(hasPlanFeature('PREMIUM', 'tableCalls'), true);
+  assert.equal(hasPlanFeature('PREMIUM', 'kitchenBoardKds'), true);
   assert.equal(hasPlanFeature('PREMIUM', 'financialAnalytics'), true);
   assert.equal(hasPlanFeature('PREMIUM', 'loyaltyProgram'), true);
   assert.equal(hasPlanFeature('PREMIUM', 'prioritySupport'), true);
@@ -71,8 +80,11 @@ test('PREMIUM tier unlocks unlimited team and all Premium capabilities', () => {
 
 test('getRequiredPlanForFeature and upgrade messages report exact target tiers', () => {
   assert.equal(getRequiredPlanForFeature('productImages'), 'PRO');
+  assert.equal(getRequiredPlanForFeature('menuTemplates'), 'PRO');
+  assert.equal(getRequiredPlanForFeature('paymentCoordinates'), 'PRO');
   assert.equal(getRequiredPlanForFeature('whatsappCartOrders'), 'PRO');
   assert.equal(getRequiredPlanForFeature('tableCalls'), 'PREMIUM');
+  assert.equal(getRequiredPlanForFeature('kitchenBoardKds'), 'PREMIUM');
   assert.equal(getRequiredPlanForFeature('loyaltyProgram'), 'PREMIUM');
 
   const msg = buildPlanUpgradeMessage('whatsappCartOrders', 'START');

@@ -373,6 +373,10 @@ model RestaurantSettings {
   loyaltyEnabled       Boolean  @default(false) @map("loyalty_enabled")
   loyaltyTargetOrders  Int      @default(8) @map("loyalty_target_orders")
   loyaltyRewardText    String?  @map("loyalty_reward_text")
+  paymentBankName      String?  @map("payment_bank_name")
+  paymentIban          String?  @map("payment_iban")
+  paymentAccountHolder String?  @map("payment_account_holder")
+  paymentExpressPhone  String?  @map("payment_express_phone")
   updatedAt            DateTime @updatedAt @map("updated_at")
 
   restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)

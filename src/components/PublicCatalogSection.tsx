@@ -518,6 +518,8 @@ export function PublicCatalogSection({ onOpenQrScanner }: PublicCatalogSectionPr
                       <img
                         src={rest.coverUrl}
                         alt={`Capa de ${rest.name}`}
+                        loading="lazy"
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover opacity-85"
                       />
@@ -548,6 +550,8 @@ export function PublicCatalogSection({ onOpenQrScanner }: PublicCatalogSectionPr
                         <img
                           src={rest.logoUrl}
                           alt={rest.name}
+                          loading="lazy"
+                          decoding="async"
                           referrerPolicy="no-referrer"
                           className="w-14 h-14 rounded-xl border-2 border-white bg-white object-cover shadow-xs"
                         />
