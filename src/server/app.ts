@@ -76,8 +76,8 @@ export function createApiApp(): Express {
         callback(new CorsForbiddenError('Origem não autorizada pela política CORS.'));
       },
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization'],
-      credentials: false,
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+      credentials: true,
       maxAge: 600,
     }),
   );

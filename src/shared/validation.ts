@@ -71,6 +71,22 @@ const slugSchema = z
   .max(60, 'O slug não pode exceder 60 caracteres.')
   .regex(SLUG_REGEX, 'O slug deve conter apenas letras minúsculas, números e hífenes.');
 
+export const pinSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{4,6}$/, 'O PIN de segurança deve conter entre 4 e 6 dígitos numéricos.');
+
+export const verifyPinSchema = z.object({
+  pin: pinSchema,
+});
+
+export const phoneRequiredSchema = z
+  .string()
+  .trim()
+  .min(9, 'Introduza um número de telefone/WhatsApp válido (mín. 9 dígitos).')
+  .max(30, 'O telefone é demasiado longo.')
+  .regex(/^[+\d\s()-]{9,30}$/, 'Número de telefone inválido.');
+
 export const registerSchema = z.object({
   name: z.string().trim().min(2, 'O nome deve ter pelo menos 2 caracteres.').max(120),
   email: emailSchema,
@@ -83,11 +99,86 @@ export const registerSchema = z.object({
     .max(120)
     .optional()
     .or(z.literal('')),
+  rememberMe: z.boolean().optional(),
 });
 
 export const loginSchema = z.object({
   email: emailSchema,
   password: z.string().min(1, 'Introduza a palavra-passe.').max(128),
+  rememberMe: z.boolean().optional(),
+});
+
+export const googleIdTokenVerifySchema = z.object({
+  idToken: z.string().trim().min(20, 'Token Google inválido.').max(8192),
+  state: z.string().trim().min(10, 'Estado de autenticação inválido.').max(2048),
+  rememberMe: z.boolean().optional(),
+});
+
+export const completeGoogleOnboardingSchema = z
+  .object({
+    accountType: z.enum(['customer', 'restaurant']),
+    name: z.string().trim().min(2, 'O nome deve ter pelo menos 2 caracteres.').max(120),
+    phone: phoneRequiredSchema,
+    pin: pinSchema,
+    restaurantName: z
+      .string()
+      .trim()
+      .max(120, 'O nome do restaurante é demasiado longo.')
+      .optional()
+      .or(z.literal('')),
+    city: z.string().trim().max(80).optional().or(z.literal('')),
+    neighborhood: z.string().trim().max(80).optional().or(z.literal('')),
+  })
+  .superRefine((data, ctx) => {
+    if (data.accountType === 'restaurant') {
+      const restName = (data.restaurantName ?? '').trim();
+      if (restName.length < 2) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['restaurantName'],
+          message: 'Indique o nome do restaurante (mínimo 2 caracteres).',
+        });
+      }
+    }
+  });
+
+export const customerProfileUpdateSchema = z.object({
+  name: z.string().trim().min(2, 'O nome deve ter pelo menos 2 caracteres.').max(120),
+  phone: z.string().trim().max(30, 'O telefone é demasiado longo.').nullable().optional(),
+  pin: pinSchema.optional().or(z.literal('')),
+  defaultFulfillment: z.enum(['MESA', 'RETIRADA', 'ENTREGA']).default('ENTREGA'),
+  defaultPaymentMethod: z
+    .enum(['MULTICAIXA_EXPRESS', 'TPA', 'TRANSFERENCIA', 'NUMERARIO'])
+    .nullable()
+    .optional(),
+  defaultOrderNotes: z
+    .string()
+    .trim()
+    .max(240, 'A nota padrão não pode exceder 240 caracteres.')
+    .nullable()
+    .optional(),
+});
+
+export const customerAddressSchema = z.object({
+  label: z
+    .string()
+    .trim()
+    .min(2, 'Dê um nome curto à morada (ex.: Casa, Trabalho).')
+    .max(40, 'O nome da morada é demasiado longo.'),
+  addressLine: z
+    .string()
+    .trim()
+    .min(4, 'Introduza a morada ou bairro (mínimo 4 caracteres).')
+    .max(200, 'A morada é demasiado longa.'),
+  referencePoint: z
+    .string()
+    .trim()
+    .max(160, 'O ponto de referência é demasiado longo.')
+    .nullable()
+    .optional(),
+  latitude: z.number().finite().min(-90).max(90).nullable().optional(),
+  longitude: z.number().finite().min(-180).max(180).nullable().optional(),
+  isDefault: z.boolean().optional(),
 });
 
 export const bootstrapSuperAdminSchema = z.object({
@@ -301,6 +392,7 @@ export const createPublicOrderSchema = z.object({
     .nullable()
     .optional(),
   notes: z.string().trim().max(400).nullable().optional(),
+  redeemLoyaltyReward: z.boolean().optional(),
   items: z
     .array(
       z.object({

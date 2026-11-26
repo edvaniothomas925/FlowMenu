@@ -1,8 +1,10 @@
 import type { NextFunction, Request, Response } from 'express';
 import { parseServerEnv, resolveJwtSecret } from '../config/env.ts';
+import { ensureAuthSchemaOnce } from '../db/authSchemaSync.ts';
 import { getPrismaClient } from '../db/prisma.ts';
 import { isTokenRevokedPersisted, verifyAccessToken } from '../security/jwt.ts';
 import type { GlobalRoleValue } from '../security/jwt.ts';
+import type { AuthProviderType } from '../../types/auth.ts';
 import type { PlanTierId } from '../../shared/health.ts';
 import type { PlanEntitlements } from '../../shared/planFeatures.ts';
 import type { SubscriptionEvaluationResult } from '../../shared/subscription.ts';
@@ -24,6 +26,9 @@ export interface AuthContext {
   email: string;
   phone: string | null;
   globalRole: GlobalRoleValue;
+  authProvider?: AuthProviderType;
+  onboardingCompleted?: boolean;
+  hasPin?: boolean;
   tokenJti: string;
   tokenExp: number;
   memberships: AuthMembershipContext[];
@@ -92,6 +97,7 @@ export async function requireAuth(
 
   try {
     const prisma = getPrismaClient();
+    await ensureAuthSchemaOnce(prisma);
     const jwtSecret = await resolveJwtSecret(prisma);
     const decoded = verifyAccessToken(token, jwtSecret);
     if (!decoded || (await isTokenRevokedPersisted(decoded.jti, prisma))) {
@@ -109,6 +115,9 @@ export async function requireAuth(
         name: true,
         email: true,
         phone: true,
+        authProvider: true,
+        pinHash: true,
+        onboardingCompleted: true,
         globalRole: true,
         isActive: true,
         memberships: {
@@ -131,12 +140,18 @@ export async function requireAuth(
       return;
     }
 
+    const normalizedProvider: AuthProviderType =
+      user.authProvider === 'GOOGLE' || user.authProvider === 'HYBRID' ? user.authProvider : 'LOCAL';
+
     req.auth = {
       userId: user.id,
       name: user.name,
       email: user.email,
       phone: user.phone,
       globalRole: user.globalRole,
+      authProvider: normalizedProvider,
+      onboardingCompleted: user.onboardingCompleted,
+      hasPin: Boolean(user.pinHash),
       tokenJti: decoded.jti,
       tokenExp: decoded.exp,
       memberships: user.memberships,

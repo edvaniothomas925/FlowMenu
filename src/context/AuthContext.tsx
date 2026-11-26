@@ -5,8 +5,10 @@ import {
   fetchUnifiedNotifications,
   markUnifiedNotificationsReadApi,
   postBootstrapSuperAdmin,
+  postCompleteGoogleOnboarding,
   postLogin,
   postLogout,
+  postRefreshSession,
   postRegister,
   registerUnauthorizedHandler,
   subscribeUnifiedNotifications,
@@ -57,21 +59,35 @@ function triggerBrowserNotification(alert: UnifiedNotificationRecord): void {
   }
 }
 
+export interface CompleteOnboardingPayload {
+  accountType: 'customer' | 'restaurant';
+  name: string;
+  phone: string;
+  pin: string;
+  restaurantName?: string;
+  city?: string;
+  neighborhood?: string;
+}
+
 interface AuthContextValue {
   token: string | null;
   user: AuthUser | null;
   isAuthenticated: boolean;
+  initializingSession: boolean;
   notifications: UnifiedNotificationRecord[];
   unreadNotificationsCount: number;
   latestAlert: UnifiedNotificationRecord | null;
-  login: (payload: { email: string; password: string }) => Promise<AuthUser>;
+  login: (payload: { email: string; password: string; rememberMe?: boolean }) => Promise<AuthUser>;
   register: (payload: {
     name: string;
     email: string;
     phone?: string;
     password: string;
     restaurantName?: string;
+    rememberMe?: boolean;
   }) => Promise<AuthUser>;
+  loginWithGoogleResult: (payload: { token: string; user: AuthUser }) => AuthUser;
+  completeOnboarding: (payload: CompleteOnboardingPayload) => Promise<AuthUser>;
   bootstrapSuperAdmin: (payload: {
     name: string;
     email: string;
@@ -89,14 +105,17 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [initializingSession, setInitializingSession] = useState(true);
   const [notifications, setNotifications] = useState<UnifiedNotificationRecord[]>([]);
   const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
   const [latestAlert, setLatestAlert] = useState<UnifiedNotificationRecord | null>(null);
 
   const seenNotificationIdsRef = useRef<Set<string>>(new Set());
   const notificationsHydratedRef = useRef(false);
+  const manualSessionOverrideRef = useRef(false);
 
   const clearClientSession = useCallback(() => {
+    manualSessionOverrideRef.current = true;
     setToken(null);
     setUser(null);
     setNotifications([]);
@@ -109,6 +128,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     return registerUnauthorizedHandler(clearClientSession);
   }, [clearClientSession]);
+
+  useEffect(() => {
+    let active = true;
+    postRefreshSession()
+      .then((res) => {
+        if (!active || manualSessionOverrideRef.current) return;
+        if (res.authenticated && res.token && res.user) {
+          setToken(res.token);
+          setUser(res.user);
+        }
+      })
+      .catch(() => {
+        // Ignore transient startup refresh errors; user stays unauthenticated cleanly
+      })
+      .finally(() => {
+        if (active) {
+          setInitializingSession(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const notifyIncomingAlert = useCallback((alert: UnifiedNotificationRecord) => {
     setLatestAlert(alert);
@@ -152,7 +195,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [token, notifyIncomingAlert]);
 
   useEffect(() => {
-    if (!token || !user) {
+    if (!token || !user || user.onboardingCompleted === false) {
       setNotifications([]);
       setUnreadNotificationsCount(0);
       setLatestAlert(null);
@@ -163,10 +206,35 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     let active = true;
     let reconnectTimer: number | undefined;
+    let pollTimer: number | undefined;
     let retryAttempt = 0;
+    let sseHealthy = false;
     let unsubscribe = () => {};
 
+    const isOperator = user.globalRole === 'SUPER_ADMIN' || user.memberships.length > 0;
+    const fallbackPollMs = isOperator ? 12000 : 18000;
+    const healthySafetyNetMs = 60000;
+
+    const scheduleNextPoll = () => {
+      if (!active) return;
+      if (pollTimer !== undefined) {
+        window.clearTimeout(pollTimer);
+      }
+      const intervalMs = sseHealthy ? healthySafetyNetMs : fallbackPollMs;
+      pollTimer = window.setTimeout(() => {
+        if (!active) return;
+        if (document.visibilityState !== 'hidden') {
+          void refreshNotifications().finally(() => {
+            scheduleNextPoll();
+          });
+        } else {
+          scheduleNextPoll();
+        }
+      }, intervalMs);
+    };
+
     void refreshNotifications();
+    scheduleNextPoll();
 
     const scheduleReconnect = () => {
       if (!active || document.visibilityState === 'hidden') return;
@@ -186,6 +254,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         (alert) => {
           if (!active) return;
           retryAttempt = 0;
+          if (!sseHealthy) {
+            sseHealthy = true;
+            scheduleNextPoll();
+          }
           if (seenNotificationIdsRef.current.has(alert.id)) {
             return;
           }
@@ -202,10 +274,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         },
         (status) => {
           if (!active) return;
+          if (sseHealthy) {
+            sseHealthy = false;
+            scheduleNextPoll();
+          }
           if (status === 401 || status === 403) {
             return;
           }
           scheduleReconnect();
+        },
+        () => {
+          if (!active) return;
+          retryAttempt = 0;
+          sseHealthy = true;
+          scheduleNextPoll();
         },
       );
     };
@@ -216,11 +298,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         retryAttempt = 0;
         void refreshNotifications();
         connectStream();
+        scheduleNextPoll();
       } else {
+        sseHealthy = false;
         unsubscribe();
         if (reconnectTimer !== undefined) {
           window.clearTimeout(reconnectTimer);
           reconnectTimer = undefined;
+        }
+        if (pollTimer !== undefined) {
+          window.clearTimeout(pollTimer);
+          pollTimer = undefined;
         }
       }
     };
@@ -230,15 +318,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       connectStream();
     }
 
-    const isOperator = user.globalRole === 'SUPER_ADMIN' || user.memberships.length > 0;
-    const pollMs = isOperator ? 8000 : 12000;
-
-    const pollInterval = window.setInterval(() => {
-      if (document.visibilityState !== 'hidden') {
-        void refreshNotifications();
-      }
-    }, pollMs);
-
     return () => {
       active = false;
       document.removeEventListener('visibilitychange', handleVisibilityChange);
@@ -246,18 +325,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (reconnectTimer !== undefined) {
         window.clearTimeout(reconnectTimer);
       }
-      window.clearInterval(pollInterval);
+      if (pollTimer !== undefined) {
+        window.clearTimeout(pollTimer);
+      }
     };
   }, [token, user, refreshNotifications, notifyIncomingAlert]);
 
-  const login = useCallback(async (payload: { email: string; password: string }) => {
-    seenNotificationIdsRef.current.clear();
-    notificationsHydratedRef.current = false;
-    const res = await postLogin(payload);
-    setToken(res.token);
-    setUser(res.user);
-    return res.user;
-  }, []);
+  const login = useCallback(
+    async (payload: { email: string; password: string; rememberMe?: boolean }) => {
+      manualSessionOverrideRef.current = true;
+      seenNotificationIdsRef.current.clear();
+      notificationsHydratedRef.current = false;
+      const res = await postLogin(payload);
+      setToken(res.token);
+      setUser(res.user);
+      return res.user;
+    },
+    [],
+  );
 
   const register = useCallback(
     async (payload: {
@@ -266,7 +351,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       phone?: string;
       password: string;
       restaurantName?: string;
+      rememberMe?: boolean;
     }) => {
+      manualSessionOverrideRef.current = true;
       seenNotificationIdsRef.current.clear();
       notificationsHydratedRef.current = false;
       const res = await postRegister(payload);
@@ -277,8 +364,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const loginWithGoogleResult = useCallback((payload: { token: string; user: AuthUser }) => {
+    manualSessionOverrideRef.current = true;
+    seenNotificationIdsRef.current.clear();
+    notificationsHydratedRef.current = false;
+    setToken(payload.token);
+    setUser(payload.user);
+    return payload.user;
+  }, []);
+
+  const completeOnboarding = useCallback(
+    async (payload: CompleteOnboardingPayload) => {
+      if (!token) {
+        throw new Error('Sessão inválida. Inicie sessão novamente.');
+      }
+      const res = await postCompleteGoogleOnboarding(token, payload);
+      setUser(res.user);
+      return res.user;
+    },
+    [token],
+  );
+
   const bootstrapSuperAdmin = useCallback(
     async (payload: { name: string; email: string; password: string }) => {
+      manualSessionOverrideRef.current = true;
       seenNotificationIdsRef.current.clear();
       notificationsHydratedRef.current = false;
       const res = await postBootstrapSuperAdmin(payload);
@@ -319,12 +428,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(async () => {
     const activeToken = token;
     clearClientSession();
-    if (activeToken) {
-      try {
-        await postLogout(activeToken);
-      } catch {
-        // Ignore network errors on logout after clearing local session memory
-      }
+    try {
+      await postLogout(activeToken);
+    } catch {
+      // Ignore network errors on logout after clearing local session memory & attempting cookie revocation
     }
   }, [token, clearClientSession]);
 
@@ -334,11 +441,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         token,
         user,
         isAuthenticated: Boolean(token && user),
+        initializingSession,
         notifications,
         unreadNotificationsCount,
         latestAlert,
         login,
         register,
+        loginWithGoogleResult,
+        completeOnboarding,
         bootstrapSuperAdmin,
         refreshMe,
         refreshNotifications,

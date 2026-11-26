@@ -21,6 +21,7 @@ import {
   Plus,
   QrCode,
   Receipt,
+  RotateCcw,
   Search,
   Share2,
   ShoppingBag,
@@ -29,29 +30,38 @@ import {
   Store,
   Truck,
   UserCheck,
+  Users,
   Utensils,
   UtensilsCrossed,
   WifiOff,
   X,
 } from 'lucide-react';
 import { PWAInstallButton } from '../components/PWAInstallButton.tsx';
-import { QrScannerModal } from '../components/QrScannerModal.tsx';
+import { LazyQrScannerModal } from '../components/LazyQrScannerModal.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import {
   ApiError,
+  deleteFavoriteProduct,
   deleteFavoriteRestaurant,
   fetchPublicMenu,
   fetchPublicTableCallStatus,
+  postAddFavoriteProduct,
   postAddFavoriteRestaurant,
   postPublicOrder,
   postPublicTableCall,
   subscribePublicTableCallStatus,
 } from '../services/api.ts';
 import {
+  CUSTOMER_PAYMENT_LABELS,
+  formatSplitBillShareMessage,
+} from '../shared/customerExperience.ts';
+import type { CustomerPreferredPaymentMethod } from '../shared/customerExperience.ts';
+import {
   buildGoogleMapsDirectionsUrl,
   parseRepeatOrderItemsParam,
 } from '../shared/geo.ts';
 import { formatKz } from '../shared/health.ts';
+import { optimizeImageUrl } from '../shared/media.ts';
 import { buildTableCallResolvedCopy } from '../shared/notifications.ts';
 import {
   FULFILLMENT_LABELS,
@@ -62,6 +72,7 @@ import type { FulfillmentType } from '../shared/order.ts';
 import {
   getEffectiveProductPriceKz,
   hasActiveProductPromo,
+  validateAndComputeProductSelection,
 } from '../shared/productOptions.ts';
 import type { ProductOptionGroup } from '../shared/productOptions.ts';
 import {
@@ -72,6 +83,7 @@ import {
 } from '../shared/validation.ts';
 import type {
   CreatePublicOrderResponse,
+  CustomerAddressRecord,
   PublicMenuProduct,
   PublicMenuResponse,
   TableCallRecord,
@@ -114,6 +126,9 @@ function writeCachedPublicMenu(slug: string, data: PublicMenuResponse): void {
       ...data,
       isFavorite: false,
       loyalty: null,
+      favoriteProductIds: [],
+      customerProfile: null,
+      customerHistory: null,
     };
     window.localStorage.setItem(`${OFFLINE_MENU_CACHE_PREFIX}${slug}`, JSON.stringify(sanitized));
   } catch {
@@ -157,6 +172,13 @@ export function PublicMenuPage() {
 
   const [isFavorite, setIsFavorite] = useState(false);
   const [favoriteBusy, setFavoriteBusy] = useState(false);
+  const [favoriteProductIds, setFavoriteProductIds] = useState<Set<string>>(new Set());
+  const [favoriteProductBusyId, setFavoriteProductBusyId] = useState<string | null>(null);
+  const [vipDefaultsAppliedSlug, setVipDefaultsAppliedSlug] = useState<string | null>(null);
+  const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
+  const [redeemLoyaltyReward, setRedeemLoyaltyReward] = useState(false);
+  const [splitPeopleCount, setSplitPeopleCount] = useState(2);
+  const [copiedTabBill, setCopiedTabBill] = useState(false);
 
   const [optionsModalProduct, setOptionsModalProduct] = useState<PublicMenuProduct | null>(null);
   const [selectedOptionsByGroup, setSelectedOptionsByGroup] = useState<Record<string, string[]>>({});
@@ -188,6 +210,7 @@ export function PublicMenuPage() {
   const [orderError, setOrderError] = useState<string | null>(null);
   const [orderResult, setOrderResult] = useState<CreatePublicOrderResponse | null>(null);
   const [copiedMessage, setCopiedMessage] = useState(false);
+  const [failedHeaderImageUrls, setFailedHeaderImageUrls] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     if (mesaParam) {
@@ -220,6 +243,10 @@ export function PublicMenuPage() {
       setServingOfflineCache(false);
       writeCachedPublicMenu(slug, data);
       setIsFavorite(Boolean(data.isFavorite));
+      setFavoriteProductIds(new Set(data.favoriteProductIds ?? []));
+      if (!data.loyalty?.rewardReady) {
+        setRedeemLoyaltyReward(false);
+      }
       if (!mesaParam && !data.settings.acceptsDelivery) {
         setFulfillmentType((prev) => (prev === 'ENTREGA' ? 'RETIRADA' : prev));
       }
@@ -246,6 +273,15 @@ export function PublicMenuPage() {
   }, [loadMenu]);
 
   useEffect(() => {
+    if (!menuData?.restaurant?.name) return;
+    const prevTitle = document.title;
+    document.title = `${menuData.restaurant.name} — Cardápio Digital | FlowMenu`;
+    return () => {
+      document.title = prevTitle;
+    };
+  }, [menuData?.restaurant?.name]);
+
+  useEffect(() => {
     if (!menuData || !activeTableCall || activeTableCall.status !== 'OPEN') {
       return;
     }
@@ -254,10 +290,12 @@ export function PublicMenuPage() {
     const callId = activeTableCall.id;
     let active = true;
     let reconnectTimer: number | undefined;
+    let pollTimer: number | undefined;
+    let sseHealthy = false;
     let unsubscribe = () => {};
 
     const syncStatusOnce = () => {
-      void fetchPublicTableCallStatus(restaurantSlug, callId)
+      return fetchPublicTableCallStatus(restaurantSlug, callId)
         .then((res) => {
           if (active) {
             setActiveTableCall(res.tableCall);
@@ -268,6 +306,24 @@ export function PublicMenuPage() {
         });
     };
 
+    const scheduleNextPoll = () => {
+      if (!active) return;
+      if (pollTimer !== undefined) {
+        window.clearTimeout(pollTimer);
+      }
+      const delayMs = sseHealthy ? 25000 : 8000;
+      pollTimer = window.setTimeout(() => {
+        if (!active) return;
+        if (document.visibilityState !== 'hidden') {
+          void syncStatusOnce().finally(() => {
+            scheduleNextPoll();
+          });
+        } else {
+          scheduleNextPoll();
+        }
+      }, delayMs);
+    };
+
     const connectStream = () => {
       if (!active || document.visibilityState === 'hidden') return;
       unsubscribe();
@@ -276,15 +332,25 @@ export function PublicMenuPage() {
         callId,
         (updated) => {
           if (active) {
+            sseHealthy = true;
             setActiveTableCall(updated);
           }
         },
         () => {
           if (!active || document.visibilityState === 'hidden') return;
+          if (sseHealthy) {
+            sseHealthy = false;
+            scheduleNextPoll();
+          }
           if (reconnectTimer !== undefined) {
             window.clearTimeout(reconnectTimer);
           }
           reconnectTimer = window.setTimeout(connectStream, 6000);
+        },
+        () => {
+          if (!active) return;
+          sseHealthy = true;
+          scheduleNextPoll();
         },
       );
     };
@@ -292,13 +358,19 @@ export function PublicMenuPage() {
     const handleVisibility = () => {
       if (!active) return;
       if (document.visibilityState === 'visible') {
-        syncStatusOnce();
+        void syncStatusOnce();
         connectStream();
+        scheduleNextPoll();
       } else {
+        sseHealthy = false;
         unsubscribe();
         if (reconnectTimer !== undefined) {
           window.clearTimeout(reconnectTimer);
           reconnectTimer = undefined;
+        }
+        if (pollTimer !== undefined) {
+          window.clearTimeout(pollTimer);
+          pollTimer = undefined;
         }
       }
     };
@@ -307,12 +379,7 @@ export function PublicMenuPage() {
     if (document.visibilityState !== 'hidden') {
       connectStream();
     }
-
-    const pollId = window.setInterval(() => {
-      if (document.visibilityState !== 'hidden') {
-        syncStatusOnce();
-      }
-    }, 6000);
+    scheduleNextPoll();
 
     return () => {
       active = false;
@@ -321,9 +388,115 @@ export function PublicMenuPage() {
       if (reconnectTimer !== undefined) {
         window.clearTimeout(reconnectTimer);
       }
-      window.clearInterval(pollId);
+      if (pollTimer !== undefined) {
+        window.clearTimeout(pollTimer);
+      }
     };
   }, [menuData, activeTableCall?.id, activeTableCall?.status]);
+
+  const hydrateItemsIntoCart = useCallback(
+    (
+      itemsToHydrate: ReadonlyArray<{
+        productId: string | null;
+        quantity: number;
+        selectedOptionIds?: string[];
+      }>,
+    ): number => {
+      if (!menuData) return 0;
+      const availableProducts = new Map<string, PublicMenuProduct>();
+      for (const cat of menuData.categories) {
+        for (const prod of cat.products) {
+          if (prod.isAvailable) {
+            availableProducts.set(prod.id, prod);
+          }
+        }
+      }
+
+      const nextCart: Record<string, CartEntry> = {};
+      for (const entry of itemsToHydrate) {
+        if (!entry.productId) continue;
+        const matched = availableProducts.get(entry.productId);
+        if (!matched) continue;
+
+        if (matched.optionsJson.length === 0) {
+          const unitPriceKz = getEffectiveProductPriceKz(matched.priceKz, matched.promoPriceKz);
+          const key = buildCartEntryKey(matched.id, []);
+          const currentQty = nextCart[key]?.quantity ?? 0;
+          nextCart[key] = {
+            key,
+            product: matched,
+            quantity: Math.min(99, currentQty + entry.quantity),
+            selectedOptionIds: [],
+            selectedOptionsSummary: null,
+            unitPriceKz,
+          };
+        } else {
+          try {
+            const evaluated = validateAndComputeProductSelection(
+              matched.priceKz,
+              matched.promoPriceKz,
+              matched.optionsJson,
+              entry.selectedOptionIds,
+            );
+            const key = buildCartEntryKey(matched.id, evaluated.normalizedOptionIds);
+            const currentQty = nextCart[key]?.quantity ?? 0;
+            nextCart[key] = {
+              key,
+              product: matched,
+              quantity: Math.min(99, currentQty + entry.quantity),
+              selectedOptionIds: evaluated.normalizedOptionIds,
+              selectedOptionsSummary: evaluated.summaryLabel,
+              unitPriceKz: evaluated.unitPriceKz,
+            };
+          } catch {
+            // Skip item if saved options no longer match updated menu structure
+          }
+        }
+      }
+
+      const count = Object.keys(nextCart).length;
+      if (count > 0) {
+        setOrderResult(null);
+        setOrderError(null);
+        setCart(nextCart);
+        setCartOpen(true);
+      }
+      return count;
+    },
+    [menuData],
+  );
+
+  useEffect(() => {
+    if (!menuData || vipDefaultsAppliedSlug === menuData.restaurant.slug) return;
+    const profile = menuData.customerProfile;
+    if (!profile) return;
+
+    setVipDefaultsAppliedSlug(menuData.restaurant.slug);
+    if (!mesaParam) {
+      if (profile.defaultFulfillment === 'ENTREGA' && !menuData.settings.acceptsDelivery) {
+        setFulfillmentType('RETIRADA');
+      } else {
+        setFulfillmentType(profile.defaultFulfillment);
+      }
+    }
+    if (profile.defaultOrderNotes) {
+      setNotes((prev) => prev || profile.defaultOrderNotes || '');
+    }
+    if (profile.savedAddresses.length > 0) {
+      const preferred =
+        profile.savedAddresses.find((a) => a.isDefault) ?? profile.savedAddresses[0];
+      setSelectedAddressId(preferred.id);
+      const formattedLine = preferred.referencePoint
+        ? `${preferred.addressLine} (Ref.: ${preferred.referencePoint})`
+        : preferred.addressLine;
+      setDeliveryAddress((prev) => prev || formattedLine);
+      if (preferred.latitude != null && preferred.longitude != null) {
+        const lat = preferred.latitude;
+        const lng = preferred.longitude;
+        setCustomerLocation((prev) => prev ?? { latitude: lat, longitude: lng });
+      }
+    }
+  }, [menuData, vipDefaultsAppliedSlug, mesaParam]);
 
   useEffect(() => {
     if (!menuData || repeatLoadedSlug === menuData.restaurant.slug) return;
@@ -333,37 +506,9 @@ export function PublicMenuPage() {
     const parsedItems = parseRepeatOrderItemsParam(rawItemsParam);
     if (parsedItems.length === 0) return;
 
-    const availableProducts = new Map<string, PublicMenuProduct>();
-    for (const cat of menuData.categories) {
-      for (const prod of cat.products) {
-        if (prod.isAvailable && prod.optionsJson.length === 0) {
-          availableProducts.set(prod.id, prod);
-        }
-      }
-    }
-
-    const nextCart: Record<string, CartEntry> = {};
-    for (const entry of parsedItems) {
-      const matched = availableProducts.get(entry.productId);
-      if (matched) {
-        const unitPriceKz = getEffectiveProductPriceKz(matched.priceKz, matched.promoPriceKz);
-        nextCart[matched.id] = {
-          key: matched.id,
-          product: matched,
-          quantity: entry.quantity,
-          selectedOptionIds: [],
-          selectedOptionsSummary: null,
-          unitPriceKz,
-        };
-      }
-    }
-
+    hydrateItemsIntoCart(parsedItems);
     setRepeatLoadedSlug(menuData.restaurant.slug);
-    if (Object.keys(nextCart).length > 0) {
-      setCart(nextCart);
-      setCartOpen(true);
-    }
-  }, [menuData, repeatLoadedSlug, searchParams]);
+  }, [menuData, repeatLoadedSlug, searchParams, hydrateItemsIntoCart]);
 
   const cartItems = useMemo(() => Object.values(cart), [cart]);
 
@@ -541,6 +686,10 @@ export function PublicMenuPage() {
 
   async function handleTableCall(callType: TableCallType): Promise<void> {
     if (!menuData) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setTableCallError('Está sem ligação à internet. Ligue os dados móveis ou Wi-Fi para chamar o empregado.');
+      return;
+    }
     const trimmedTable = tableLabel.trim();
     if (!trimmedTable) {
       setTableCallError('Indique o número da sua mesa antes de chamar a equipa.');
@@ -592,6 +741,73 @@ export function PublicMenuPage() {
     }
   }
 
+  async function handleToggleFavoriteProduct(productId: string): Promise<void> {
+    if (!token || favoriteProductBusyId) return;
+    setFavoriteProductBusyId(productId);
+    const currentlyFav = favoriteProductIds.has(productId);
+    setFavoriteProductIds((prev) => {
+      const next = new Set(prev);
+      if (currentlyFav) {
+        next.delete(productId);
+      } else {
+        next.add(productId);
+      }
+      return next;
+    });
+    try {
+      if (currentlyFav) {
+        await deleteFavoriteProduct(token, productId);
+      } else {
+        await postAddFavoriteProduct(token, productId);
+      }
+    } catch {
+      setFavoriteProductIds((prev) => {
+        const next = new Set(prev);
+        if (currentlyFav) {
+          next.add(productId);
+        } else {
+          next.delete(productId);
+        }
+        return next;
+      });
+    } finally {
+      setFavoriteProductBusyId(null);
+    }
+  }
+
+  function handleSelectSavedAddress(addr: CustomerAddressRecord): void {
+    setSelectedAddressId(addr.id);
+    const formattedLine = addr.referencePoint
+      ? `${addr.addressLine} (Ref.: ${addr.referencePoint})`
+      : addr.addressLine;
+    setDeliveryAddress(formattedLine);
+    if (addr.latitude != null && addr.longitude != null) {
+      setCustomerLocation({ latitude: addr.latitude, longitude: addr.longitude });
+    }
+  }
+
+  async function handleCopyOpenTableTab(): Promise<void> {
+    if (!menuData?.customerHistory?.openTableTab) return;
+    const tab = menuData.customerHistory.openTableTab;
+    const message = formatSplitBillShareMessage({
+      restaurantName: menuData.restaurant.name,
+      tableLabel: tab.tableLabel ?? (tableLabel.trim() || null),
+      orders: tab.orders,
+      totalKz: tab.totalKz,
+      splitCount: splitPeopleCount,
+      paymentExpressPhone: canShowPaymentCoordinates ? menuData.settings.paymentExpressPhone : null,
+      paymentIban: canShowPaymentCoordinates ? menuData.settings.paymentIban : null,
+      paymentAccountHolder: canShowPaymentCoordinates ? menuData.settings.paymentAccountHolder : null,
+    });
+    try {
+      await navigator.clipboard.writeText(message);
+      setCopiedTabBill(true);
+      window.setTimeout(() => setCopiedTabBill(false), 2200);
+    } catch {
+      setCopiedTabBill(false);
+    }
+  }
+
   async function handleInlineAuth(event: FormEvent): Promise<void> {
     event.preventDefault();
     setAuthError(null);
@@ -604,7 +820,7 @@ export function PublicMenuPage() {
       }
       setAuthSubmitting(true);
       try {
-        const loggedUser = await login(parsed.data);
+        const loggedUser = await login({ ...parsed.data, rememberMe: true });
         setCustomerName(loggedUser.name);
         if (loggedUser.phone) setCustomerPhone(loggedUser.phone);
       } catch (err: unknown) {
@@ -627,7 +843,7 @@ export function PublicMenuPage() {
     }
     setAuthSubmitting(true);
     try {
-      const createdUser = await register(parsed.data);
+      const createdUser = await register({ ...parsed.data, rememberMe: true });
       setCustomerName(createdUser.name);
       if (createdUser.phone) setCustomerPhone(createdUser.phone);
     } catch (err: unknown) {
@@ -663,6 +879,10 @@ export function PublicMenuPage() {
   async function handleSubmitOrder(event: FormEvent): Promise<void> {
     event.preventDefault();
     if (!menuData || cartItems.length === 0) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setOrderError('Está sem ligação à internet. Ligue os dados móveis ou Wi-Fi para enviar o pedido.');
+      return;
+    }
     if (!menuData.settings.isOpenNow) {
       setOrderError('Este estabelecimento encontra-se em pausa de pedidos neste momento.');
       return;
@@ -681,6 +901,9 @@ export function PublicMenuPage() {
       deliveryAddress: fulfillmentType === 'MESA' ? null : deliveryAddress.trim() || null,
       customerLocation: fulfillmentType === 'ENTREGA' ? customerLocation : null,
       notes: notes.trim() || null,
+      redeemLoyaltyReward: Boolean(
+        isAuthenticated && menuData.loyalty?.rewardReady && redeemLoyaltyReward,
+      ),
       items: cartItems.map((entry) => ({
         productId: entry.product.id,
         quantity: entry.quantity,
@@ -700,10 +923,11 @@ export function PublicMenuPage() {
       const res = await postPublicOrder(token ?? null, menuData.restaurant.slug, parsed.data);
       setOrderResult(res);
       setCart({});
-      setNotes('');
-      setCustomerLocation(null);
+      setRedeemLoyaltyReward(false);
+      setNotes(menuData.customerProfile?.defaultOrderNotes ?? '');
       if (token) {
         void refreshNotifications();
+        void loadMenu();
       }
     } catch (err: unknown) {
       setOrderError(
@@ -773,6 +997,23 @@ export function PublicMenuPage() {
       cat.products.filter((p) => p.isFeatured && p.isAvailable),
     );
   }, [menuData, searchQuery, selectedCategoryId]);
+
+  const habitualAndFavoriteProducts = useMemo(() => {
+    if (!menuData || !isAuthenticated || searchQuery.trim() || selectedCategoryId) return [];
+    const habitualSet = new Set(menuData.customerHistory?.habitualProductIds ?? []);
+    const matched: PublicMenuProduct[] = [];
+    const seen = new Set<string>();
+    for (const cat of menuData.categories) {
+      for (const prod of cat.products) {
+        if (!prod.isAvailable || seen.has(prod.id)) continue;
+        if (favoriteProductIds.has(prod.id) || habitualSet.has(prod.id)) {
+          seen.add(prod.id);
+          matched.push(prod);
+        }
+      }
+    }
+    return matched.slice(0, 6);
+  }, [menuData, isAuthenticated, searchQuery, selectedCategoryId, favoriteProductIds]);
 
   if (loading) {
     return (
@@ -852,14 +1093,20 @@ export function PublicMenuPage() {
       className={`min-h-screen pb-24 ${fontClass}`}
       style={{ backgroundColor: theme.surfaceColor, color: surfaceFg }}
     >
-      {theme.showCoverImage && restaurant.coverUrl && (
+      {theme.showCoverImage && restaurant.coverUrl && !failedHeaderImageUrls.has(restaurant.coverUrl) && (
         <div className="h-44 sm:h-60 w-full bg-black/10 overflow-hidden">
           <img
-            src={restaurant.coverUrl}
+            src={optimizeImageUrl(restaurant.coverUrl, { width: 1200, quality: 'auto:good' })}
             alt={`Capa de ${restaurant.name}`}
             decoding="async"
             fetchPriority="high"
             referrerPolicy="no-referrer"
+            onError={() => {
+              const url = restaurant.coverUrl;
+              if (url) {
+                setFailedHeaderImageUrls((prev) => new Set(prev).add(url));
+              }
+            }}
             className="w-full h-full object-cover"
           />
         </div>
@@ -871,12 +1118,18 @@ export function PublicMenuPage() {
       >
         <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-4 min-w-0">
-            {restaurant.logoUrl ? (
+            {restaurant.logoUrl && !failedHeaderImageUrls.has(restaurant.logoUrl) ? (
               <img
-                src={restaurant.logoUrl}
+                src={optimizeImageUrl(restaurant.logoUrl, { width: 160 })}
                 alt={`Logótipo de ${restaurant.name}`}
                 decoding="async"
                 referrerPolicy="no-referrer"
+                onError={() => {
+                  const url = restaurant.logoUrl;
+                  if (url) {
+                    setFailedHeaderImageUrls((prev) => new Set(prev).add(url));
+                  }
+                }}
                 className="w-16 h-16 rounded-2xl border border-white/20 object-cover shrink-0 bg-white"
               />
             ) : (
@@ -1341,6 +1594,135 @@ export function PublicMenuPage() {
           </div>
         ))}
 
+        {/* Authenticated Customer VIP Welcome + Repeat Last Order + Open Table Tab */}
+        {isAuthenticated &&
+          user &&
+          (menuData.customerHistory?.lastOrder || menuData.customerHistory?.openTableTab) && (
+            <section
+              aria-label="Atalhos da sua conta neste restaurante"
+              data-testid="vip-customer-strip"
+              className="bg-white text-[#0F1F18] border border-[#16A34A]/40 rounded-2xl p-4 sm:p-5 space-y-4"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-0.5 min-w-0">
+                  <p className="text-sm font-bold text-[#0B3B2B]">
+                    Bem-vindo de volta, {user.name.trim().split(/\s+/)[0]}
+                  </p>
+                  {menuData.customerHistory?.lastOrder && (
+                    <p className="text-xs text-[#475850]">
+                      Último pedido nesta casa:{' '}
+                      <strong className="font-mono">
+                        #{menuData.customerHistory.lastOrder.orderNumber}
+                      </strong>{' '}
+                      ·{' '}
+                      <span className="font-mono font-semibold tabular-nums">
+                        {formatKz(menuData.customerHistory.lastOrder.totalKz)}
+                      </span>
+                    </p>
+                  )}
+                </div>
+
+                {canOrderOnline && menuData.customerHistory?.lastOrder && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (menuData.customerHistory?.lastOrder) {
+                        hydrateItemsIntoCart(menuData.customerHistory.lastOrder.items);
+                      }
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 text-xs font-bold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-xl cursor-pointer shrink-0"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Repetir (#{menuData.customerHistory.lastOrder.orderNumber})</span>
+                  </button>
+                )}
+              </div>
+
+              {menuData.customerHistory?.openTableTab && (
+                <div className="pt-3 border-t border-[#EEF2F0] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="font-bold text-[#0F1F18]">
+                        A Sua Conta na Mesa
+                        {menuData.customerHistory.openTableTab.tableLabel
+                          ? ` (${menuData.customerHistory.openTableTab.tableLabel})`
+                          : ''}
+                      </span>
+                      <span aria-hidden="true" className="text-[#86978E]">
+                        ·
+                      </span>
+                      <span className="font-mono tabular-nums text-[#556960]">
+                        {menuData.customerHistory.openTableTab.ordersCount}{' '}
+                        {menuData.customerHistory.openTableTab.ordersCount === 1
+                          ? 'pedido'
+                          : 'pedidos'}
+                      </span>
+                      <span aria-hidden="true" className="text-[#86978E]">
+                        ·
+                      </span>
+                      <span className="font-mono font-extrabold tabular-nums text-[#0B3B2B]">
+                        {formatKz(menuData.customerHistory.openTableTab.totalKz)}
+                      </span>
+                    </div>
+                    {splitPeopleCount > 1 && (
+                      <p className="text-xs text-[#15803D] font-semibold font-mono tabular-nums">
+                        Divisão por {splitPeopleCount} pessoas:{' '}
+                        {formatKz(
+                          Math.round(
+                            (menuData.customerHistory.openTableTab.totalKz / splitPeopleCount) *
+                              100,
+                          ) / 100,
+                        )}{' '}
+                        cada
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <label
+                      htmlFor="split-people-select"
+                      className="inline-flex items-center gap-1.5 text-xs text-[#475850]"
+                    >
+                      <Users className="w-3.5 h-3.5 text-[#0B3B2B]" />
+                      <select
+                        id="split-people-select"
+                        aria-label="Dividir conta por número de pessoas"
+                        value={splitPeopleCount}
+                        onChange={(e) => setSplitPeopleCount(Number(e.target.value))}
+                        className="px-2 py-1.5 text-xs font-semibold bg-[#F8FAF9] border border-[#DDE4E0] rounded-lg"
+                      >
+                        <option value={1}>Sem divisão</option>
+                        <option value={2}>Dividir por 2</option>
+                        <option value={3}>Dividir por 3</option>
+                        <option value={4}>Dividir por 4</option>
+                        <option value={5}>Dividir por 5</option>
+                        <option value={6}>Dividir por 6</option>
+                      </select>
+                    </label>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyOpenTableTab()}
+                      className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 text-xs font-bold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] border border-[#DDE4E0] rounded-lg cursor-pointer"
+                    >
+                      {copiedTabBill ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                          <span className="text-[#16A34A]">Conta Copiada</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Copiar Conta p/ Dividir</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
         {/* Loyalty Banner */}
         {canUseLoyalty && settings.loyaltyEnabled && (
           <section
@@ -1362,7 +1744,7 @@ export function PublicMenuPage() {
                 {isAuthenticated && menuData.loyalty ? (
                   <p className="text-xs font-semibold text-[#15803D] pt-0.5">
                     {menuData.loyalty.rewardReady
-                      ? `Tem ${menuData.loyalty.stampsCount}/${menuData.loyalty.targetOrders} carimbos! O seu prémio está pronto a resgatar no balcão ou com o restaurante.`
+                      ? `Tem ${menuData.loyalty.stampsCount}/${menuData.loyalty.targetOrders} carimbos! Active o seu prémio em 1 clique no carrinho ou ao balcão.`
                       : `Os seus carimbos: ${menuData.loyalty.stampsCount}/${menuData.loyalty.targetOrders} · faltam ${menuData.loyalty.remainingOrders} ${menuData.loyalty.remainingOrders === 1 ? 'pedido concluído' : 'pedidos concluídos'}.`}
                   </p>
                 ) : (
@@ -1397,6 +1779,34 @@ export function PublicMenuPage() {
           </section>
         )}
 
+        {habitualAndFavoriteProducts.length > 0 && (
+          <section aria-labelledby="heading-habituals-favorites" className="space-y-4">
+            <div className="flex items-center gap-2">
+              <Heart className="w-4 h-4 text-[#DC2626] fill-[#DC2626]" />
+              <h2 id="heading-habituals-favorites" className="text-lg font-bold">
+                Os Meus Habituais e Favoritos nesta Casa
+              </h2>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {habitualAndFavoriteProducts.map((prod) => (
+                <PublicProductCard
+                  key={`vip-${prod.id}`}
+                  product={prod}
+                  qty={qtyByProductId.get(prod.id) ?? 0}
+                  accentColor={theme.accentColor}
+                  accentFg={accentFg}
+                  canOrderOnline={canOrderOnline}
+                  showFavoriteToggle={isAuthenticated}
+                  isFavoriteProduct={favoriteProductIds.has(prod.id)}
+                  onToggleFavoriteProduct={() => void handleToggleFavoriteProduct(prod.id)}
+                  onAdd={() => handleProductAddClick(prod)}
+                  onChangeQty={(delta) => updateQuantity(prod.id, delta)}
+                />
+              ))}
+            </div>
+          </section>
+        )}
+
         {featuredProducts.length > 0 && (
           <section className="space-y-4">
             <div className="flex items-center gap-2">
@@ -1412,6 +1822,9 @@ export function PublicMenuPage() {
                   accentColor={theme.accentColor}
                   accentFg={accentFg}
                   canOrderOnline={canOrderOnline}
+                  showFavoriteToggle={isAuthenticated}
+                  isFavoriteProduct={favoriteProductIds.has(prod.id)}
+                  onToggleFavoriteProduct={() => void handleToggleFavoriteProduct(prod.id)}
                   onAdd={() => handleProductAddClick(prod)}
                   onChangeQty={(delta) => updateQuantity(prod.id, delta)}
                 />
@@ -1448,6 +1861,9 @@ export function PublicMenuPage() {
                     accentColor={theme.accentColor}
                     accentFg={accentFg}
                     canOrderOnline={canOrderOnline}
+                    showFavoriteToggle={isAuthenticated}
+                    isFavoriteProduct={favoriteProductIds.has(prod.id)}
+                    onToggleFavoriteProduct={() => void handleToggleFavoriteProduct(prod.id)}
                     onAdd={() => handleProductAddClick(prod)}
                     onChangeQty={(delta) => updateQuantity(prod.id, delta)}
                   />
@@ -1565,6 +1981,11 @@ export function PublicMenuPage() {
                         : ''}
                       O restaurante já recebeu os detalhes. Conclua o envio pelo WhatsApp abaixo.
                     </p>
+                    {orderResult.order.loyaltyRewardRedeemed && (
+                      <p className="text-xs font-bold text-[#15803D] pt-0.5">
+                        Prémio de fidelidade activado e registado neste pedido.
+                      </p>
+                    )}
                   </div>
 
                   <div className="border border-[#DDE4E0] rounded-xl p-4 space-y-3">
@@ -2083,7 +2504,44 @@ export function PublicMenuPage() {
                           )}
 
                           {fulfillmentType === 'ENTREGA' && (
-                            <div className="pt-1 space-y-1.5">
+                            <div className="pt-1 space-y-2">
+                              {isAuthenticated &&
+                                (menuData.customerProfile?.savedAddresses?.length ?? 0) > 0 && (
+                                  <div className="space-y-1.5">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-[11px] font-bold text-[#0B3B2B]">
+                                        As suas moradas guardadas (1 toque):
+                                      </span>
+                                      <Link
+                                        to="/meus-pedidos"
+                                        className="text-[11px] font-semibold text-[#556960] hover:text-[#0B3B2B] underline"
+                                      >
+                                        Gerir moradas
+                                      </Link>
+                                    </div>
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {menuData.customerProfile!.savedAddresses.map((addr) => {
+                                        const isPicked = selectedAddressId === addr.id;
+                                        return (
+                                          <button
+                                            key={addr.id}
+                                            type="button"
+                                            onClick={() => handleSelectSavedAddress(addr)}
+                                            className={`px-2.5 py-1.5 rounded-lg border text-left text-xs cursor-pointer transition-colors ${
+                                              isPicked
+                                                ? 'bg-[#0B3B2B] text-white border-[#0B3B2B] font-bold'
+                                                : 'bg-[#F8FAF9] text-[#2A3B33] border-[#DDE4E0] hover:bg-[#EFF3F1] font-semibold'
+                                            }`}
+                                          >
+                                            <span>{addr.label}</span>
+                                            {addr.latitude != null ? ' · GPS' : ''}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                )}
+
                               <div className="flex flex-wrap items-center gap-2">
                                 <button
                                   type="button"
@@ -2124,9 +2582,42 @@ export function PublicMenuPage() {
                         </div>
 
                         <div className="space-y-1">
-                          <label htmlFor="order-notes" className="block text-xs font-semibold text-[#2A3B33]">
-                            Observações (opcional)
-                          </label>
+                          <div className="flex items-center justify-between gap-2">
+                            <label
+                              htmlFor="order-notes"
+                              className="block text-xs font-semibold text-[#2A3B33]"
+                            >
+                              Observações (opcional)
+                            </label>
+                            {isAuthenticated && menuData.customerProfile?.defaultPaymentMethod && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const pm = menuData.customerProfile?.defaultPaymentMethod as
+                                    | CustomerPreferredPaymentMethod
+                                    | undefined;
+                                  const pmLabel = pm ? CUSTOMER_PAYMENT_LABELS[pm] : '';
+                                  if (!pmLabel) return;
+                                  const hint = `Pagamento: ${pmLabel}`;
+                                  setNotes((prev) =>
+                                    prev.toLowerCase().includes(pmLabel.toLowerCase())
+                                      ? prev
+                                      : prev.trim()
+                                        ? `${prev.trim()} · ${hint}`
+                                        : hint,
+                                  );
+                                }}
+                                className="text-[11px] font-semibold text-[#0B3B2B] hover:underline cursor-pointer"
+                              >
+                                + Preferência (
+                                {CUSTOMER_PAYMENT_LABELS[
+                                  menuData.customerProfile
+                                    .defaultPaymentMethod as CustomerPreferredPaymentMethod
+                                ] ?? menuData.customerProfile.defaultPaymentMethod}
+                                )
+                              </button>
+                            )}
+                          </div>
                           <textarea
                             id="order-notes"
                             rows={2}
@@ -2136,6 +2627,28 @@ export function PublicMenuPage() {
                             className="w-full px-3.5 py-2 text-sm border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
                           />
                         </div>
+
+                        {isAuthenticated &&
+                          canUseLoyalty &&
+                          settings.loyaltyEnabled &&
+                          menuData.loyalty?.rewardReady && (
+                            <label className="flex items-start gap-3 p-3.5 rounded-xl bg-[#F0FDF4] border border-[#16A34A] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={redeemLoyaltyReward}
+                                onChange={(e) => setRedeemLoyaltyReward(e.target.checked)}
+                                className="mt-0.5 w-4 h-4 accent-[#16A34A] shrink-0"
+                              />
+                              <div className="text-xs space-y-0.5">
+                                <p className="font-bold text-[#166534]">
+                                  Activar Prémio de Fidelidade neste Pedido (
+                                  {menuData.loyalty.stampsCount}/{menuData.loyalty.targetOrders}{' '}
+                                  carimbos)
+                                </p>
+                                <p className="text-[#15803D]">{menuData.loyalty.rewardText}</p>
+                              </div>
+                            </label>
+                          )}
 
                         {!settings.isOpenNow && (
                           <p className="text-xs font-semibold text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] rounded-lg p-3">
@@ -2265,7 +2778,7 @@ export function PublicMenuPage() {
         </div>
       )}
 
-      <QrScannerModal open={qrOpen} onClose={() => setQrOpen(false)} />
+      <LazyQrScannerModal open={qrOpen} onClose={() => setQrOpen(false)} />
     </div>
   );
 }
@@ -2276,6 +2789,9 @@ interface PublicProductCardProps {
   accentColor: string;
   accentFg: string;
   canOrderOnline: boolean;
+  showFavoriteToggle: boolean;
+  isFavoriteProduct: boolean;
+  onToggleFavoriteProduct: () => void;
   onAdd: () => void;
   onChangeQty: (delta: number) => void;
 }
@@ -2286,28 +2802,53 @@ function PublicProductCard({
   accentColor,
   accentFg,
   canOrderOnline,
+  showFavoriteToggle,
+  isFavoriteProduct,
+  onToggleFavoriteProduct,
   onAdd,
   onChangeQty,
 }: PublicProductCardProps) {
+  const [failedImageUrl, setFailedImageUrl] = useState<string | null>(null);
   const onPromo = hasActiveProductPromo(product.priceKz, product.promoPriceKz);
   const effectivePrice = getEffectiveProductPriceKz(product.priceKz, product.promoPriceKz);
   const hasOptions = product.optionsJson.length > 0;
+  const showImage = Boolean(product.imageUrl) && failedImageUrl !== product.imageUrl;
 
   return (
     <article className="bg-white text-[#0F1F18] border border-black/10 rounded-2xl overflow-hidden flex flex-col justify-between transition-transform duration-150 hover:-translate-y-0.5">
       <div>
         <div className="aspect-[16/10] w-full bg-[#F4F6F5] overflow-hidden flex items-center justify-center relative">
-          {product.imageUrl ? (
+          {showImage && product.imageUrl ? (
             <img
-              src={product.imageUrl}
+              src={optimizeImageUrl(product.imageUrl, { width: 480 })}
               alt={product.name}
               loading="lazy"
               decoding="async"
               referrerPolicy="no-referrer"
+              onError={() => setFailedImageUrl(product.imageUrl)}
               className="w-full h-full object-cover"
             />
           ) : (
             <UtensilsCrossed className="w-8 h-8 text-[#93A49B]" />
+          )}
+          {showFavoriteToggle && (
+            <button
+              type="button"
+              onClick={onToggleFavoriteProduct}
+              aria-pressed={isFavoriteProduct}
+              aria-label={
+                isFavoriteProduct
+                  ? `Remover ${product.name} dos pratos favoritos`
+                  : `Guardar ${product.name} nos pratos favoritos`
+              }
+              className="absolute top-2.5 right-2.5 min-w-[40px] min-h-[40px] rounded-xl bg-white/95 border border-black/10 flex items-center justify-center cursor-pointer hover:bg-white transition-colors"
+            >
+              <Heart
+                className={`w-4 h-4 ${
+                  isFavoriteProduct ? 'fill-[#DC2626] text-[#DC2626]' : 'text-[#475850]'
+                }`}
+              />
+            </button>
           )}
         </div>
 

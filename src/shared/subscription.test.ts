@@ -141,4 +141,16 @@ test('buildRenewalRequestMessage includes restaurant, slug, plan, and Kz amount'
   assert.match(msg, /Pro/);
   assert.match(msg, /5 000 Kz/);
   assert.match(msg, /20\/11\/2026/);
+
+  const quarterlyMsg = buildRenewalRequestMessage({
+    restaurantName: 'Sabores de Benguela',
+    restaurantSlug: 'sabores-de-benguela',
+    plan: 'PRO',
+    monthlyFeeKz: 5000,
+    expiresAt: null,
+    cycleLabel: 'Trimestral (90 + 15 dias bónus)',
+    totalAmountKz: 15000,
+  });
+  assert.match(quarterlyMsg, /Trimestral/);
+  assert.match(quarterlyMsg, /15 000 Kz/);
 });

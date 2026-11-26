@@ -182,6 +182,30 @@ export function buildLoyaltyRedeemedNotificationCopy(input: {
   };
 }
 
+export function buildLoyaltyRedeemedOnOrderCopy(input: {
+  restaurantName: string;
+  orderNumber: string;
+  customerName: string;
+  rewardText?: string | null;
+}): { title: string; message: string } {
+  const reward = input.rewardText?.trim() || 'Prémio de fidelidade';
+  return {
+    title: `Prémio activado no pedido #${input.orderNumber}`,
+    message: `${input.customerName} activou o cartão de fidelidade (${reward}) no pedido #${input.orderNumber} em ${input.restaurantName}.`,
+  };
+}
+
+export function buildCustomerOrderCancelledRestaurantCopy(input: {
+  restaurantName: string;
+  orderNumber: string;
+  customerName: string;
+}): { title: string; message: string } {
+  return {
+    title: `Pedido #${input.orderNumber} cancelado pelo cliente`,
+    message: `${input.customerName} cancelou o pedido #${input.orderNumber} em ${input.restaurantName} antes da confirmação.`,
+  };
+}
+
 export function buildRenewalSubmittedNotificationCopy(input: {
   restaurantName: string;
   planLabel: string;

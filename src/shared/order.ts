@@ -160,6 +160,7 @@ export function formatWhatsappOrderMessage(input: {
   customerLocationUrl?: string | null;
   deliveryFeeKz?: number;
   notes?: string | null;
+  loyaltyRewardText?: string | null;
   items: ReadonlyArray<{
     productName: string;
     quantity: number;
@@ -206,6 +207,10 @@ export function formatWhatsappOrderMessage(input: {
 
   if (input.deliveryFeeKz && input.deliveryFeeKz > 0) {
     lines.push(`- Taxa de entrega: ${formatKz(input.deliveryFeeKz)}`);
+  }
+
+  if (input.loyaltyRewardText?.trim()) {
+    lines.push(`- *Fidelidade activada:* ${input.loyaltyRewardText.trim()}`);
   }
 
   lines.push('', `*Total: ${formatKz(input.totalKz)}*`);

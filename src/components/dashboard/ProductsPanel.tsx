@@ -16,6 +16,7 @@ import { Lock } from 'lucide-react';
 import QRCode from 'qrcode';
 import { formatKz } from '../../shared/health.ts';
 import type { PlanTierId } from '../../shared/health.ts';
+import { optimizeImageUrl } from '../../shared/media.ts';
 import { getContrastTextColor } from '../../shared/order.ts';
 import type { PlanEntitlements } from '../../shared/planFeatures.ts';
 import {
@@ -1129,8 +1130,10 @@ export function ProductsPanel({
                           <div className="w-11 h-11 rounded-lg border border-[#DDE4E0] bg-[#F4F6F5] flex items-center justify-center overflow-hidden shrink-0">
                             {prod.imageUrl ? (
                               <img
-                                src={prod.imageUrl}
+                                src={optimizeImageUrl(prod.imageUrl, { width: 160 })}
                                 alt={prod.name}
+                                loading="lazy"
+                                decoding="async"
                                 referrerPolicy="no-referrer"
                                 className="w-full h-full object-cover"
                               />

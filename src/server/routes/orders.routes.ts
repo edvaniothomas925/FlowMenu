@@ -35,6 +35,7 @@ function serializeOrder(order: {
   status: string;
   sentViaWhatsapp: boolean;
   loyaltyAwarded: boolean;
+  loyaltyRewardRedeemed: boolean;
   createdAt: Date;
   updatedAt: Date;
   items: Array<{
@@ -114,6 +115,7 @@ export function createOrdersRouter(): Router {
             status: true,
             sentViaWhatsapp: true,
             loyaltyAwarded: true,
+            loyaltyRewardRedeemed: true,
             createdAt: true,
             updatedAt: true,
             items: {
@@ -639,6 +641,7 @@ export function createOrdersRouter(): Router {
             status: true,
             sentViaWhatsapp: true,
             loyaltyAwarded: true,
+            loyaltyRewardRedeemed: true,
             createdAt: true,
             updatedAt: true,
             items: {

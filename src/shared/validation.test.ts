@@ -259,3 +259,164 @@ test('isSafeProofImageOrUrl and renewal/template schemas validate safely', async
   );
 });
 
+test('completeGoogleOnboardingSchema and rememberMe validate PIN, phone, and restaurant requirements', async () => {
+  const { completeGoogleOnboardingSchema, loginSchema } = await import('./validation.ts');
+
+  assert.equal(
+    loginSchema.safeParse({
+      email: 'gestor@flowmenu.ao',
+      password: 'Password123',
+      rememberMe: true,
+    }).success,
+    true,
+  );
+
+  assert.equal(
+    completeGoogleOnboardingSchema.safeParse({
+      accountType: 'restaurant',
+      name: 'Edvânio Tomás',
+      phone: '+244 923 000 111',
+      pin: '1234',
+      restaurantName: 'Cantina do Kilamba',
+      city: 'Luanda',
+      neighborhood: 'Kilamba',
+    }).success,
+    true,
+  );
+
+  // Missing restaurant name when accountType is restaurant
+  assert.equal(
+    completeGoogleOnboardingSchema.safeParse({
+      accountType: 'restaurant',
+      name: 'Edvânio Tomás',
+      phone: '+244 923 000 111',
+      pin: '1234',
+      restaurantName: '',
+    }).success,
+    false,
+  );
+
+  // Customer onboarding does not require restaurantName
+  assert.equal(
+    completeGoogleOnboardingSchema.safeParse({
+      accountType: 'customer',
+      name: 'Ana Silva',
+      phone: '923111222',
+      pin: '567890',
+    }).success,
+    true,
+  );
+
+  // Invalid PIN (non-numeric or < 4 digits)
+  assert.equal(
+    completeGoogleOnboardingSchema.safeParse({
+      accountType: 'customer',
+      name: 'Ana Silva',
+      phone: '923111222',
+      pin: '12a4',
+    }).success,
+    false,
+  );
+  assert.equal(
+    completeGoogleOnboardingSchema.safeParse({
+      accountType: 'customer',
+      name: 'Ana Silva',
+      phone: '923111222',
+      pin: '123',
+    }).success,
+    false,
+  );
+});
+
+test('googleIdTokenVerifySchema validates Google ID token and signed state payload', async () => {
+  const { googleIdTokenVerifySchema } = await import('./validation.ts');
+
+  assert.equal(
+    googleIdTokenVerifySchema.safeParse({
+      idToken: 'eyJhbGciOiJSUzI1NiIsImtpZCI6ImFiYyJ9.eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJl',
+      state: 'payloadBase64.hmacSignature',
+      rememberMe: true,
+    }).success,
+    true,
+  );
+
+  assert.equal(
+    googleIdTokenVerifySchema.safeParse({
+      idToken: 'short',
+      state: 'a',
+    }).success,
+    false,
+  );
+});
+
+test('customerProfileUpdateSchema, customerAddressSchema, and VIP createPublicOrderSchema fields validate safely', async () => {
+  const { customerProfileUpdateSchema, customerAddressSchema } = await import('./validation.ts');
+  const validUuid = '11111111-1111-4111-8111-111111111111';
+
+  assert.equal(
+    customerProfileUpdateSchema.safeParse({
+      name: 'Maria João',
+      phone: '+244 923 111 222',
+      pin: '4321',
+      defaultFulfillment: 'ENTREGA',
+      defaultPaymentMethod: 'MULTICAIXA_EXPRESS',
+      defaultOrderNotes: 'Sem cebola, tocar à campainha',
+    }).success,
+    true,
+  );
+
+  assert.equal(
+    customerProfileUpdateSchema.safeParse({
+      name: 'Maria João',
+      pin: '12ab',
+      defaultFulfillment: 'RETIRADA',
+    }).success,
+    false,
+  );
+
+  assert.equal(
+    customerAddressSchema.safeParse({
+      label: 'Casa',
+      addressLine: 'Talatona, Condomínio Girassol, Casa 12',
+      referencePoint: 'Portão verde após a farmácia',
+      latitude: -8.9182,
+      longitude: 13.1924,
+      isDefault: true,
+    }).success,
+    true,
+  );
+
+  assert.equal(
+    customerAddressSchema.safeParse({
+      label: 'A',
+      addressLine: 'Rua',
+    }).success,
+    false,
+  );
+
+  assert.equal(
+    createPublicOrderSchema.safeParse({
+      customerName: 'Maria João',
+      fulfillmentType: 'ENTREGA',
+      redeemLoyaltyReward: true,
+      items: [
+        {
+          productId: validUuid,
+          quantity: 2,
+          selectedOptionIds: ['opt-1', 'opt-2'],
+        },
+      ],
+    }).success,
+    true,
+  );
+});
+
+test('verifyPinSchema validates 4 to 6 numeric digits strictly', async () => {
+  const { verifyPinSchema } = await import('./validation.ts');
+
+  assert.equal(verifyPinSchema.safeParse({ pin: '4820' }).success, true);
+  assert.equal(verifyPinSchema.safeParse({ pin: '482019' }).success, true);
+  assert.equal(verifyPinSchema.safeParse({ pin: '123' }).success, false);
+  assert.equal(verifyPinSchema.safeParse({ pin: '1234567' }).success, false);
+  assert.equal(verifyPinSchema.safeParse({ pin: '12ab' }).success, false);
+});

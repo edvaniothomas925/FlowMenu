@@ -28,6 +28,7 @@ import {
   formatDistancePt,
 } from '../shared/geo.ts';
 import { formatKz } from '../shared/health.ts';
+import { optimizeImageUrl } from '../shared/media.ts';
 import { hasActiveProductPromo } from '../shared/productOptions.ts';
 import type { PublicDirectoryRestaurant } from '../types/menu.ts';
 
@@ -61,6 +62,7 @@ export function PublicCatalogSection({ onOpenQrScanner }: PublicCatalogSectionPr
   const [gpsError, setGpsError] = useState<string | null>(null);
 
   const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
+  const [failedImageUrls, setFailedImageUrls] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     if (!isAuthenticated || !token) {
@@ -514,13 +516,19 @@ export function PublicCatalogSection({ onOpenQrScanner }: PublicCatalogSectionPr
                     className="h-28 w-full relative overflow-hidden"
                     style={{ backgroundColor: rest.theme.primaryColor }}
                   >
-                    {rest.coverUrl && (
+                    {rest.coverUrl && !failedImageUrls.has(rest.coverUrl) && (
                       <img
-                        src={rest.coverUrl}
+                        src={optimizeImageUrl(rest.coverUrl, { width: 640 })}
                         alt={`Capa de ${rest.name}`}
                         loading="lazy"
                         decoding="async"
                         referrerPolicy="no-referrer"
+                        onError={() => {
+                          const url = rest.coverUrl;
+                          if (url) {
+                            setFailedImageUrls((prev) => new Set(prev).add(url));
+                          }
+                        }}
                         className="w-full h-full object-cover opacity-85"
                       />
                     )}
@@ -546,13 +554,19 @@ export function PublicCatalogSection({ onOpenQrScanner }: PublicCatalogSectionPr
 
                   <div className="px-5 pb-4 -mt-7 relative space-y-3">
                     <div className="flex items-end justify-between gap-2">
-                      {rest.logoUrl ? (
+                      {rest.logoUrl && !failedImageUrls.has(rest.logoUrl) ? (
                         <img
-                          src={rest.logoUrl}
+                          src={optimizeImageUrl(rest.logoUrl, { width: 128 })}
                           alt={rest.name}
                           loading="lazy"
                           decoding="async"
                           referrerPolicy="no-referrer"
+                          onError={() => {
+                            const url = rest.logoUrl;
+                            if (url) {
+                              setFailedImageUrls((prev) => new Set(prev).add(url));
+                            }
+                          }}
                           className="w-14 h-14 rounded-xl border-2 border-white bg-white object-cover shadow-xs"
                         />
                       ) : (

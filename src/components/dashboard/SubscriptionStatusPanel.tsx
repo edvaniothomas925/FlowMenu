@@ -161,13 +161,14 @@ export function SubscriptionStatusPanel({
   const cyclePricing = computeBillingCyclePricing(planSpec.monthlyFeeKz, selectedCycle);
 
   async function handleCopyRenewalRequest(): Promise<void> {
-    if (!subscription) return;
     const message = buildRenewalRequestMessage({
       restaurantName,
       restaurantSlug,
       plan: selectedPlan,
       monthlyFeeKz: planSpec.monthlyFeeKz,
-      expiresAt: subscription.expiresAt,
+      expiresAt: subscription?.expiresAt ?? null,
+      cycleLabel: cyclePricing.label,
+      totalAmountKz: cyclePricing.totalAmountKz,
     });
     try {
       await navigator.clipboard.writeText(message);

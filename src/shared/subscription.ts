@@ -257,6 +257,8 @@ export function buildRenewalRequestMessage(params: {
   plan: PlanTierId;
   monthlyFeeKz: number;
   expiresAt: string | Date | null;
+  cycleLabel?: string;
+  totalAmountKz?: number;
 }): string {
   const planName = PLAN_LABELS[params.plan] ?? params.plan;
   const expiryNote = params.expiresAt
@@ -265,11 +267,15 @@ export function buildRenewalRequestMessage(params: {
         return Number.isNaN(d.getTime()) ? '' : ` (validade: ${formatDatePtUtc(d)})`;
       })()
     : '';
+  const cycleLine =
+    params.cycleLabel && params.totalAmountKz !== undefined
+      ? `Plano: ${planName} · ${params.cycleLabel} — Total: ${formatKz(params.totalAmountKz)}${expiryNote}.`
+      : `Plano: ${planName} — ${formatKz(params.monthlyFeeKz)}/mês${expiryNote}.`;
 
   return [
     `Olá equipa FlowBusiness,`,
     `Solicito a renovação da mensalidade do restaurante *${params.restaurantName}* (/menu/${params.restaurantSlug}).`,
-    `Plano: ${planName} — ${formatKz(params.monthlyFeeKz)}/mês${expiryNote}.`,
+    cycleLine,
     `Aguardo os dados de pagamento (IBAN / Multicaixa Express) para envio do comprovativo.`,
   ].join('\n');
 }

@@ -66,6 +66,9 @@ export function enhancePostgresUrlForPool(rawUrl: string): string {
     if (!parsed.searchParams.has('pool_timeout')) {
       parsed.searchParams.set('pool_timeout', '15');
     }
+    if (process.env.VERCEL === '1' && !parsed.searchParams.has('connection_limit')) {
+      parsed.searchParams.set('connection_limit', '5');
+    }
     return parsed.toString();
   } catch {
     return rawUrl;

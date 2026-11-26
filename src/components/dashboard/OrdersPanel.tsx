@@ -720,13 +720,20 @@ export function OrdersPanel({
                         </span>
                       ) : null}
                     </p>
-                    {(order.deliveryAddress || order.tableLabel) && (
+                    {(order.deliveryAddress || order.tableLabel || order.loyaltyRewardRedeemed) && (
                       <div className="flex flex-wrap items-center gap-2 text-xs text-[#475850]">
-                        <span>
-                          {order.fulfillmentType === 'MESA'
-                            ? `Mesa: ${order.tableLabel || order.deliveryAddress || '—'}`
-                            : `Entrega / Local: ${order.deliveryAddress}`}
-                        </span>
+                        {(order.deliveryAddress || order.tableLabel) && (
+                          <span>
+                            {order.fulfillmentType === 'MESA'
+                              ? `Mesa: ${order.tableLabel || order.deliveryAddress || '—'}`
+                              : `Entrega / Local: ${order.deliveryAddress}`}
+                          </span>
+                        )}
+                        {order.loyaltyRewardRedeemed && (
+                          <span className="font-semibold text-[#15803D]">
+                            Prémio de fidelidade activado pelo cliente
+                          </span>
+                        )}
                         {safePinUrl && (
                           <a
                             href={safePinUrl}

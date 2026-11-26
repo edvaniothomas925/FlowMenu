@@ -89,15 +89,22 @@ enum NotificationAudience {
 }
 
 model User {
-  id           String       @id @default(uuid()) @db.Uuid
-  name         String
-  email        String       @unique
-  phone        String?
-  passwordHash String       @map("password_hash")
-  globalRole   GlobalRole   @default(USER) @map("global_role")
-  isActive     Boolean      @default(true) @map("is_active")
-  createdAt    DateTime     @default(now()) @map("created_at")
-  updatedAt    DateTime     @updatedAt @map("updated_at")
+  id                  String       @id @default(uuid()) @db.Uuid
+  name                String
+  email               String       @unique
+  phone               String?
+  passwordHash        String?      @map("password_hash")
+  googleId            String?      @unique @map("google_id")
+  authProvider        String       @default("LOCAL") @map("auth_provider")
+  pinHash             String?      @map("pin_hash")
+  onboardingCompleted  Boolean              @default(true) @map("onboarding_completed")
+  defaultFulfillment   String?              @default("ENTREGA") @map("default_fulfillment")
+  defaultPaymentMethod String?              @map("default_payment_method")
+  defaultOrderNotes    String?              @map("default_order_notes")
+  globalRole           GlobalRole           @default(USER) @map("global_role")
+  isActive             Boolean              @default(true) @map("is_active")
+  createdAt            DateTime             @default(now()) @map("created_at")
+  updatedAt            DateTime             @updatedAt @map("updated_at")
 
   memberships         Membership[]
   customerOrders      Order[]              @relation("CustomerOrders")
@@ -107,6 +114,9 @@ model User {
   loyaltyCards        LoyaltyCard[]
   reviews             Review[]
   favoriteRestaurants FavoriteRestaurant[]
+  favoriteProducts    FavoriteProduct[]
+  savedAddresses      CustomerAddress[]
+  sessions            UserSession[]
 
   @@map("users")
 }
@@ -139,6 +149,7 @@ model Restaurant {
   loyaltyCards        LoyaltyCard[]
   reviews             Review[]
   favoriteBy          FavoriteRestaurant[]
+  favoriteProducts    FavoriteProduct[]
   renewalRequests     RenewalRequest[]
 
   @@index([status])
@@ -217,9 +228,10 @@ model Product {
   createdAt    DateTime    @default(now()) @map("created_at")
   updatedAt    DateTime    @updatedAt @map("updated_at")
 
-  restaurant Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
-  category   Category    @relation(fields: [categoryId], references: [id], onDelete: Cascade)
-  orderItems OrderItem[]
+  restaurant       Restaurant        @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  category         Category          @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  orderItems       OrderItem[]
+  favoriteProducts FavoriteProduct[]
 
   @@index([restaurantId, categoryId, sortOrder])
   @@index([restaurantId, isFeatured])
@@ -239,11 +251,12 @@ model Order {
   deliveryFeeKz   Decimal     @default(0) @map("delivery_fee_kz") @db.Decimal(10, 2)
   notes           String?
   totalKz         Decimal     @map("total_kz") @db.Decimal(12, 2)
-  status          OrderStatus @default(PENDING)
-  sentViaWhatsapp Boolean     @default(true) @map("sent_via_whatsapp")
-  loyaltyAwarded  Boolean     @default(false) @map("loyalty_awarded")
-  createdAt       DateTime    @default(now()) @map("created_at")
-  updatedAt       DateTime    @updatedAt @map("updated_at")
+  status                OrderStatus @default(PENDING)
+  sentViaWhatsapp       Boolean     @default(true) @map("sent_via_whatsapp")
+  loyaltyAwarded        Boolean     @default(false) @map("loyalty_awarded")
+  loyaltyRewardRedeemed Boolean     @default(false) @map("loyalty_reward_redeemed")
+  createdAt             DateTime    @default(now()) @map("created_at")
+  updatedAt             DateTime    @updatedAt @map("updated_at")
 
   restaurant    Restaurant          @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
   customerUser  User?               @relation("CustomerOrders", fields: [customerUserId], references: [id], onDelete: SetNull)
@@ -283,6 +296,7 @@ model OrderItem {
   productId              String?  @map("product_id") @db.Uuid
   productName            String   @map("product_name")
   selectedOptionsSummary String?  @map("selected_options_summary")
+  selectedOptionIds      Json?    @map("selected_option_ids")
   unitPriceKz            Decimal  @map("unit_price_kz") @db.Decimal(12, 2)
   quantity               Int
   subtotalKz             Decimal  @map("subtotal_kz") @db.Decimal(12, 2)
@@ -453,6 +467,40 @@ model FavoriteRestaurant {
   @@map("favorite_restaurants")
 }
 
+model FavoriteProduct {
+  id           String   @id @default(uuid()) @db.Uuid
+  userId       String   @map("user_id") @db.Uuid
+  restaurantId String   @map("restaurant_id") @db.Uuid
+  productId    String   @map("product_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  product    Product    @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, productId])
+  @@index([userId, restaurantId])
+  @@map("favorite_products")
+}
+
+model CustomerAddress {
+  id             String   @id @default(uuid()) @db.Uuid
+  userId         String   @map("user_id") @db.Uuid
+  label          String
+  addressLine    String   @map("address_line")
+  referencePoint String?  @map("reference_point")
+  latitude       Float?
+  longitude      Float?
+  isDefault      Boolean  @default(false) @map("is_default")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isDefault])
+  @@map("customer_addresses")
+}
+
 model RenewalRequest {
   id             String               @id @default(uuid()) @db.Uuid
   restaurantId   String               @map("restaurant_id") @db.Uuid
@@ -514,4 +562,16 @@ model SystemNotification {
   @@map("system_notifications")
 }
 
+model UserSession {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at")
+  revokedAt DateTime? @map("revoked_at")
+  createdAt DateTime  @default(now()) @map("created_at")
 
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@map("user_sessions")
+}

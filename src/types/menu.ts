@@ -150,6 +150,14 @@ export interface PublicMenuResponse {
   };
   loyalty: (LoyaltyProgressEvaluation & { redeemedCount: number }) | null;
   isFavorite: boolean;
+  favoriteProductIds?: string[];
+  customerProfile?: {
+    defaultFulfillment: FulfillmentType;
+    defaultPaymentMethod: string | null;
+    defaultOrderNotes: string | null;
+    savedAddresses: CustomerAddressRecord[];
+  } | null;
+  customerHistory?: PublicMenuCustomerHistory | null;
   reviewsSummary: {
     average: number | null;
     count: number;
@@ -163,6 +171,7 @@ export interface OrderItemRecord {
   productId: string | null;
   productName: string;
   selectedOptionsSummary?: string | null;
+  selectedOptionIds?: string[];
   unitPriceKz: number;
   quantity: number;
   subtotalKz: number;
@@ -184,6 +193,7 @@ export interface OrderRecord {
   status: OrderStatusValue;
   sentViaWhatsapp: boolean;
   loyaltyAwarded?: boolean;
+  loyaltyRewardRedeemed?: boolean;
   createdAt: string;
   updatedAt?: string;
   items: OrderItemRecord[];
@@ -245,6 +255,87 @@ export interface CustomerFavoriteRecord {
       deliveryFeeKz: number | null;
     } | null;
   };
+}
+
+export interface CustomerAddressRecord {
+  id: string;
+  label: string;
+  addressLine: string;
+  referencePoint: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  isDefault: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CustomerProfileRecord {
+  id: string;
+  name: string;
+  email: string;
+  phone: string | null;
+  authProvider: string;
+  hasPin: boolean;
+  defaultFulfillment: FulfillmentType;
+  defaultPaymentMethod: string | null;
+  defaultOrderNotes: string | null;
+}
+
+export interface CustomerFavoriteProductRecord {
+  id: string;
+  productId: string;
+  restaurantId: string;
+  createdAt: string;
+  product: {
+    id: string;
+    name: string;
+    description: string | null;
+    priceKz: number;
+    promoPriceKz: number | null;
+    imageUrl: string | null;
+    isAvailable: boolean;
+  };
+  restaurant: {
+    id: string;
+    name: string;
+    slug: string;
+  };
+}
+
+export interface PublicMenuCustomerHistory {
+  lastOrder: {
+    id: string;
+    orderNumber: string;
+    totalKz: number;
+    status: OrderStatusValue;
+    createdAt: string;
+    items: Array<{
+      productId: string | null;
+      productName: string;
+      quantity: number;
+      selectedOptionsSummary: string | null;
+      selectedOptionIds: string[];
+    }>;
+  } | null;
+  habitualProductIds: string[];
+  openTableTab: {
+    tableLabel: string | null;
+    ordersCount: number;
+    itemsCount: number;
+    totalKz: number;
+    orders: Array<{
+      id: string;
+      orderNumber: string;
+      totalKz: number;
+      status: OrderStatusValue;
+      createdAt: string;
+      items: Array<{
+        productName: string;
+        quantity: number;
+        subtotalKz: number;
+      }>;
+    }>;
+  } | null;
 }
 
 export type TableCallType = 'CHAMAR_EMPREGADO' | 'PEDIR_CONTA';

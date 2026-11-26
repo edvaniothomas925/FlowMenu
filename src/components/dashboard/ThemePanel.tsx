@@ -4,6 +4,7 @@ import { ExternalLink, Palette } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { formatKz } from '../../shared/health.ts';
 import type { PlanTierId } from '../../shared/health.ts';
+import { optimizeImageUrl } from '../../shared/media.ts';
 import { getContrastTextColor } from '../../shared/order.ts';
 import { DEFAULT_THEME_VALUES } from '../../shared/planFeatures.ts';
 import type { PlanEntitlements } from '../../shared/planFeatures.ts';
@@ -354,8 +355,9 @@ export function ThemePanel({
                 <div className="h-24 w-full bg-[#E7ECEA] overflow-hidden">
                   {restaurant.coverUrl ? (
                     <img
-                      src={restaurant.coverUrl}
+                      src={optimizeImageUrl(restaurant.coverUrl, { width: 640 })}
                       alt="Capa do restaurante"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover"
                     />

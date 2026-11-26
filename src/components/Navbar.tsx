@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Bell, Menu, QrCode, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
-import { QrScannerModal } from './QrScannerModal.tsx';
+import { LazyQrScannerModal } from './LazyQrScannerModal.tsx';
 
 const NAV_LINKS = [
   { href: '#cardapios', label: 'Cardápios' },
@@ -142,7 +142,7 @@ export function Navbar() {
         )}
       </header>
 
-      <QrScannerModal open={qrOpen} onClose={() => setQrOpen(false)} />
+      <LazyQrScannerModal open={qrOpen} onClose={() => setQrOpen(false)} />
     </>
   );
 }

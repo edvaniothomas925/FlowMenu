@@ -210,6 +210,7 @@ export function DashboardPage() {
     token,
     user,
     isAuthenticated,
+    initializingSession,
     notifications,
     unreadNotificationsCount,
     markNotificationsRead,
@@ -338,10 +339,15 @@ export function DashboardPage() {
   >(null);
 
   useEffect(() => {
+    if (initializingSession) return;
     if (!isAuthenticated) {
       navigate('/entrar', { replace: true });
+      return;
     }
-  }, [isAuthenticated, navigate]);
+    if (user && user.onboardingCompleted === false) {
+      navigate('/entrar?configurar=1', { replace: true });
+    }
+  }, [initializingSession, isAuthenticated, user, navigate]);
 
   useEffect(() => {
     const requested = searchParams.get('secao') as DashboardSectionKey | null;
@@ -1601,7 +1607,17 @@ export function DashboardPage() {
     }
   }
 
-  if (!user) return null;
+  if (initializingSession) {
+    return (
+      <div className="min-h-screen bg-[#F4F6F5] flex items-center justify-center p-6">
+        <div className="bg-white border border-[#DDE4E0] rounded-xl px-6 py-4 text-sm font-medium text-[#556960]">
+          A restaurar a sua sessão...
+        </div>
+      </div>
+    );
+  }
+
+  if (!user || user.onboardingCompleted === false) return null;
 
   const isSuperAdmin = user.globalRole === 'SUPER_ADMIN';
 

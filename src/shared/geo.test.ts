@@ -65,3 +65,17 @@ test('parseRepeatOrderItemsParam and serializeRepeatOrderItemsParam round-trip v
     { productId: id2, quantity: 99 },
   ]);
 });
+
+test('parseRepeatOrderItemsParam and serializeRepeatOrderItemsParam preserve selectedOptionIds', () => {
+  const id1 = '2fea7ea4-56c8-42fa-a0d0-ca15a4963231';
+  const serialized = serializeRepeatOrderItemsParam([
+    { productId: id1, quantity: 2, selectedOptionIds: ['opt_b', 'opt_a'] },
+    { productId: id1, quantity: 1, selectedOptionIds: ['opt_c'] },
+  ]);
+  assert.equal(serialized, `${id1}:2:opt_a+opt_b,${id1}:1:opt_c`);
+  assert.deepEqual(parseRepeatOrderItemsParam(serialized), [
+    { productId: id1, quantity: 2, selectedOptionIds: ['opt_a', 'opt_b'] },
+    { productId: id1, quantity: 1, selectedOptionIds: ['opt_c'] },
+  ]);
+});
+

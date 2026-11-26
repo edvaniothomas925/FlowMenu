@@ -168,3 +168,22 @@ test('resolveJwtSecret shares persisted DB key across cold instances and auto-he
   }
 });
 
+test('parseServerEnv enables Google auth with GOOGLE_CLIENT_ID only (no secret required)', () => {
+  const withoutId = parseServerEnv({});
+  assert.equal(withoutId.googleAuthConfigured, false);
+  assert.equal(withoutId.googleClientId, null);
+
+  const withClientIdOnly = parseServerEnv({
+    GOOGLE_CLIENT_ID: '1234567890-abc.apps.googleusercontent.com',
+  });
+  assert.equal(withClientIdOnly.googleAuthConfigured, true);
+  assert.equal(withClientIdOnly.googleClientId, '1234567890-abc.apps.googleusercontent.com');
+
+  const withViteFallback = parseServerEnv({
+    VITE_GOOGLE_CLIENT_ID: '9876543210-xyz.apps.googleusercontent.com',
+  });
+  assert.equal(withViteFallback.googleAuthConfigured, true);
+  assert.equal(withViteFallback.googleClientId, '9876543210-xyz.apps.googleusercontent.com');
+});
+
+

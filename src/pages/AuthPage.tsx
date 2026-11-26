@@ -1,12 +1,19 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, ArrowLeft, Eye, EyeOff, Shield } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, CheckCircle2, Eye, EyeOff, KeyRound, LogOut, Shield } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
-import { ApiError, fetchBootstrapStatus } from '../services/api.ts';
+import {
+  ApiError,
+  fetchBootstrapStatus,
+  fetchGoogleAuthUrl,
+  postVerifyGoogleIdToken,
+} from '../services/api.ts';
+import { ANGOLA_CITIES_SUGGESTIONS } from '../shared/geo.ts';
 import { FREE_TRIAL_DAYS } from '../shared/health.ts';
 import {
   bootstrapSuperAdminSchema,
+  completeGoogleOnboardingSchema,
   loginSchema,
   registerSchema,
 } from '../shared/validation.ts';
@@ -28,10 +35,43 @@ function resolveRedirectTarget(
   return '/meus-pedidos';
 }
 
+function GoogleIcon() {
+  return (
+    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M23.745 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-8.97Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.09.73-2.48 1.16-4.22 1.16-3.24 0-5.99-2.19-6.97-5.14H1.02v3.14C3.05 21.2 7.21 24 12 24Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.03 14.01c-.25-.73-.39-1.52-.39-2.33s.14-1.6.39-2.33V6.21H1.02C.37 7.51 0 8.97 0 11.68s.37 4.17 1.02 5.47l4.01-3.14Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.62c1.8 0 3.41.62 4.68 1.84l3.51-3.51C18.07 1.14 15.3 0 12 0 7.21 0 3.05 2.8 1.02 6.89l4.01 3.14C6.01 6.81 8.76 4.62 12 4.62Z"
+      />
+    </svg>
+  );
+}
+
 export function AuthPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { user, isAuthenticated, login, register, bootstrapSuperAdmin } = useAuth();
+  const {
+    user,
+    isAuthenticated,
+    initializingSession,
+    login,
+    register,
+    loginWithGoogleResult,
+    completeOnboarding,
+    bootstrapSuperAdmin,
+    logout,
+  } = useAuth();
 
   const initialTab: AuthTab = searchParams.get('modo') === 'registar' ? 'register' : 'login';
   const initialAccountType: AccountType =
@@ -42,6 +82,7 @@ export function AuthPage() {
   const [accountType, setAccountType] = useState<AccountType>(initialAccountType);
   const [bootstrapStatus, setBootstrapStatus] = useState<BootstrapStatusResponse | null>(null);
   const [showPassword, setShowPassword] = useState(false);
+  const [rememberMe, setRememberMe] = useState(true);
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -49,14 +90,39 @@ export function AuthPage() {
   const [password, setPassword] = useState('');
   const [restaurantName, setRestaurantName] = useState('');
 
+  // Post-Google account configuration (onboarding) state
+  const [onboardingAccountType, setOnboardingAccountType] = useState<AccountType>('restaurant');
+  const [onboardingName, setOnboardingName] = useState('');
+  const [onboardingPhone, setOnboardingPhone] = useState('');
+  const [onboardingPin, setOnboardingPin] = useState('');
+  const [showOnboardingPin, setShowOnboardingPin] = useState(false);
+  const [onboardingRestaurantName, setOnboardingRestaurantName] = useState('');
+  const [onboardingCity, setOnboardingCity] = useState('Luanda');
+  const [onboardingNeighborhood, setOnboardingNeighborhood] = useState('');
+
   const [submitting, setSubmitting] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  const popupRef = useRef<Window | null>(null);
+  const googleVerifyingRef = useRef(false);
+  const rememberMeRef = useRef(rememberMe);
+  rememberMeRef.current = rememberMe;
+  const needsOnboarding = Boolean(isAuthenticated && user && user.onboardingCompleted === false);
+
   useEffect(() => {
-    if (isAuthenticated && user) {
+    if (initializingSession) return;
+    if (isAuthenticated && user && user.onboardingCompleted !== false) {
       navigate(resolveRedirectTarget(user, redirectParam), { replace: true });
     }
-  }, [isAuthenticated, user, redirectParam, navigate]);
+  }, [initializingSession, isAuthenticated, user, redirectParam, navigate]);
+
+  useEffect(() => {
+    if (user && user.onboardingCompleted === false) {
+      setOnboardingName((prev) => prev || user.name || '');
+      setOnboardingPhone((prev) => prev || user.phone || '');
+    }
+  }, [user]);
 
   useEffect(() => {
     let active = true;
@@ -70,6 +136,7 @@ export function AuthPage() {
             databaseConfigured: false,
             hasSuperAdmin: false,
             canBootstrapSuperAdmin: false,
+            googleAuthEnabled: false,
           });
         }
       });
@@ -78,9 +145,133 @@ export function AuthPage() {
     };
   }, []);
 
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) {
+        return;
+      }
+      const data = event.data as
+        | {
+            type?: string;
+            token?: string;
+            user?: AuthUser;
+            idToken?: string;
+            state?: string;
+            message?: string;
+          }
+        | null
+        | undefined;
+      if (!data || typeof data.type !== 'string') {
+        return;
+      }
+
+      if (data.type === 'FLOWMENU_GOOGLE_ID_TOKEN' && data.idToken && data.state) {
+        googleVerifyingRef.current = true;
+        setGoogleBusy(true);
+        setErrorMessage(null);
+        void postVerifyGoogleIdToken({
+          idToken: data.idToken,
+          state: data.state,
+          rememberMe: rememberMeRef.current,
+        })
+          .then((res) => {
+            const signedInUser = loginWithGoogleResult({
+              token: res.token,
+              user: res.user,
+            });
+            if (signedInUser.onboardingCompleted !== false) {
+              navigate(resolveRedirectTarget(signedInUser, redirectParam), { replace: true });
+            }
+          })
+          .catch((err: unknown) => {
+            setErrorMessage(
+              err instanceof ApiError
+                ? err.message
+                : 'Não foi possível validar a conta Google no servidor.',
+            );
+          })
+          .finally(() => {
+            googleVerifyingRef.current = false;
+            setGoogleBusy(false);
+          });
+        return;
+      }
+
+      if (data.type === 'FLOWMENU_GOOGLE_AUTH_SUCCESS' && data.token && data.user) {
+        setGoogleBusy(false);
+        setErrorMessage(null);
+        const signedInUser = loginWithGoogleResult({
+          token: data.token,
+          user: data.user,
+        });
+        if (signedInUser.onboardingCompleted !== false) {
+          navigate(resolveRedirectTarget(signedInUser, redirectParam), { replace: true });
+        }
+        return;
+      }
+
+      if (data.type === 'FLOWMENU_GOOGLE_AUTH_ERROR') {
+        setGoogleBusy(false);
+        setErrorMessage(data.message ?? 'Não foi possível concluir a autenticação com Google.');
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => {
+      window.removeEventListener('message', handleMessage);
+    };
+  }, [loginWithGoogleResult, navigate, redirectParam]);
+
+  useEffect(() => {
+    if (!googleBusy) return;
+    const poll = window.setInterval(() => {
+      if (popupRef.current && popupRef.current.closed && !googleVerifyingRef.current) {
+        setGoogleBusy(false);
+      }
+    }, 500);
+    return () => {
+      window.clearInterval(poll);
+    };
+  }, [googleBusy]);
+
   function switchTab(next: AuthTab): void {
     setActiveTab(next);
     setErrorMessage(null);
+  }
+
+  async function handleGoogleLogin(): Promise<void> {
+    setErrorMessage(null);
+    setGoogleBusy(true);
+    try {
+      const { url } = await fetchGoogleAuthUrl({
+        rememberMe,
+        origin: window.location.origin,
+      });
+      const width = 520;
+      const height = 660;
+      const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - width) / 2));
+      const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - height) / 2));
+      const popup = window.open(
+        url,
+        'flowmenu_google_oauth',
+        `width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`,
+      );
+      if (!popup) {
+        setGoogleBusy(false);
+        setErrorMessage(
+          'O seu navegador bloqueou a janela do Google. Permita popups para este site e tente novamente.',
+        );
+        return;
+      }
+      popupRef.current = popup;
+    } catch (err: unknown) {
+      setGoogleBusy(false);
+      setErrorMessage(
+        err instanceof ApiError
+          ? err.message
+          : 'Não foi possível iniciar a autenticação com Google.',
+      );
+    }
   }
 
   async function handleSubmit(event: FormEvent): Promise<void> {
@@ -88,7 +279,7 @@ export function AuthPage() {
     setErrorMessage(null);
 
     if (activeTab === 'login') {
-      const parsed = loginSchema.safeParse({ email, password });
+      const parsed = loginSchema.safeParse({ email, password, rememberMe });
       if (!parsed.success) {
         setErrorMessage(parsed.error.issues[0]?.message ?? 'Dados de entrada inválidos.');
         return;
@@ -96,7 +287,9 @@ export function AuthPage() {
       setSubmitting(true);
       try {
         const loggedUser = await login(parsed.data);
-        navigate(resolveRedirectTarget(loggedUser, redirectParam), { replace: true });
+        if (loggedUser.onboardingCompleted !== false) {
+          navigate(resolveRedirectTarget(loggedUser, redirectParam), { replace: true });
+        }
       } catch (err: unknown) {
         setErrorMessage(err instanceof ApiError ? err.message : 'Não foi possível iniciar sessão.');
       } finally {
@@ -113,6 +306,7 @@ export function AuthPage() {
         password,
         restaurantName:
           accountType === 'restaurant' ? restaurantName.trim() || undefined : undefined,
+        rememberMe,
       });
       if (!parsed.success) {
         setErrorMessage(parsed.error.issues[0]?.message ?? 'Dados de registo inválidos.');
@@ -148,6 +342,49 @@ export function AuthPage() {
     }
   }
 
+  async function handleCompleteOnboarding(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    setErrorMessage(null);
+
+    const parsed = completeGoogleOnboardingSchema.safeParse({
+      accountType: onboardingAccountType,
+      name: onboardingName,
+      phone: onboardingPhone,
+      pin: onboardingPin,
+      restaurantName:
+        onboardingAccountType === 'restaurant' ? onboardingRestaurantName.trim() : undefined,
+      city: onboardingCity.trim() || 'Luanda',
+      neighborhood: onboardingNeighborhood.trim() || undefined,
+    });
+
+    if (!parsed.success) {
+      setErrorMessage(
+        parsed.error.issues[0]?.message ?? 'Preencha todos os dados obrigatórios da conta.',
+      );
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const updatedUser = await completeOnboarding({
+        accountType: parsed.data.accountType,
+        name: parsed.data.name,
+        phone: parsed.data.phone,
+        pin: parsed.data.pin,
+        restaurantName: parsed.data.restaurantName || undefined,
+        city: parsed.data.city || 'Luanda',
+        neighborhood: parsed.data.neighborhood || undefined,
+      });
+      navigate(resolveRedirectTarget(updatedUser, redirectParam), { replace: true });
+    } catch (err: unknown) {
+      setErrorMessage(
+        err instanceof ApiError ? err.message : 'Não foi possível guardar a configuração da conta.',
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   return (
     <div className="min-h-screen bg-[#F4F6F5] text-[#0F1F18] flex flex-col">
       <header className="bg-white border-b border-[#DDE4E0]">
@@ -169,235 +406,480 @@ export function AuthPage() {
       </header>
 
       <main className="flex-1 flex items-center justify-center px-4 py-10">
-        <div className="w-full max-w-md bg-white border border-[#DDE4E0] rounded-xl p-6 sm:p-8 space-y-6">
-          <div className="space-y-1">
-            <p className="text-xs font-medium text-[#556960]">FlowBusiness · Acesso Seguro</p>
-            <h1 className="text-2xl font-bold text-[#0F1F18] tracking-tight">
-              {activeTab === 'login'
-                ? 'Entrar no FlowMenu'
-                : activeTab === 'register'
-                  ? accountType === 'customer'
-                    ? 'Criar Conta de Cliente'
-                    : 'Criar Conta de Restaurante'
-                  : 'Configurar Super Admin'}
-            </h1>
+        {initializingSession ? (
+          <div className="w-full max-w-md bg-white border border-[#DDE4E0] rounded-xl p-6 text-center text-sm font-medium text-[#556960]">
+            A verificar sessão activa...
           </div>
-
-          {bootstrapStatus && !bootstrapStatus.databaseConfigured && (
-            <div className="p-4 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] text-xs text-[#92400E] flex items-start gap-2.5">
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#D97706]" />
-              <div>
-                <p className="font-semibold">Base de dados PostgreSQL por configurar</p>
-                <p className="mt-1 leading-relaxed">
-                  Configure <code className="font-mono">DATABASE_URL</code> (Neon) e{' '}
-                  <code className="font-mono">JWT_SECRET</code> nas variáveis de ambiente da Vercel e faça{' '}
-                  <strong>Redeploy</strong> — as tabelas são criadas automaticamente sem precisar de computador.
-                </p>
+        ) : needsOnboarding && user ? (
+          <div className="w-full max-w-md bg-white border border-[#DDE4E0] rounded-xl p-6 sm:p-8 space-y-6">
+            <div className="space-y-1.5">
+              <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#15803D]">
+                <CheckCircle2 className="w-4 h-4" />
+                <span>Conta Google ligada: {user.email}</span>
               </div>
+              <h1 className="text-2xl font-bold text-[#0F1F18] tracking-tight">
+                Completar Configuração da Conta
+              </h1>
+              <p className="text-xs text-[#556960] leading-relaxed">
+                Falta apenas definir o seu PIN de segurança, contacto e dados principais para activar a conta no FlowMenu.
+              </p>
             </div>
-          )}
 
-          <div
-            role="tablist"
-            aria-label="Modo de autenticação"
-            className="grid grid-cols-2 gap-1 p-1 bg-[#E7ECEA] rounded-lg"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'login'}
-              onClick={() => switchTab('login')}
-              className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
-                activeTab === 'login'
-                  ? 'bg-white text-[#0B3B2B] shadow-xs'
-                  : 'text-[#475850] hover:text-[#0F1F18]'
-              }`}
-            >
-              Entrar
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'register'}
-              onClick={() => switchTab('register')}
-              className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
-                activeTab === 'register'
-                  ? 'bg-white text-[#0B3B2B] shadow-xs'
-                  : 'text-[#475850] hover:text-[#0F1F18]'
-              }`}
-            >
-              Criar Conta
-            </button>
-          </div>
-
-          {activeTab === 'register' && (
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => setAccountType('customer')}
-                className={`px-3 py-2 text-xs font-semibold rounded-lg border text-center cursor-pointer transition-colors ${
-                  accountType === 'customer'
-                    ? 'border-[#0B3B2B] bg-[#F0FDF4] text-[#0B3B2B]'
-                    : 'border-[#DDE4E0] bg-white text-[#475850] hover:bg-[#F8FAF9]'
-                }`}
-              >
-                Sou Cliente (Pedidos)
-              </button>
-              <button
-                type="button"
-                onClick={() => setAccountType('restaurant')}
-                className={`px-3 py-2 text-xs font-semibold rounded-lg border text-center cursor-pointer transition-colors ${
-                  accountType === 'restaurant'
+                onClick={() => setOnboardingAccountType('restaurant')}
+                className={`px-3 py-2.5 text-xs font-semibold rounded-lg border text-center cursor-pointer transition-colors ${
+                  onboardingAccountType === 'restaurant'
                     ? 'border-[#0B3B2B] bg-[#F0FDF4] text-[#0B3B2B]'
                     : 'border-[#DDE4E0] bg-white text-[#475850] hover:bg-[#F8FAF9]'
                 }`}
               >
                 Sou Restaurante
               </button>
+              <button
+                type="button"
+                onClick={() => setOnboardingAccountType('customer')}
+                className={`px-3 py-2.5 text-xs font-semibold rounded-lg border text-center cursor-pointer transition-colors ${
+                  onboardingAccountType === 'customer'
+                    ? 'border-[#0B3B2B] bg-[#F0FDF4] text-[#0B3B2B]'
+                    : 'border-[#DDE4E0] bg-white text-[#475850] hover:bg-[#F8FAF9]'
+                }`}
+              >
+                Sou Cliente (Pedidos)
+              </button>
             </div>
-          )}
 
-          {bootstrapStatus?.canBootstrapSuperAdmin && activeTab !== 'bootstrap' && (
-            <button
-              type="button"
-              onClick={() => switchTab('bootstrap')}
-              className="w-full px-3.5 py-2.5 rounded-lg border border-[#DDE4E0] bg-[#F8FAF9] hover:bg-[#EFF3F1] text-left flex items-center gap-2.5 transition-colors cursor-pointer"
-            >
-              <Shield className="w-4 h-4 text-[#0B3B2B] shrink-0" />
-              <span className="text-xs font-medium text-[#0B3B2B]">
-                Primeira execução: criar conta Super Admin da FlowBusiness
-              </span>
-            </button>
-          )}
+            {errorMessage && (
+              <div
+                role="alert"
+                className="p-3.5 rounded-lg border border-[#FECACA] bg-[#FEF2F2] text-xs font-medium text-[#991B1B]"
+              >
+                {errorMessage}
+              </div>
+            )}
 
-          {activeTab === 'bootstrap' && (
-            <div className="p-3.5 rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] text-xs text-[#166534] leading-relaxed">
-              Se já criou um restaurante com o seu email, pode usar esse <strong>mesmo email e palavra-passe</strong> para activar esta conta como Super Admin sem perder o restaurante.
-            </div>
-          )}
-
-          {errorMessage && (
-            <div
-              role="alert"
-              className="p-3.5 rounded-lg border border-[#FECACA] bg-[#FEF2F2] text-xs font-medium text-[#991B1B]"
-            >
-              {errorMessage}
-            </div>
-          )}
-
-          <form onSubmit={(e) => void handleSubmit(e)} noValidate className="space-y-4">
-            {activeTab !== 'login' && (
+            <form onSubmit={(e) => void handleCompleteOnboarding(e)} noValidate className="space-y-4">
               <div className="space-y-1.5">
-                <label htmlFor="auth-name" className="block text-xs font-semibold text-[#2A3B33]">
-                  Nome completo
+                <label htmlFor="onboarding-name" className="block text-xs font-semibold text-[#2A3B33]">
+                  Nome completo *
                 </label>
                 <input
-                  id="auth-name"
+                  id="onboarding-name"
                   type="text"
                   autoComplete="name"
                   required
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  value={onboardingName}
+                  onChange={(e) => setOnboardingName(e.target.value)}
                   placeholder="Ex.: Edvânio Tomás"
                   className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
                 />
               </div>
-            )}
 
-            <div className="space-y-1.5">
-              <label htmlFor="auth-email" className="block text-xs font-semibold text-[#2A3B33]">
-                Endereço de email
-              </label>
-              <input
-                id="auth-email"
-                type="email"
-                autoComplete="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder={accountType === 'customer' ? 'cliente@email.ao' : 'nome@restaurante.ao'}
-                className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
-              />
-            </div>
-
-            {activeTab === 'register' && (
               <div className="space-y-1.5">
-                <label htmlFor="auth-phone" className="block text-xs font-semibold text-[#2A3B33]">
-                  Telefone / WhatsApp (opcional)
+                <label htmlFor="onboarding-phone" className="block text-xs font-semibold text-[#2A3B33]">
+                  Número de Telefone / WhatsApp *
                 </label>
                 <input
-                  id="auth-phone"
+                  id="onboarding-phone"
                   type="tel"
                   autoComplete="tel"
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
+                  required
+                  value={onboardingPhone}
+                  onChange={(e) => setOnboardingPhone(e.target.value)}
                   placeholder="+244 923 000 000"
                   className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
                 />
               </div>
-            )}
 
-            <div className="space-y-1.5">
-              <label htmlFor="auth-password" className="block text-xs font-semibold text-[#2A3B33]">
-                Palavra-passe
-              </label>
-              <div className="relative">
-                <input
-                  id="auth-password"
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete={activeTab === 'login' ? 'current-password' : 'new-password'}
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder={activeTab === 'login' ? '••••••••' : 'Mínimo 8 caracteres'}
-                  className="w-full pl-3.5 pr-10 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  aria-label={showPassword ? 'Ocultar palavra-passe' : 'Mostrar palavra-passe'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#556960] hover:text-[#0F1F18] cursor-pointer"
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            {activeTab === 'register' && accountType === 'restaurant' && (
               <div className="space-y-1.5">
-                <label htmlFor="auth-restaurant" className="block text-xs font-semibold text-[#2A3B33]">
-                  Nome do restaurante
+                <label htmlFor="onboarding-pin" className="block text-xs font-semibold text-[#2A3B33]">
+                  PIN de Segurança (4 a 6 dígitos) *
                 </label>
-                <input
-                  id="auth-restaurant"
-                  type="text"
-                  value={restaurantName}
-                  onChange={(e) => setRestaurantName(e.target.value)}
-                  placeholder="Ex.: Cantina da Baía"
-                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
-                />
-                <p className="text-xs text-[#15803D] font-medium leading-relaxed">
-                  Autogestão imediata: <strong>0 Kz de implantação</strong> e{' '}
-                  <strong>{FREE_TRIAL_DAYS} dias grátis</strong> no plano Pro ao indicar o nome do restaurante.
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-[#556960] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="onboarding-pin"
+                    type={showOnboardingPin ? 'text' : 'password'}
+                    inputMode="numeric"
+                    pattern="[0-9]{4,6}"
+                    maxLength={6}
+                    required
+                    value={onboardingPin}
+                    onChange={(e) => setOnboardingPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="Ex.: 1234"
+                    className="w-full pl-9 pr-10 py-2.5 text-sm font-mono tracking-widest bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowOnboardingPin((prev) => !prev)}
+                    aria-label={showOnboardingPin ? 'Ocultar PIN' : 'Mostrar PIN'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#556960] hover:text-[#0F1F18] cursor-pointer"
+                  >
+                    {showOnboardingPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                <p className="text-[11px] text-[#556960]">
+                  O PIN é guardado de forma encriptada para proteger acções sensíveis da conta.
                 </p>
               </div>
+
+              {onboardingAccountType === 'restaurant' && (
+                <>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="onboarding-restaurant"
+                      className="block text-xs font-semibold text-[#2A3B33]"
+                    >
+                      Nome do restaurante *
+                    </label>
+                    <input
+                      id="onboarding-restaurant"
+                      type="text"
+                      required
+                      value={onboardingRestaurantName}
+                      onChange={(e) => setOnboardingRestaurantName(e.target.value)}
+                      placeholder="Ex.: Cantina da Baía"
+                      className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1.5">
+                      <label htmlFor="onboarding-city" className="block text-xs font-semibold text-[#2A3B33]">
+                        Cidade
+                      </label>
+                      <input
+                        id="onboarding-city"
+                        type="text"
+                        list="angola-cities-onboarding"
+                        value={onboardingCity}
+                        onChange={(e) => setOnboardingCity(e.target.value)}
+                        placeholder="Luanda"
+                        className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
+                      />
+                      <datalist id="angola-cities-onboarding">
+                        {ANGOLA_CITIES_SUGGESTIONS.map((city) => (
+                          <option key={city} value={city} />
+                        ))}
+                      </datalist>
+                    </div>
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="onboarding-neighborhood"
+                        className="block text-xs font-semibold text-[#2A3B33]"
+                      >
+                        Bairro (opcional)
+                      </label>
+                      <input
+                        id="onboarding-neighborhood"
+                        type="text"
+                        value={onboardingNeighborhood}
+                        onChange={(e) => setOnboardingNeighborhood(e.target.value)}
+                        placeholder="Ex.: Talatona"
+                        className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
+                      />
+                    </div>
+                  </div>
+
+                  <p className="text-xs text-[#15803D] font-medium leading-relaxed">
+                    Inclui <strong>0 Kz de implantação</strong> e{' '}
+                    <strong>{FREE_TRIAL_DAYS} dias grátis</strong> no plano Pro para testar imediatamente.
+                  </p>
+                </>
+              )}
+
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+              >
+                {submitting ? 'A finalizar configuração...' : 'Concluir e Entrar'}
+              </button>
+            </form>
+
+            <div className="pt-2 border-t border-[#EEF2F0] flex justify-center">
+              <button
+                type="button"
+                onClick={() => void logout()}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#556960] hover:text-[#991B1B] cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Usar outra conta</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="w-full max-w-md bg-white border border-[#DDE4E0] rounded-xl p-6 sm:p-8 space-y-6">
+            <div className="space-y-1">
+              <p className="text-xs font-medium text-[#556960]">FlowBusiness · Acesso Seguro</p>
+              <h1 className="text-2xl font-bold text-[#0F1F18] tracking-tight">
+                {activeTab === 'login'
+                  ? 'Entrar no FlowMenu'
+                  : activeTab === 'register'
+                    ? accountType === 'customer'
+                      ? 'Criar Conta de Cliente'
+                      : 'Criar Conta de Restaurante'
+                    : 'Configurar Super Admin'}
+              </h1>
+            </div>
+
+            {bootstrapStatus && !bootstrapStatus.databaseConfigured && (
+              <div className="p-4 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] text-xs text-[#92400E] flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#D97706]" />
+                <div>
+                  <p className="font-semibold">Base de dados PostgreSQL por configurar</p>
+                  <p className="mt-1 leading-relaxed">
+                    Configure <code className="font-mono">DATABASE_URL</code> (Neon) e{' '}
+                    <code className="font-mono">JWT_SECRET</code> nas variáveis de ambiente da Vercel e faça{' '}
+                    <strong>Redeploy</strong> — as tabelas são criadas automaticamente sem precisar de computador.
+                  </p>
+                </div>
+              </div>
             )}
 
-            <button
-              type="submit"
-              disabled={submitting}
-              className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+            <div
+              role="tablist"
+              aria-label="Modo de autenticação"
+              className="grid grid-cols-2 gap-1 p-1 bg-[#E7ECEA] rounded-lg"
             >
-              {submitting
-                ? 'A processar...'
-                : activeTab === 'login'
-                  ? 'Iniciar Sessão'
-                  : activeTab === 'register'
-                    ? 'Criar Conta'
-                    : 'Criar Super Admin'}
-            </button>
-          </form>
-        </div>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'login'}
+                onClick={() => switchTab('login')}
+                className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                  activeTab === 'login'
+                    ? 'bg-white text-[#0B3B2B] shadow-xs'
+                    : 'text-[#475850] hover:text-[#0F1F18]'
+                }`}
+              >
+                Entrar
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'register'}
+                onClick={() => switchTab('register')}
+                className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                  activeTab === 'register'
+                    ? 'bg-white text-[#0B3B2B] shadow-xs'
+                    : 'text-[#475850] hover:text-[#0F1F18]'
+                }`}
+              >
+                Criar Conta
+              </button>
+            </div>
+
+            {activeTab === 'register' && (
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAccountType('customer')}
+                  className={`px-3 py-2 text-xs font-semibold rounded-lg border text-center cursor-pointer transition-colors ${
+                    accountType === 'customer'
+                      ? 'border-[#0B3B2B] bg-[#F0FDF4] text-[#0B3B2B]'
+                      : 'border-[#DDE4E0] bg-white text-[#475850] hover:bg-[#F8FAF9]'
+                  }`}
+                >
+                  Sou Cliente (Pedidos)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAccountType('restaurant')}
+                  className={`px-3 py-2 text-xs font-semibold rounded-lg border text-center cursor-pointer transition-colors ${
+                    accountType === 'restaurant'
+                      ? 'border-[#0B3B2B] bg-[#F0FDF4] text-[#0B3B2B]'
+                      : 'border-[#DDE4E0] bg-white text-[#475850] hover:bg-[#F8FAF9]'
+                  }`}
+                >
+                  Sou Restaurante
+                </button>
+              </div>
+            )}
+
+            {bootstrapStatus?.canBootstrapSuperAdmin && activeTab !== 'bootstrap' && (
+              <button
+                type="button"
+                onClick={() => switchTab('bootstrap')}
+                className="w-full px-3.5 py-2.5 rounded-lg border border-[#DDE4E0] bg-[#F8FAF9] hover:bg-[#EFF3F1] text-left flex items-center gap-2.5 transition-colors cursor-pointer"
+              >
+                <Shield className="w-4 h-4 text-[#0B3B2B] shrink-0" />
+                <span className="text-xs font-medium text-[#0B3B2B]">
+                  Primeira execução: criar conta Super Admin da FlowBusiness
+                </span>
+              </button>
+            )}
+
+            {activeTab === 'bootstrap' && (
+              <div className="p-3.5 rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] text-xs text-[#166534] leading-relaxed">
+                Se já criou um restaurante com o seu email, pode usar esse <strong>mesmo email e palavra-passe</strong> para activar esta conta como Super Admin sem perder o restaurante.
+              </div>
+            )}
+
+            {errorMessage && (
+              <div
+                role="alert"
+                className="p-3.5 rounded-lg border border-[#FECACA] bg-[#FEF2F2] text-xs font-medium text-[#991B1B]"
+              >
+                {errorMessage}
+              </div>
+            )}
+
+            {activeTab !== 'bootstrap' && (
+              <div className="space-y-3">
+                <button
+                  type="button"
+                  onClick={() => void handleGoogleLogin()}
+                  disabled={googleBusy || submitting}
+                  className="w-full py-2.5 px-4 text-sm font-semibold text-[#0F1F18] bg-white hover:bg-[#F8FAF9] border border-[#DDE4E0] rounded-lg flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60 cursor-pointer"
+                >
+                  <GoogleIcon />
+                  <span>{googleBusy ? 'A ligar ao Google...' : 'Continuar com Google'}</span>
+                </button>
+
+                <div className="relative flex items-center py-0.5">
+                  <div className="flex-grow border-t border-[#E7ECEA]" />
+                  <span className="shrink-0 mx-3 text-[11px] font-medium text-[#6A7B73]">
+                    ou com email e palavra-passe
+                  </span>
+                  <div className="flex-grow border-t border-[#E7ECEA]" />
+                </div>
+              </div>
+            )}
+
+            <form onSubmit={(e) => void handleSubmit(e)} noValidate className="space-y-4">
+              {activeTab !== 'login' && (
+                <div className="space-y-1.5">
+                  <label htmlFor="auth-name" className="block text-xs font-semibold text-[#2A3B33]">
+                    Nome completo
+                  </label>
+                  <input
+                    id="auth-name"
+                    type="text"
+                    autoComplete="name"
+                    required
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="Ex.: Edvânio Tomás"
+                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
+                  />
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label htmlFor="auth-email" className="block text-xs font-semibold text-[#2A3B33]">
+                  Endereço de email
+                </label>
+                <input
+                  id="auth-email"
+                  type="email"
+                  autoComplete="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder={accountType === 'customer' ? 'cliente@email.ao' : 'nome@restaurante.ao'}
+                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
+                />
+              </div>
+
+              {activeTab === 'register' && (
+                <div className="space-y-1.5">
+                  <label htmlFor="auth-phone" className="block text-xs font-semibold text-[#2A3B33]">
+                    Telefone / WhatsApp (opcional)
+                  </label>
+                  <input
+                    id="auth-phone"
+                    type="tel"
+                    autoComplete="tel"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="+244 923 000 000"
+                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
+                  />
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label htmlFor="auth-password" className="block text-xs font-semibold text-[#2A3B33]">
+                  Palavra-passe
+                </label>
+                <div className="relative">
+                  <input
+                    id="auth-password"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete={activeTab === 'login' ? 'current-password' : 'new-password'}
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder={activeTab === 'login' ? '••••••••' : 'Mínimo 8 caracteres'}
+                    className="w-full pl-3.5 pr-10 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Ocultar palavra-passe' : 'Mostrar palavra-passe'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#556960] hover:text-[#0F1F18] cursor-pointer"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              {activeTab === 'register' && accountType === 'restaurant' && (
+                <div className="space-y-1.5">
+                  <label htmlFor="auth-restaurant" className="block text-xs font-semibold text-[#2A3B33]">
+                    Nome do restaurante
+                  </label>
+                  <input
+                    id="auth-restaurant"
+                    type="text"
+                    value={restaurantName}
+                    onChange={(e) => setRestaurantName(e.target.value)}
+                    placeholder="Ex.: Cantina da Baía"
+                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
+                  />
+                  <p className="text-xs text-[#15803D] font-medium leading-relaxed">
+                    Autogestão imediata: <strong>0 Kz de implantação</strong> e{' '}
+                    <strong>{FREE_TRIAL_DAYS} dias grátis</strong> no plano Pro ao indicar o nome do restaurante.
+                  </p>
+                </div>
+              )}
+
+              {activeTab !== 'bootstrap' && (
+                <label className="flex items-start gap-2.5 text-xs text-[#2A3B33] cursor-pointer select-none">
+                  <input
+                    id="auth-remember-me"
+                    type="checkbox"
+                    checked={rememberMe}
+                    onChange={(e) => setRememberMe(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded border-[#CBD5D0] accent-[#0B3B2B] cursor-pointer"
+                  />
+                  <span className="leading-snug">
+                    <span className="font-semibold">Manter sessão ativa</span>
+                    <span className="block text-[11px] text-[#556960]">
+                      Evita ter de iniciar sessão novamente neste dispositivo durante 30 dias.
+                    </span>
+                  </span>
+                </label>
+              )}
+
+              <button
+                type="submit"
+                disabled={submitting || googleBusy}
+                className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+              >
+                {submitting
+                  ? 'A processar...'
+                  : activeTab === 'login'
+                    ? 'Iniciar Sessão'
+                    : activeTab === 'register'
+                      ? 'Criar Conta'
+                      : 'Criar Super Admin'}
+              </button>
+            </form>
+          </div>
+        )}
       </main>
     </div>
   );

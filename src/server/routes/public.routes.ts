@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { parseServerEnv, resolveJwtSecret } from '../config/env.ts';
+import { ensureCustomerExperienceSchemaOnce } from '../db/customerSchemaSync.ts';
 import { getPrismaClient } from '../db/prisma.ts';
 import { ensureRestaurantPaymentColumnsOnce } from '../db/paymentSchemaSync.ts';
 import { emitOrderAlert, subscribeTableCallStatus } from '../events/orderAlerts.ts';
@@ -12,11 +13,16 @@ import {
 } from '../middleware/planGate.ts';
 import { isTokenRevokedPersisted, verifyAccessToken } from '../security/jwt.ts';
 import { createRateLimiter } from '../security/rateLimit.ts';
-import { notifyRestaurantMembers } from '../services/notifications.ts';
+import { dispatchSystemNotifications, notifyRestaurantMembers } from '../services/notifications.ts';
 import {
   resolveLoadedRestaurantBillingAccess,
   syncExpiredSubscriptions,
 } from '../services/subscriptionEnforcement.ts';
+import {
+  computeOpenTableTabSummary,
+  extractHabitualProductIds,
+  parseStoredOptionIds,
+} from '../../shared/customerExperience.ts';
 import {
   DEFAULT_THEME_VALUES,
   getPlanEntitlements,
@@ -30,6 +36,7 @@ import {
 } from '../../shared/geo.ts';
 import { evaluateLoyaltyProgress, isSponsorActive } from '../../shared/growth.ts';
 import {
+  buildLoyaltyRedeemedOnOrderCopy,
   buildNewOrderRestaurantNotificationCopy,
   buildTableCallNotificationCopy,
 } from '../../shared/notifications.ts';
@@ -40,7 +47,7 @@ import {
   formatWhatsappOrderMessage,
   normalizeWhatsappNumber,
 } from '../../shared/order.ts';
-import type { AuthoritativeProductInfo } from '../../shared/order.ts';
+import type { AuthoritativeProductInfo, FulfillmentType, OrderStatusValue } from '../../shared/order.ts';
 import { parseProductOptionGroups } from '../../shared/productOptions.ts';
 import {
   createPublicOrderSchema,
@@ -155,6 +162,7 @@ export function createPublicRouter(): Router {
             neighborhood: true,
           },
           distinct: ['city', 'neighborhood'],
+          take: 250,
         }),
         prisma.restaurant.findMany({
           where: whereClause,
@@ -375,7 +383,12 @@ export function createPublicRouter(): Router {
         return 0;
       });
 
-      res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=30');
+      res.setHeader(
+        'Cache-Control',
+        !hasUserCoords && !search
+          ? 'public, max-age=30, stale-while-revalidate=90'
+          : 'public, max-age=15, stale-while-revalidate=30',
+      );
       res.status(200).json({
         databaseConfigured: true,
         facets: {
@@ -407,7 +420,10 @@ export function createPublicRouter(): Router {
 
     try {
       const prisma = getPrismaClient();
-      await ensureRestaurantPaymentColumnsOnce(prisma);
+      await Promise.all([
+        ensureRestaurantPaymentColumnsOnce(prisma),
+        ensureCustomerExperienceSchemaOnce(prisma),
+      ]);
       res.setHeader('Vary', 'Authorization');
       const [jwtSecret, restaurant] = await Promise.all([
         token ? resolveJwtSecret(prisma) : Promise.resolve(null),
@@ -528,84 +544,155 @@ export function createPublicRouter(): Router {
         return;
       }
 
-      const [categories, reviewAggregate, recentReviews, loyaltyCardRecord, favoriteRecord] =
-        await Promise.all([
-          prisma.category.findMany({
-            where: {
-              restaurantId: restaurant.id,
-              menuId: activeMenu.id,
-              isActive: true,
-            },
-            orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
-            select: {
-              id: true,
-              name: true,
-              description: true,
-              sortOrder: true,
-              products: {
-                orderBy: [{ sortOrder: 'asc' }, { createdAt: 'desc' }],
-                select: {
-                  id: true,
-                  categoryId: true,
-                  name: true,
-                  description: true,
-                  priceKz: true,
-                  promoPriceKz: true,
-                  promoLabel: true,
-                  optionsJson: true,
-                  imageUrl: true,
-                  isAvailable: true,
-                  isFeatured: true,
-                  sortOrder: true,
-                },
+      const [
+        categories,
+        reviewAggregate,
+        recentReviews,
+        loyaltyCardRecord,
+        favoriteRecord,
+        favoriteProductRows,
+        viewerProfileRow,
+        recentCustomerOrders,
+      ] = await Promise.all([
+        prisma.category.findMany({
+          where: {
+            restaurantId: restaurant.id,
+            menuId: activeMenu.id,
+            isActive: true,
+          },
+          orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+          select: {
+            id: true,
+            name: true,
+            description: true,
+            sortOrder: true,
+            products: {
+              orderBy: [{ sortOrder: 'asc' }, { createdAt: 'desc' }],
+              select: {
+                id: true,
+                categoryId: true,
+                name: true,
+                description: true,
+                priceKz: true,
+                promoPriceKz: true,
+                promoLabel: true,
+                optionsJson: true,
+                imageUrl: true,
+                isAvailable: true,
+                isFeatured: true,
+                sortOrder: true,
               },
             },
-          }),
-          prisma.review.aggregate({
-            where: { restaurantId: restaurant.id },
-            _avg: { rating: true },
-            _count: { id: true },
-          }),
-          prisma.review.findMany({
-            where: { restaurantId: restaurant.id },
-            orderBy: { createdAt: 'desc' },
-            take: 5,
-            select: {
-              id: true,
-              rating: true,
-              tag: true,
-              comment: true,
-              createdAt: true,
-              user: { select: { name: true } },
-            },
-          }),
-          viewerUserId
-            ? prisma.loyaltyCard.findUnique({
-                where: {
-                  userId_restaurantId: {
-                    userId: viewerUserId,
-                    restaurantId: restaurant.id,
+          },
+        }),
+        prisma.review.aggregate({
+          where: { restaurantId: restaurant.id },
+          _avg: { rating: true },
+          _count: { id: true },
+        }),
+        prisma.review.findMany({
+          where: { restaurantId: restaurant.id },
+          orderBy: { createdAt: 'desc' },
+          take: 5,
+          select: {
+            id: true,
+            rating: true,
+            tag: true,
+            comment: true,
+            createdAt: true,
+            user: { select: { name: true } },
+          },
+        }),
+        viewerUserId
+          ? prisma.loyaltyCard.findUnique({
+              where: {
+                userId_restaurantId: {
+                  userId: viewerUserId,
+                  restaurantId: restaurant.id,
+                },
+              },
+              select: {
+                id: true,
+                stampsCount: true,
+                redeemedCount: true,
+              },
+            })
+          : Promise.resolve(null),
+        viewerUserId
+          ? prisma.favoriteRestaurant.findUnique({
+              where: {
+                userId_restaurantId: {
+                  userId: viewerUserId,
+                  restaurantId: restaurant.id,
+                },
+              },
+              select: { id: true },
+            })
+          : Promise.resolve(null),
+        viewerUserId
+          ? prisma.favoriteProduct.findMany({
+              where: {
+                userId: viewerUserId,
+                restaurantId: restaurant.id,
+              },
+              select: { productId: true },
+            })
+          : Promise.resolve([]),
+        viewerUserId
+          ? prisma.user.findUnique({
+              where: { id: viewerUserId },
+              select: {
+                defaultFulfillment: true,
+                defaultPaymentMethod: true,
+                defaultOrderNotes: true,
+                savedAddresses: {
+                  orderBy: [{ isDefault: 'desc' }, { updatedAt: 'desc' }],
+                  take: 10,
+                  select: {
+                    id: true,
+                    label: true,
+                    addressLine: true,
+                    referencePoint: true,
+                    latitude: true,
+                    longitude: true,
+                    isDefault: true,
+                    createdAt: true,
+                    updatedAt: true,
                   },
                 },
-                select: {
-                  id: true,
-                  stampsCount: true,
-                  redeemedCount: true,
-                },
-              })
-            : Promise.resolve(null),
-          viewerUserId
-            ? prisma.favoriteRestaurant.findUnique({
-                where: {
-                  userId_restaurantId: {
-                    userId: viewerUserId,
-                    restaurantId: restaurant.id,
+              },
+            })
+          : Promise.resolve(null),
+        viewerUserId
+          ? prisma.order.findMany({
+              where: {
+                customerUserId: viewerUserId,
+                restaurantId: restaurant.id,
+              },
+              orderBy: { createdAt: 'desc' },
+              take: 8,
+              select: {
+                id: true,
+                orderNumber: true,
+                fulfillmentType: true,
+                tableLabel: true,
+                status: true,
+                totalKz: true,
+                createdAt: true,
+                items: {
+                  select: {
+                    productId: true,
+                    productName: true,
+                    quantity: true,
+                    subtotalKz: true,
+                    selectedOptionsSummary: true,
+                    selectedOptionIds: true,
                   },
                 },
-                select: { id: true },
-              })
-            : Promise.resolve(null),
-        ]);
+              },
+            })
+          : Promise.resolve([]),
+      ]);
 
       const entitlements = billingCheck.entitlements;
 
@@ -695,6 +782,50 @@ export function createPublicRouter(): Router {
           : entitlements.brandImages,
       };
 
+      const availableProductIds = new Set<string>();
+      for (const cat of categories) {
+        for (const prod of cat.products) {
+          if (prod.isAvailable) {
+            availableProductIds.add(prod.id);
+          }
+        }
+      }
+
+      const normalizedViewerOrders = recentCustomerOrders.map((order) => ({
+        id: order.id,
+        orderNumber: order.orderNumber,
+        fulfillmentType: order.fulfillmentType as FulfillmentType,
+        tableLabel: order.tableLabel,
+        status: order.status as OrderStatusValue,
+        totalKz: Number(order.totalKz),
+        createdAt: order.createdAt.toISOString(),
+        items: order.items.map((item) => ({
+          productId: item.productId,
+          productName: item.productName,
+          quantity: item.quantity,
+          subtotalKz: Number(item.subtotalKz),
+          selectedOptionsSummary: item.selectedOptionsSummary,
+          selectedOptionIds: entitlements.productOptions
+            ? parseStoredOptionIds(item.selectedOptionIds)
+            : [],
+        })),
+      }));
+
+      const lastNonCancelledOrder =
+        normalizedViewerOrders.find((o) => o.status !== 'CANCELLED') ?? null;
+      const openTableTab = computeOpenTableTabSummary(normalizedViewerOrders);
+      const habitualProductIds = extractHabitualProductIds(
+        normalizedViewerOrders,
+        availableProductIds,
+        4,
+      );
+
+      const defaultFulfillment: FulfillmentType =
+        viewerProfileRow?.defaultFulfillment === 'MESA' ||
+        viewerProfileRow?.defaultFulfillment === 'RETIRADA'
+          ? viewerProfileRow.defaultFulfillment
+          : 'ENTREGA';
+
       res.status(200).json({
         restaurant: {
           id: restaurant.id,
@@ -721,6 +852,63 @@ export function createPublicRouter(): Router {
             }
           : null,
         isFavorite: Boolean(favoriteRecord),
+        favoriteProductIds: favoriteProductRows.map((fp) => fp.productId),
+        customerProfile: viewerProfileRow
+          ? {
+              defaultFulfillment,
+              defaultPaymentMethod: viewerProfileRow.defaultPaymentMethod,
+              defaultOrderNotes: viewerProfileRow.defaultOrderNotes,
+              savedAddresses: viewerProfileRow.savedAddresses.map((addr) => ({
+                ...addr,
+                createdAt: addr.createdAt.toISOString(),
+                updatedAt: addr.updatedAt.toISOString(),
+              })),
+            }
+          : null,
+        customerHistory: viewerUserId
+          ? {
+              lastOrder: lastNonCancelledOrder
+                ? {
+                    id: lastNonCancelledOrder.id,
+                    orderNumber: lastNonCancelledOrder.orderNumber,
+                    totalKz: lastNonCancelledOrder.totalKz,
+                    status: lastNonCancelledOrder.status,
+                    createdAt: lastNonCancelledOrder.createdAt,
+                    items: lastNonCancelledOrder.items.map((item) => ({
+                      productId: item.productId,
+                      productName: item.productName,
+                      quantity: item.quantity,
+                      selectedOptionsSummary: item.selectedOptionsSummary,
+                      selectedOptionIds: item.selectedOptionIds,
+                    })),
+                  }
+                : null,
+              habitualProductIds,
+              openTableTab: openTableTab
+                ? {
+                    tableLabel: openTableTab.tableLabel,
+                    ordersCount: openTableTab.ordersCount,
+                    itemsCount: openTableTab.itemsCount,
+                    totalKz: openTableTab.totalKz,
+                    orders: openTableTab.orders.map((ord) => ({
+                      id: ord.id,
+                      orderNumber: ord.orderNumber,
+                      totalKz: ord.totalKz,
+                      status: ord.status as OrderStatusValue,
+                      createdAt:
+                        typeof ord.createdAt === 'string'
+                          ? ord.createdAt
+                          : ord.createdAt.toISOString(),
+                      items: ord.items.map((it) => ({
+                        productName: it.productName,
+                        quantity: it.quantity,
+                        subtotalKz: it.subtotalKz,
+                      })),
+                    })),
+                  }
+                : null,
+            }
+          : null,
         reviewsSummary: {
           average:
             reviewAggregate._avg.rating !== null
@@ -987,6 +1175,7 @@ export function createPublicRouter(): Router {
 
       try {
         const prisma = getPrismaClient();
+        await ensureCustomerExperienceSchemaOnce(prisma);
 
         let authenticatedUser: { id: string; phone: string | null } | null = null;
         if (token) {
@@ -1117,12 +1306,68 @@ export function createPublicRouter(): Router {
       const hasWhatsapp = Boolean(normalizeWhatsappNumber(restaurant.settings?.whatsappNumber));
       const resolvedPhone = data.customerPhone?.trim() || authenticatedUser?.phone || null;
 
+      const wantsLoyaltyRedemption = Boolean(data.redeemLoyaltyReward);
+      if (wantsLoyaltyRedemption && !authenticatedUser) {
+        res.status(401).json({
+          error: 'LOYALTY_AUTH_REQUIRED',
+          message: 'Inicie sessão na sua conta para activar o prémio de fidelidade.',
+        });
+        return;
+      }
+
+      const loyaltySettings = wantsLoyaltyRedemption
+        ? await prisma.restaurantSettings.findUnique({
+            where: { restaurantId: restaurant.id },
+            select: {
+              loyaltyEnabled: true,
+              loyaltyTargetOrders: true,
+              loyaltyRewardText: true,
+            },
+          })
+        : null;
+
+      const loyaltyEnabledForRestaurant = Boolean(
+        req.publicRestaurantAccess!.billing.entitlements.loyaltyProgram &&
+          loyaltySettings?.loyaltyEnabled,
+      );
+      if (wantsLoyaltyRedemption && !loyaltyEnabledForRestaurant) {
+        res.status(400).json({
+          error: 'LOYALTY_UNAVAILABLE',
+          message: 'Este restaurante não tem programa de fidelidade activo neste momento.',
+        });
+        return;
+      }
+
+      const loyaltyTargetOrders = Math.max(2, loyaltySettings?.loyaltyTargetOrders ?? 8);
+      const loyaltyRewardText =
+        loyaltySettings?.loyaltyRewardText?.trim() || 'Prato ou bebida de oferta';
+
       const txOutcome = await prisma.$transaction(async (tx) => {
         if (authenticatedUser && !authenticatedUser.phone && resolvedPhone) {
           await tx.user.update({
             where: { id: authenticatedUser.id },
             data: { phone: resolvedPhone },
           });
+        }
+
+        let loyaltyRewardRedeemed = false;
+        if (wantsLoyaltyRedemption && authenticatedUser) {
+          const redeemedCard = await tx.loyaltyCard.updateMany({
+            where: {
+              userId: authenticatedUser.id,
+              restaurantId: restaurant.id,
+              stampsCount: { gte: loyaltyTargetOrders },
+            },
+            data: {
+              stampsCount: { decrement: loyaltyTargetOrders },
+              redeemedCount: { increment: 1 },
+            },
+          });
+
+          if (redeemedCard.count === 0) {
+            throw new Error('LOYALTY_NOT_READY');
+          }
+          loyaltyRewardRedeemed = true;
         }
 
         const order = await tx.order.create({
@@ -1140,11 +1385,14 @@ export function createPublicRouter(): Router {
             totalKz: grandTotalKz.toFixed(2),
             status: 'PENDING',
             sentViaWhatsapp: hasWhatsapp,
+            loyaltyRewardRedeemed,
             items: {
               create: summary.lines.map((line) => ({
                 productId: line.productId,
                 productName: line.productName,
                 selectedOptionsSummary: line.selectedOptionsSummary,
+                selectedOptionIds:
+                  line.selectedOptionIds.length > 0 ? line.selectedOptionIds : undefined,
                 unitPriceKz: line.unitPriceKz.toFixed(2),
                 quantity: line.quantity,
                 subtotalKz: line.subtotalKz.toFixed(2),
@@ -1165,6 +1413,7 @@ export function createPublicRouter(): Router {
             totalKz: true,
             status: true,
             sentViaWhatsapp: true,
+            loyaltyRewardRedeemed: true,
             createdAt: true,
             items: {
               select: {
@@ -1172,6 +1421,7 @@ export function createPublicRouter(): Router {
                 productId: true,
                 productName: true,
                 selectedOptionsSummary: true,
+                selectedOptionIds: true,
                 unitPriceKz: true,
                 quantity: true,
                 subtotalKz: true,
@@ -1251,6 +1501,42 @@ export function createPublicRouter(): Router {
         referenceId: createdOrder.id,
       });
 
+      if (createdOrder.loyaltyRewardRedeemed && authenticatedUser) {
+        const loyaltyOrderCopy = buildLoyaltyRedeemedOnOrderCopy({
+          restaurantName: restaurant.name,
+          orderNumber: createdOrder.orderNumber,
+          customerName: createdOrder.customerName,
+          rewardText: loyaltyRewardText,
+        });
+        await Promise.all([
+          dispatchSystemNotifications({
+            prisma,
+            userIds: [authenticatedUser.id],
+            restaurantId: restaurant.id,
+            restaurantName: restaurant.name,
+            restaurantSlug,
+            category: 'LOYALTY_REWARD',
+            audience: 'CUSTOMER',
+            title: loyaltyOrderCopy.title,
+            message: loyaltyOrderCopy.message,
+            actionPath: '/meus-pedidos',
+            referenceId: createdOrder.id,
+          }),
+          notifyRestaurantMembers({
+            prisma,
+            restaurantId: restaurant.id,
+            restaurantName: restaurant.name,
+            restaurantSlug,
+            requireOrderPermission: true,
+            category: 'LOYALTY_REWARD',
+            title: loyaltyOrderCopy.title,
+            message: loyaltyOrderCopy.message,
+            actionPath: '/painel?secao=orders',
+            referenceId: createdOrder.id,
+          }),
+        ]);
+      }
+
       const whatsappMessage = formatWhatsappOrderMessage({
         restaurantName: restaurant.name,
         orderNumber: createdOrder.orderNumber,
@@ -1262,6 +1548,7 @@ export function createPublicRouter(): Router {
         customerLocationUrl,
         deliveryFeeKz,
         notes: createdOrder.notes,
+        loyaltyRewardText: createdOrder.loyaltyRewardRedeemed ? loyaltyRewardText : null,
         items: summary.lines,
         totalKz: grandTotalKz,
       });
@@ -1281,6 +1568,7 @@ export function createPublicRouter(): Router {
           totalKz: Number(createdOrder.totalKz),
           items: createdOrder.items.map((item) => ({
             ...item,
+            selectedOptionIds: parseStoredOptionIds(item.selectedOptionIds),
             unitPriceKz: Number(item.unitPriceKz),
             subtotalKz: Number(item.subtotalKz),
           })),
@@ -1288,7 +1576,14 @@ export function createPublicRouter(): Router {
         whatsappMessage,
         whatsappUrl,
       });
-    } catch {
+    } catch (err: unknown) {
+      if (err instanceof Error && err.message === 'LOYALTY_NOT_READY') {
+        res.status(400).json({
+          error: 'LOYALTY_NOT_READY',
+          message: 'Ainda não tem carimbos suficientes para activar o prémio neste pedido.',
+        });
+        return;
+      }
       res.status(503).json({
         error: 'DATABASE_ERROR',
         message: 'Não foi possível registar o seu pedido. Tente novamente.',

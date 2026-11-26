@@ -15,7 +15,7 @@ import featureKitchenTabletImg from '../assets/images/feature_kitchen_tablet_179
 import { Navbar } from '../components/Navbar.tsx';
 import { PublicCatalogSection } from '../components/PublicCatalogSection.tsx';
 import { PWAInstallButton } from '../components/PWAInstallButton.tsx';
-import { QrScannerModal } from '../components/QrScannerModal.tsx';
+import { LazyQrScannerModal } from '../components/LazyQrScannerModal.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import {
   BILLING_CYCLES,
@@ -506,7 +506,7 @@ export function HomePage() {
         </div>
       </footer>
 
-      <QrScannerModal open={qrOpen} onClose={() => setQrOpen(false)} />
+      <LazyQrScannerModal open={qrOpen} onClose={() => setQrOpen(false)} />
     </div>
   );
 }

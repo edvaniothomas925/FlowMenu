@@ -15,9 +15,12 @@ import type {
   CategoryRecord,
   CloudinarySignatureResponse,
   CreatePublicOrderResponse,
+  CustomerAddressRecord,
+  CustomerFavoriteProductRecord,
   CustomerFavoriteRecord,
   CustomerLoyaltyCardRecord,
   CustomerOrderRecord,
+  CustomerProfileRecord,
   FontPreset,
   MenuRecord,
   OrderNotificationRecord,
@@ -89,6 +92,8 @@ async function requestJson<T>(
     token?: string | null;
     body?: unknown;
     allow503Body?: boolean;
+    withCredentials?: boolean;
+    extraHeaders?: Record<string, string>;
   } = {},
 ): Promise<T> {
   const controller = new AbortController();
@@ -96,6 +101,7 @@ async function requestJson<T>(
 
   const headers: Record<string, string> = {
     Accept: 'application/json',
+    ...(options.extraHeaders ?? {}),
   };
 
   if (options.token) {
@@ -110,6 +116,7 @@ async function requestJson<T>(
     const response = await fetch(url, {
       method: options.method ?? 'GET',
       headers,
+      credentials: options.withCredentials ? 'include' : 'same-origin',
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
       signal: controller.signal,
     });
@@ -173,20 +180,91 @@ export function postRegister(payload: {
   phone?: string;
   password: string;
   restaurantName?: string;
+  rememberMe?: boolean;
 }): Promise<AuthResponse> {
   return requestJson<AuthResponse>('/api/auth/register', {
     method: 'POST',
     body: payload,
+    withCredentials: true,
   });
 }
 
 export function postLogin(payload: {
   email: string;
   password: string;
+  rememberMe?: boolean;
 }): Promise<AuthResponse> {
   return requestJson<AuthResponse>('/api/auth/login', {
     method: 'POST',
     body: payload,
+    withCredentials: true,
+  });
+}
+
+export function postRefreshSession(): Promise<{
+  authenticated: boolean;
+  token: string | null;
+  user: AuthUser | null;
+}> {
+  return requestJson<{
+    authenticated: boolean;
+    token: string | null;
+    user: AuthUser | null;
+  }>('/api/auth/refresh', {
+    method: 'POST',
+    withCredentials: true,
+    extraHeaders: { 'X-Requested-With': 'FlowMenu' },
+  });
+}
+
+export function fetchGoogleAuthUrl(options: {
+  rememberMe: boolean;
+  origin: string;
+}): Promise<{ url: string }> {
+  const params = new URLSearchParams({
+    rememberMe: options.rememberMe ? 'true' : 'false',
+    origin: options.origin,
+  });
+  return requestJson<{ url: string }>(`/api/auth/google/url?${params.toString()}`);
+}
+
+export function postVerifyGoogleIdToken(payload: {
+  idToken: string;
+  state: string;
+  rememberMe?: boolean;
+}): Promise<AuthResponse> {
+  return requestJson<AuthResponse>('/api/auth/google/verify', {
+    method: 'POST',
+    body: payload,
+    withCredentials: true,
+    extraHeaders: { 'X-Requested-With': 'FlowMenu' },
+  });
+}
+
+export function postCompleteGoogleOnboarding(
+  token: string,
+  payload: {
+    accountType: 'customer' | 'restaurant';
+    name: string;
+    phone: string;
+    pin: string;
+    restaurantName?: string;
+    city?: string;
+    neighborhood?: string;
+  },
+): Promise<{ user: AuthUser }> {
+  return requestJson<{ user: AuthUser }>('/api/auth/complete-onboarding', {
+    method: 'POST',
+    token,
+    body: payload,
+  });
+}
+
+export function postVerifyPin(token: string, pin: string): Promise<{ verified: boolean }> {
+  return requestJson<{ verified: boolean }>('/api/auth/verify-pin', {
+    method: 'POST',
+    token,
+    body: { pin },
   });
 }
 
@@ -194,6 +272,8 @@ export function postLogout(token: string | null): Promise<{ loggedOut: boolean }
   return requestJson<{ loggedOut: boolean }>('/api/auth/logout', {
     method: 'POST',
     token,
+    withCredentials: true,
+    extraHeaders: { 'X-Requested-With': 'FlowMenu' },
   });
 }
 
@@ -625,6 +705,7 @@ export function subscribePublicTableCallStatus(
   callId: string,
   onStatus: (tableCall: TableCallRecord) => void,
   onError?: (status?: number) => void,
+  onOpen?: () => void,
 ): () => void {
   const controller = new AbortController();
 
@@ -646,6 +727,7 @@ export function subscribePublicTableCallStatus(
         return;
       }
 
+      onOpen?.();
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
@@ -711,6 +793,7 @@ export function postPublicOrder(
     deliveryAddress?: string | null;
     customerLocation?: { latitude: number; longitude: number } | null;
     notes?: string | null;
+    redeemLoyaltyReward?: boolean;
     items: Array<{ productId: string; quantity: number; selectedOptionIds?: string[] }>;
   },
 ): Promise<CreatePublicOrderResponse> {
@@ -818,8 +901,125 @@ export function postRedeemLoyaltyCard(
   );
 }
 
-export function fetchCustomerOrders(token: string): Promise<{ orders: CustomerOrderRecord[] }> {
-  return requestJson<{ orders: CustomerOrderRecord[] }>('/api/customer/orders', { token });
+export function fetchCustomerOrders(token: string): Promise<{
+  orders: CustomerOrderRecord[];
+  stats?: {
+    activeOrdersCount: number;
+    completedOrdersCount: number;
+    cancelledOrdersCount: number;
+    monthSpentKz: number;
+    uniqueRestaurantsCount: number;
+  };
+}> {
+  return requestJson('/api/customer/orders', { token });
+}
+
+export function postCancelCustomerOrder(
+  token: string,
+  orderId: string,
+): Promise<{ orderId: string; status: OrderStatusValue }> {
+  return requestJson(`/api/customer/orders/${encodeURIComponent(orderId)}/cancel`, {
+    method: 'POST',
+    token,
+  });
+}
+
+export function fetchCustomerProfile(token: string): Promise<{
+  profile: CustomerProfileRecord;
+  addresses: CustomerAddressRecord[];
+}> {
+  return requestJson('/api/customer/profile', { token });
+}
+
+export function patchCustomerProfile(
+  token: string,
+  payload: {
+    name: string;
+    phone?: string | null;
+    pin?: string;
+    defaultFulfillment: FulfillmentType;
+    defaultPaymentMethod?: string | null;
+    defaultOrderNotes?: string | null;
+  },
+): Promise<{ profile: CustomerProfileRecord }> {
+  return requestJson('/api/customer/profile', {
+    method: 'PATCH',
+    token,
+    body: payload,
+  });
+}
+
+export function postCreateCustomerAddress(
+  token: string,
+  payload: {
+    label: string;
+    addressLine: string;
+    referencePoint?: string | null;
+    latitude?: number | null;
+    longitude?: number | null;
+    isDefault?: boolean;
+  },
+): Promise<{ address: CustomerAddressRecord }> {
+  return requestJson('/api/customer/addresses', {
+    method: 'POST',
+    token,
+    body: payload,
+  });
+}
+
+export function patchUpdateCustomerAddress(
+  token: string,
+  addressId: string,
+  payload: {
+    label: string;
+    addressLine: string;
+    referencePoint?: string | null;
+    latitude?: number | null;
+    longitude?: number | null;
+    isDefault?: boolean;
+  },
+): Promise<{ address: CustomerAddressRecord }> {
+  return requestJson(`/api/customer/addresses/${encodeURIComponent(addressId)}`, {
+    method: 'PATCH',
+    token,
+    body: payload,
+  });
+}
+
+export function deleteCustomerAddress(
+  token: string,
+  addressId: string,
+): Promise<{ deleted: boolean; addressId: string }> {
+  return requestJson(`/api/customer/addresses/${encodeURIComponent(addressId)}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+export function fetchCustomerFavoriteProducts(
+  token: string,
+): Promise<{ favoriteProducts: CustomerFavoriteProductRecord[] }> {
+  return requestJson('/api/customer/favorite-products', { token });
+}
+
+export function postAddFavoriteProduct(
+  token: string,
+  productId: string,
+): Promise<{ isFavorite: boolean; productId: string }> {
+  return requestJson(`/api/customer/favorite-products/${encodeURIComponent(productId)}`, {
+    method: 'POST',
+    token,
+  });
+}
+
+export function deleteFavoriteProduct(
+  token: string,
+  productId: string,
+): Promise<{ isFavorite: boolean; productId: string }> {
+  return requestJson(`/api/customer/favorite-products/${encodeURIComponent(productId)}`, {
+    method: 'DELETE',
+    token,
+  });
 }
 
 export function fetchCustomerLoyaltyCards(
@@ -908,6 +1108,7 @@ export function subscribeCustomerOrderAlerts(
   token: string,
   onAlert: (alert: OrderNotificationRecord) => void,
   onError?: (status?: number) => void,
+  onOpen?: () => void,
 ): () => void {
   const controller = new AbortController();
 
@@ -930,6 +1131,7 @@ export function subscribeCustomerOrderAlerts(
         return;
       }
 
+      onOpen?.();
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';

@@ -99,22 +99,50 @@ export function buildGoogleMapsDirectionsUrl(input: {
 }
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SAFE_OPTION_ID_REGEX = /^[a-zA-Z0-9_-]{1,60}$/;
+
+export interface RepeatOrderItemEntry {
+  productId: string;
+  quantity: number;
+  selectedOptionIds?: string[];
+}
 
 export function parseRepeatOrderItemsParam(
   rawParam: string | null | undefined,
-): Array<{ productId: string; quantity: number }> {
+): RepeatOrderItemEntry[] {
   if (!rawParam) return [];
-  const entries: Array<{ productId: string; quantity: number }> = [];
+  const entries: RepeatOrderItemEntry[] = [];
   const seen = new Set<string>();
 
   for (const part of rawParam.split(',')) {
-    const [rawId, rawQty] = part.split(':');
+    const [rawId, rawQty, rawOpts] = part.split(':');
     const productId = rawId?.trim() ?? '';
     const quantity = Number.parseInt(rawQty ?? '1', 10);
-    if (!UUID_REGEX.test(productId) || seen.has(productId)) continue;
+    if (!UUID_REGEX.test(productId)) continue;
     if (!Number.isFinite(quantity) || quantity < 1) continue;
-    seen.add(productId);
-    entries.push({ productId, quantity: Math.min(99, quantity) });
+
+    const selectedOptionIds = rawOpts
+      ? Array.from(
+          new Set(
+            rawOpts
+              .split('+')
+              .map((opt) => opt.trim())
+              .filter((opt) => SAFE_OPTION_ID_REGEX.test(opt)),
+          ),
+        )
+          .sort()
+          .slice(0, 30)
+      : [];
+
+    const dedupeKey = `${productId}::${selectedOptionIds.join('+')}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    entries.push(
+      selectedOptionIds.length > 0
+        ? { productId, quantity: Math.min(99, quantity), selectedOptionIds }
+        : { productId, quantity: Math.min(99, quantity) },
+    );
     if (entries.length >= 30) break;
   }
 
@@ -122,11 +150,33 @@ export function parseRepeatOrderItemsParam(
 }
 
 export function serializeRepeatOrderItemsParam(
-  items: ReadonlyArray<{ productId: string | null; quantity: number }>,
+  items: ReadonlyArray<{
+    productId: string | null;
+    quantity: number;
+    selectedOptionIds?: readonly string[] | null;
+  }>,
 ): string {
   return items
-    .filter((item): item is { productId: string; quantity: number } => Boolean(item.productId))
+    .filter(
+      (
+        item,
+      ): item is {
+        productId: string;
+        quantity: number;
+        selectedOptionIds?: readonly string[] | null;
+      } => Boolean(item.productId),
+    )
     .slice(0, 30)
-    .map((item) => `${item.productId}:${Math.max(1, Math.min(99, Math.round(item.quantity)))}`)
+    .map((item) => {
+      const qty = Math.max(1, Math.min(99, Math.round(item.quantity)));
+      const cleanOpts = (item.selectedOptionIds ?? [])
+        .map((opt) => opt.trim())
+        .filter((opt) => SAFE_OPTION_ID_REGEX.test(opt));
+      if (cleanOpts.length > 0) {
+        return `${item.productId}:${qty}:${Array.from(new Set(cleanOpts)).sort().slice(0, 30).join('+')}`;
+      }
+      return `${item.productId}:${qty}`;
+    })
     .join(',');
 }
+

@@ -1,9 +1,11 @@
 import { useState } from 'react';
 import {
   ArrowRight,
+  Check,
   CheckCircle2,
   Circle,
   Clock,
+  Copy,
   ExternalLink,
   FolderTree,
   Globe,
@@ -21,6 +23,7 @@ import {
 import { Link } from 'react-router-dom';
 import { PLAN_LABELS, formatKz } from '../../shared/health.ts';
 import type { PlanTierId } from '../../shared/health.ts';
+import { optimizeImageUrl } from '../../shared/media.ts';
 import type { MenuTemplateId } from '../../shared/menuTemplates.ts';
 import type { PlanEntitlements } from '../../shared/planFeatures.ts';
 import type { RestaurantSummary } from '../../types/auth.ts';
@@ -75,6 +78,19 @@ export function OverviewPanel({
   onRequestUpgrade,
 }: OverviewPanelProps) {
   const [showTemplatesExpanded, setShowTemplatesExpanded] = useState(false);
+  const [copiedMenuLink, setCopiedMenuLink] = useState(false);
+
+  async function handleCopyPublicUrl(): Promise<void> {
+    if (typeof window === 'undefined') return;
+    const url = `${window.location.origin}/menu/${restaurant.slug}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedMenuLink(true);
+      window.setTimeout(() => setCopiedMenuLink(false), 2200);
+    } catch {
+      setCopiedMenuLink(false);
+    }
+  }
   const totalCategories = categories.length;
   const activeCategories = categories.filter((c) => c.isActive).length;
   const totalProducts = products.length;
@@ -155,8 +171,9 @@ export function OverviewPanel({
         <div className="flex items-start gap-4 min-w-0">
           {restaurant.logoUrl ? (
             <img
-              src={restaurant.logoUrl}
+              src={optimizeImageUrl(restaurant.logoUrl, { width: 160 })}
               alt={`Logótipo de ${restaurant.name}`}
+              decoding="async"
               referrerPolicy="no-referrer"
               className="w-14 h-14 rounded-xl border border-[#DDE4E0] object-cover shrink-0 bg-[#F4F6F5]"
             />
@@ -252,6 +269,24 @@ export function OverviewPanel({
               <span>{isOpenNow ? 'Pausar Pedidos' : 'Reabrir Pedidos'}</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => void handleCopyPublicUrl()}
+            className="inline-flex items-center gap-2 px-3.5 py-2.5 text-sm font-semibold text-[#0B3B2B] bg-white hover:bg-[#F4F6F5] border border-[#DDE4E0] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+          >
+            {copiedMenuLink ? (
+              <>
+                <Check className="w-4 h-4 text-[#16A34A]" />
+                <span className="text-[#16A34A]">Link Copiado</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-4 h-4" />
+                <span>Copiar Link</span>
+              </>
+            )}
+          </button>
 
           <Link
             to={`/menu/${restaurant.slug}`}

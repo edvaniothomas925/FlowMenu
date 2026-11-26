@@ -20,12 +20,17 @@ export interface AuthMembership {
   };
 }
 
+export type AuthProviderType = 'LOCAL' | 'GOOGLE' | 'HYBRID';
+
 export interface AuthUser {
   id: string;
   name: string;
   email: string;
   phone?: string | null;
   globalRole: GlobalRole;
+  authProvider?: AuthProviderType;
+  onboardingCompleted?: boolean;
+  hasPin?: boolean;
   memberships: AuthMembership[];
 }
 
@@ -38,6 +43,7 @@ export interface BootstrapStatusResponse {
   databaseConfigured: boolean;
   hasSuperAdmin: boolean;
   canBootstrapSuperAdmin: boolean;
+  googleAuthEnabled?: boolean;
   schemaPending?: boolean;
 }
 

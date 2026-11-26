@@ -20,7 +20,7 @@ export function OfflineIndicator() {
       <div className="min-w-0">
         <p className="text-xs font-bold text-white">Sem ligação à internet</p>
         <p className="text-[11px] text-[#CBD5D0] leading-snug">
-          Está em modo offline. Os cardápios visitados continuam visíveis; novos pedidos serão enviados quando a rede voltar.
+          Está em modo offline. Os cardápios visitados continuam visíveis; ligue os dados móveis ou Wi-Fi para enviar novos pedidos ou abrir o WhatsApp.
         </p>
       </div>
     </div>

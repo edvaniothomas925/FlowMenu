@@ -30,6 +30,8 @@ export interface ServerEnvConfig {
   directUrl: string | null;
   databaseConfigured: boolean;
   databaseValidationMessage: string | null;
+  googleClientId: string | null;
+  googleAuthConfigured: boolean;
 }
 
 export function deriveJwtSecretFromEnv(rawSecret: string | undefined): string | null {
@@ -164,6 +166,10 @@ export function parseServerEnv(rawEnv: Record<string, string | undefined>): Serv
 
   const rawDbUrl = rawEnv.DATABASE_URL?.trim() ?? '';
   const rawDirectUrl = rawEnv.DIRECT_URL?.trim() ?? '';
+  const googleClientId =
+    cleanOptionalEnvValue(rawEnv.GOOGLE_CLIENT_ID) ??
+    cleanOptionalEnvValue(rawEnv.VITE_GOOGLE_CLIENT_ID);
+  const googleAuthConfigured = Boolean(googleClientId);
 
   if (!rawDbUrl) {
     return {
@@ -175,6 +181,8 @@ export function parseServerEnv(rawEnv: Record<string, string | undefined>): Serv
       directUrl: null,
       databaseConfigured: false,
       databaseValidationMessage: 'DATABASE_URL não configurada no ambiente do servidor.',
+      googleClientId,
+      googleAuthConfigured,
     };
   }
 
@@ -189,6 +197,8 @@ export function parseServerEnv(rawEnv: Record<string, string | undefined>): Serv
       directUrl: null,
       databaseConfigured: false,
       databaseValidationMessage: dbCheck.error.issues[0]?.message ?? 'DATABASE_URL inválida.',
+      googleClientId,
+      googleAuthConfigured,
     };
   }
 
@@ -201,6 +211,8 @@ export function parseServerEnv(rawEnv: Record<string, string | undefined>): Serv
     directUrl: rawDirectUrl || dbCheck.data,
     databaseConfigured: true,
     databaseValidationMessage: null,
+    googleClientId,
+    googleAuthConfigured,
   };
 }
 
