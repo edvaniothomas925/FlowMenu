@@ -615,10 +615,32 @@ export async function uploadImageToCloudinary(
   formData.append('folder', sig.folder);
   formData.append('signature', sig.signature);
 
-  const response = await fetch(sig.uploadUrl, {
-    method: 'POST',
-    body: formData,
-  });
+  const uploadController = new AbortController();
+  const uploadTimeoutId = setTimeout(() => uploadController.abort(), 30_000);
+
+  let response: Response;
+  try {
+    response = await fetch(sig.uploadUrl, {
+      method: 'POST',
+      body: formData,
+      signal: uploadController.signal,
+    });
+  } catch (err: unknown) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new ApiError(
+        'Tempo limite excedido ao enviar a imagem. Tente uma fotografia mais leve ou verifique a ligação.',
+        408,
+        'UPLOAD_TIMEOUT',
+      );
+    }
+    throw new ApiError(
+      'Não foi possível enviar a imagem para o servidor de media.',
+      0,
+      'UPLOAD_NETWORK_ERROR',
+    );
+  } finally {
+    clearTimeout(uploadTimeoutId);
+  }
 
   if (!response.ok) {
     throw new ApiError('Falha ao enviar imagem para o Cloudinary.', response.status, 'UPLOAD_FAILED');
@@ -706,10 +728,12 @@ export function subscribePublicTableCallStatus(
   onStatus: (tableCall: TableCallRecord) => void,
   onError?: (status?: number) => void,
   onOpen?: () => void,
+  onStreamEnd?: (mode: 'serverless' | 'stream') => void,
 ): () => void {
   const controller = new AbortController();
 
   async function runStream(): Promise<void> {
+    let intentionalEndMode: 'serverless' | 'stream' | null = null;
     try {
       const response = await fetch(
         `/api/public/table-calls/${encodeURIComponent(slug)}/${encodeURIComponent(callId)}/stream`,
@@ -736,7 +760,11 @@ export function subscribePublicTableCallStatus(
         const { value, done } = await reader.read();
         if (done) {
           if (!controller.signal.aborted) {
-            onError?.();
+            if (intentionalEndMode) {
+              onStreamEnd?.(intentionalEndMode);
+            } else {
+              onError?.();
+            }
           }
           break;
         }
@@ -765,12 +793,23 @@ export function subscribePublicTableCallStatus(
             } catch {
               // Ignore malformed SSE event payload
             }
+          } else if (eventName === 'stream_end' && dataParts.length > 0) {
+            try {
+              const meta = JSON.parse(dataParts.join('\n')) as { mode?: string };
+              intentionalEndMode = meta.mode === 'serverless' ? 'serverless' : 'stream';
+            } catch {
+              intentionalEndMode = 'stream';
+            }
           }
         }
       }
     } catch {
       if (!controller.signal.aborted) {
-        onError?.();
+        if (intentionalEndMode) {
+          onStreamEnd?.(intentionalEndMode);
+        } else {
+          onError?.();
+        }
       }
     }
   }
@@ -1109,10 +1148,12 @@ export function subscribeCustomerOrderAlerts(
   onAlert: (alert: OrderNotificationRecord) => void,
   onError?: (status?: number) => void,
   onOpen?: () => void,
+  onStreamEnd?: (mode: 'serverless' | 'stream') => void,
 ): () => void {
   const controller = new AbortController();
 
   async function runStream(): Promise<void> {
+    let intentionalEndMode: 'serverless' | 'stream' | null = null;
     try {
       const response = await fetch('/api/notifications/stream', {
         method: 'GET',
@@ -1140,7 +1181,11 @@ export function subscribeCustomerOrderAlerts(
         const { value, done } = await reader.read();
         if (done) {
           if (!controller.signal.aborted) {
-            onError?.();
+            if (intentionalEndMode) {
+              onStreamEnd?.(intentionalEndMode);
+            } else {
+              onError?.();
+            }
           }
           break;
         }
@@ -1169,12 +1214,23 @@ export function subscribeCustomerOrderAlerts(
             } catch {
               // Ignore malformed SSE event payload
             }
+          } else if (eventName === 'stream_end' && dataParts.length > 0) {
+            try {
+              const meta = JSON.parse(dataParts.join('\n')) as { mode?: string };
+              intentionalEndMode = meta.mode === 'serverless' ? 'serverless' : 'stream';
+            } catch {
+              intentionalEndMode = 'stream';
+            }
           }
         }
       }
     } catch {
       if (!controller.signal.aborted) {
-        onError?.();
+        if (intentionalEndMode) {
+          onStreamEnd?.(intentionalEndMode);
+        } else {
+          onError?.();
+        }
       }
     }
   }

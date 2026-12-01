@@ -65,7 +65,7 @@ test('shouldUseCrossSiteSecureCookie handles HTTPS, Vercel, AI Studio iframes, a
   );
 });
 
-test('isAllowedSessionOrigin allows configured, localhost, run.app, and vercel.app origins while rejecting foreign sites', () => {
+test('isAllowedSessionOrigin allows configured, localhost, and run.app origins while rejecting foreign sites and unconfigured vercel.app hosts', () => {
   assert.equal(
     isAllowedSessionOrigin({
       originOrReferer: 'https://flowmenu-ao.vercel.app/entrar',
@@ -73,6 +73,14 @@ test('isAllowedSessionOrigin allows configured, localhost, run.app, and vercel.a
       allowedOrigins: ['https://flowmenu-ao.vercel.app'],
     }),
     true,
+  );
+  assert.equal(
+    isAllowedSessionOrigin({
+      originOrReferer: 'https://evil-attacker.vercel.app',
+      requestOrigin: 'https://flowmenu-ao.vercel.app',
+      allowedOrigins: ['https://flowmenu-ao.vercel.app'],
+    }),
+    false,
   );
   assert.equal(
     isAllowedSessionOrigin({

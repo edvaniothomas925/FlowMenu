@@ -12,6 +12,7 @@ import {
   requireRestaurantPlanContext,
 } from '../middleware/planGate.ts';
 import { getPilotBillingInfo } from '../config/env.ts';
+import { logServerError } from '../security/logger.ts';
 import { createRateLimiter } from '../security/rateLimit.ts';
 import {
   buildPlanUpgradeErrorBody,
@@ -98,6 +99,7 @@ export function createRestaurantsRouter(): Router {
       const restaurants = await prisma.restaurant.findMany({
         where: whereClause,
         orderBy: { createdAt: 'desc' },
+        take: auth.globalRole === 'SUPER_ADMIN' ? 200 : 100,
         select: {
           id: true,
           name: true,
@@ -712,10 +714,22 @@ export function createRestaurantsRouter(): Router {
         select: { id: true, name: true, slug: true, status: true },
       });
       res.status(200).json({ restaurant: updated });
-    } catch {
-      res.status(404).json({
-        error: 'NOT_FOUND',
-        message: 'Restaurante não encontrado ou erro ao actualizar estado.',
+    } catch (error: unknown) {
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code ?? '')
+          : '';
+      if (code === 'P2025') {
+        res.status(404).json({
+          error: 'NOT_FOUND',
+          message: 'Restaurante não encontrado.',
+        });
+        return;
+      }
+      logServerError('restaurant_update_status', error);
+      res.status(503).json({
+        error: 'DATABASE_ERROR',
+        message: 'Erro ao actualizar estado do restaurante.',
       });
     }
   });

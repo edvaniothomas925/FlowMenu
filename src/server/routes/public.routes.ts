@@ -6,12 +6,14 @@ import { ensureCustomerExperienceSchemaOnce } from '../db/customerSchemaSync.ts'
 import { getPrismaClient } from '../db/prisma.ts';
 import { ensureRestaurantPaymentColumnsOnce } from '../db/paymentSchemaSync.ts';
 import { emitOrderAlert, subscribeTableCallStatus } from '../events/orderAlerts.ts';
+import { openBoundedSseStream } from '../events/sseStream.ts';
 import { extractBearerToken } from '../middleware/auth.ts';
 import {
   requirePublicSlugPlanAccess,
   type PublicSlugRequest,
 } from '../middleware/planGate.ts';
 import { isTokenRevokedPersisted, verifyAccessToken } from '../security/jwt.ts';
+import { logServerError } from '../security/logger.ts';
 import { createRateLimiter } from '../security/rateLimit.ts';
 import { dispatchSystemNotifications, notifyRestaurantMembers } from '../services/notifications.ts';
 import {
@@ -397,7 +399,8 @@ export function createPublicRouter(): Router {
         },
         restaurants: mapped.slice(0, 24),
       });
-    } catch {
+    } catch (error: unknown) {
+      logServerError('public_menus_directory', error);
       res.status(200).json({
         restaurants: [],
         facets: { cities: [], neighborhoods: [] },
@@ -412,6 +415,15 @@ export function createPublicRouter(): Router {
       res.status(400).json({
         error: 'VALIDATION_ERROR',
         message: 'Identificador de cardápio inválido.',
+      });
+      return;
+    }
+
+    const env = parseServerEnv(process.env);
+    if (!env.databaseConfigured) {
+      res.status(503).json({
+        error: 'DATABASE_UNCONFIGURED',
+        message: 'Base de dados PostgreSQL por configurar no servidor.',
       });
       return;
     }
@@ -941,7 +953,8 @@ export function createPublicRouter(): Router {
           })),
         })),
       });
-    } catch {
+    } catch (error: unknown) {
+      logServerError('public_menu_detail', error, { slug });
       res.status(503).json({
         error: 'DATABASE_ERROR',
         message: 'Não foi possível carregar o cardápio neste momento.',
@@ -1104,44 +1117,25 @@ export function createPublicRouter(): Router {
         return;
       }
 
-      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache, no-transform');
-      res.setHeader('Connection', 'keep-alive');
-      res.setHeader('X-Accel-Buffering', 'no');
-      res.flushHeaders?.();
-
-      const writeEvent = (eventName: string, data: unknown) => {
-        if (res.writableEnded) return;
-        res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
-      };
-
-      writeEvent('table_call_status', {
-        id: existing.id,
-        restaurantId: existing.restaurantId,
-        tableLabel: existing.tableLabel,
-        callType: existing.callType,
-        status: existing.status,
-        resolvedAt: existing.resolvedAt ? existing.resolvedAt.toISOString() : null,
+      openBoundedSseStream(req, res, {
+        initialEvent: {
+          name: 'table_call_status',
+          data: {
+            id: existing.id,
+            restaurantId: existing.restaurantId,
+            tableLabel: existing.tableLabel,
+            callType: existing.callType,
+            status: existing.status,
+            resolvedAt: existing.resolvedAt ? existing.resolvedAt.toISOString() : null,
+          },
+        },
+        subscribe: (writeEvent) =>
+          subscribeTableCallStatus(existing.id, (payload) => {
+            writeEvent('table_call_status', payload);
+          }),
       });
-
-      const unsubscribe = subscribeTableCallStatus(existing.id, (payload) => {
-        writeEvent('table_call_status', payload);
-      });
-
-      const heartbeat = setInterval(() => {
-        if (!res.writableEnded) {
-          res.write(': ping\n\n');
-        }
-      }, 25000);
-
-      req.on('close', () => {
-        clearInterval(heartbeat);
-        unsubscribe();
-        if (!res.writableEnded) {
-          res.end();
-        }
-      });
-    } catch {
+    } catch (error: unknown) {
+      logServerError('public_table_call_stream', error);
       if (!res.headersSent) {
         res.status(503).json({
           error: 'DATABASE_ERROR',
@@ -1457,7 +1451,7 @@ export function createPublicRouter(): Router {
         }
 
         return { order, customerNotification };
-      });
+      }, { maxWait: 5000, timeout: 10000 });
 
       const createdOrder = txOutcome.order;
 

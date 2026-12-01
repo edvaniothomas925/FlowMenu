@@ -113,8 +113,7 @@ export function isAllowedOpenerOrigin(options: {
     options.allowedOrigins.includes(normalized) ||
     parsed.hostname === 'localhost' ||
     parsed.hostname === '127.0.0.1' ||
-    (parsed.protocol === 'https:' &&
-      (parsed.hostname.endsWith('.run.app') || parsed.hostname.endsWith('.vercel.app')))
+    (parsed.protocol === 'https:' && parsed.hostname.endsWith('.run.app'))
   ) {
     return normalized;
   }
@@ -465,7 +464,7 @@ export function renderGoogleFragmentBridgeHtml(options: {
                 allowedOrigins.indexOf(u.origin) !== -1 ||
                 u.hostname === 'localhost' ||
                 u.hostname === '127.0.0.1' ||
-                (u.protocol === 'https:' && (u.hostname.endsWith('.run.app') || u.hostname.endsWith('.vercel.app')))
+                (u.protocol === 'https:' && u.hostname.endsWith('.run.app'))
               ) {
                 candidate = u.origin;
               }

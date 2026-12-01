@@ -4,10 +4,41 @@ declare global {
   var _flowmenuCustomerSchemaPromise: Promise<void> | undefined;
 }
 
+async function isCustomerSchemaAlreadySynced(prisma: PrismaClient): Promise<boolean> {
+  try {
+    const [columnRows, tableRows] = await Promise.all([
+      prisma.$queryRaw<Array<{ table_name: string; column_name: string }>>`
+        SELECT table_name, column_name
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND (
+            (table_name = 'users' AND column_name IN ('default_fulfillment', 'default_payment_method', 'default_order_notes'))
+            OR (table_name = 'orders' AND column_name = 'loyalty_reward_redeemed')
+            OR (table_name = 'order_items' AND column_name = 'selected_option_ids')
+          )
+      `,
+      prisma.$queryRaw<Array<{ table_name: string }>>`
+        SELECT table_name
+        FROM information_schema.tables
+        WHERE table_schema = 'public'
+          AND table_name IN ('favorite_products', 'customer_addresses')
+      `,
+    ]);
+
+    return columnRows.length >= 5 && tableRows.length >= 2;
+  } catch {
+    return false;
+  }
+}
+
 export async function ensureCustomerExperienceSchemaOnce(prisma: PrismaClient): Promise<void> {
   if (!globalThis._flowmenuCustomerSchemaPromise) {
     globalThis._flowmenuCustomerSchemaPromise = (async () => {
       try {
+        if (await isCustomerSchemaAlreadySynced(prisma)) {
+          return;
+        }
+
         await prisma.$executeRawUnsafe(`
           ALTER TABLE "public"."users"
           ADD COLUMN IF NOT EXISTS "default_fulfillment" TEXT DEFAULT 'ENTREGA',

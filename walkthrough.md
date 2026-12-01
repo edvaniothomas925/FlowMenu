@@ -1,64 +1,26 @@
 # Security Summary
 
-## Scope & Reviewed Surfaces
-- **Authentication, Session & Token Lifecycle**: `src/server/config/env.ts`, `src/server/security/jwt.ts`, `src/server/middleware/auth.ts`, `src/server/routes/auth.routes.ts`, `src/context/AuthContext.tsx`, `src/services/api.ts`.
-- **API Edge, Headers & Rate Limiting**: `src/server/app.ts`, `src/server/security/rateLimit.ts`, `src/server/routes/public.routes.ts`, `src/server/routes/restaurants.routes.ts`, `src/server/routes/customer.routes.ts`, `src/server/routes/uploads.routes.ts`, `src/server/routes/admin.routes.ts`.
-- **Database Schema & Serverless Sync**: `prisma/schema.prisma`, `prisma/migrations/0005_security_session_and_indexes/migration.sql`, `scripts/vercel-db-sync.mjs`.
-- **Client PWA & Caching**: `vite.config.ts`, `src/pages/CustomerOrdersPage.tsx`, `src/components/dashboard/ProductsPanel.tsx`.
+During the deep audit of **FlowMenu**, the primary stability and security bottlenecks identified and resolved were:
 
-## Resolved Findings
-1. **Cross-Instance Session Invalidation ("Sessão inválida ou expirada")**:
-   - **Cause**: When `JWT_SECRET` was omitted or shorter than 16 characters, `getJwtSecret()` generated an ephemeral per-process secret in memory (`globalThis._flowmenuJwtSecret`). On Vercel Serverless, login and subsequent requests run across independent function containers, causing valid tokens to fail verification (`401 INVALID_TOKEN`).
-   - **Fix**: Added deterministic HMAC-SHA256 key derivation (`deriveJwtSecretFromEnv`) for short configured secrets and `resolveJwtSecret(prisma)`, which atomically provisions and shares a single 256-bit signing key in PostgreSQL (`system_configs`) with automatic table creation (`CREATE TABLE IF NOT EXISTS`) if a remote database has not been manually pushed yet.
-   - **Client Recovery**: Registered an unauthorized-session callback in `src/services/api.ts` and `src/context/AuthContext.tsx` so any confirmed `401` (`INVALID_TOKEN`, `ACCOUNT_DISABLED`, `UNAUTHORIZED`) clears stale client auth state and stops SSE reconnection loops immediately.
+1. **Elimination of 300s Serverless Timeouts & Resource Exhaustion on SSE Endpoints**:
+   - The three Server-Sent Events streams (`/api/notifications/stream`, `/api/customer/notifications/stream`, and `/api/public/table-calls/:slug/:callId/stream`) previously held connections open indefinitely until the client disconnected, causing Vercel serverless invocations to hit the 300-second ceiling.
+   - Added `/src/server/events/sseStream.ts` (`openBoundedSseStream`), which detects serverless runtimes (`VERCEL=1` / `AWS_LAMBDA_FUNCTION_NAME`), sends the initial payload, emits `event: stream_end` (`mode: "serverless"`), and terminates the HTTP response immediately while the client (`AuthContext.tsx` and `PublicMenuPage.tsx`) seamlessly continues adaptive REST polling (`12s`/`18s`) without reconnect loops. On dedicated Node servers, streams remain bounded (`55s` max lifetime, `25s` heartbeat) with timer and listener cleanup.
 
-2. **Distributed Logout / Token Revocation**:
-   - **Cause**: Revoked JWT identifiers (`jti`) were stored only in local process memory and lost across serverless invocations or container restarts.
-   - **Fix**: Added the `RevokedToken` (`revoked_tokens`) table plus `revokeTokenPersisted` / `isTokenRevokedPersisted` checks in `requireAuth`, `public.routes.ts`, and `POST /api/auth/logout`, paired with bounded in-memory caching (`MAX_REVOKED_CACHE = 5000`).
+2. **Cold-Start PostgreSQL Lock Prevention & Batched Subscription Sync**:
+   - Runtime schema synchronization helpers (`authSchemaSync.ts`, `customerSchemaSync.ts`, `paymentSchemaSync.ts`) now run read-only `information_schema` checks before issuing any DDL (`ALTER TABLE` / `CREATE TABLE`), preventing `ACCESS EXCLUSIVE` lock contention during concurrent traffic.
+   - `syncExpiredSubscriptions` in `/src/server/services/subscriptionEnforcement.ts` was converted from an N+1 per-restaurant loop inside a transaction to batched `findMany` + `updateMany` queries with explicit transaction bounds (`maxWait: 5000`, `timeout: 10000`).
+   - Added `take` bounds on `/api/restaurants`, a `30s` `AbortController` timeout on external Cloudinary uploads, and `parseServerEnv(process.env).databaseConfigured` guards before DB calls in `/api/public/menus/:slug` and `requireAuth` (returning `401` before DB checks when no Bearer token is supplied).
 
-3. **Security Response Headers, Private Route Caching & Error Hygiene**:
-   - Added baseline HTTP hardening headers across all responses (`X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-DNS-Prefetch-Control: off`, `X-Permitted-Cross-Domain-Policies: none`, `Cross-Origin-Resource-Policy: same-origin`, restrictive `Permissions-Policy`, production `Strict-Transport-Security`, and `Content-Security-Policy: default-src 'none'; base-uri 'none'; form-action 'none'` on `/api`).
-   - Enforced `Cache-Control: no-store, private` and `Pragma: no-cache` on all private `/api/*` endpoints while narrowing Workbox PWA runtime caching to `/api/public/menus` list requests only so personalized `/api/public/menus/:slug` responses are never cached across sessions.
-   - Added explicit `403 CORS_FORBIDDEN` and `400 INVALID_JSON` JSON handlers and reduced the Express JSON body limit from `1mb` to `512kb`.
-
-4. **Abuse Prevention, Multi-Tenant Quotas & Entropy**:
-   - Added a global `/api` rate limiter (`240 req / 1 min` per IP) plus targeted limiters on restaurant creation (`15 / 15 min`), renewal requests (`12 / 15 min`), upload signing (`40 / 15 min`), reviews (`20 / 15 min`), and favorites (`60 / 5 min`), with bounded rate-bucket memory (`MAX_RATE_BUCKETS = 10000`) and standard `X-RateLimit-*` / `Retry-After` headers.
-   - Capped standard user accounts at 10 owned restaurants (`403 TENANT_LIMIT_REACHED`).
-   - Replaced `Math.random()` fallback usage in slug suffixes (`auth.routes.ts`) and UI ID generation (`ProductsPanel.tsx`) with `node:crypto` / `window.crypto.getRandomValues`, and raised public order number entropy to 24 bits (`randomBytes(3)`).
-
-5. **Database Performance & Runtime Efficiency**:
-   - Replaced full `Review` row scanning on `GET /api/public/menus` with SQL `groupBy` aggregation (`_avg`, `_count`) and switched facet extraction to `distinct: ['city', 'neighborhood']`.
-   - Added composite index `subscriptions_status_expires_at_idx` (`status, expiresAt`) and `take: 200` query limits on admin lists (`users`, `menus`, `subscriptions`).
-   - Added visibility-aware pausing and exponential backoff (`5s -> 15s -> 30s -> 60s`) for customer SSE alerts and eliminated a duplicate initial fetch on `CustomerOrdersPage`.
-
-## Residual Notes & Recommendations
-- **Vercel Environment Variable**: The system now stays session-consistent even without `JWT_SECRET` set, though configuring a dedicated 32+ character `JWT_SECRET` in Vercel Environment Variables remains good operational hygiene.
-- **Dev/Build Tooling Advisories**: A dependency audit identified 5 transitive advisories limited strictly to development/build CLI dependencies (`deepmerge-ts` / `effect` under `prisma` CLI and `glob` / `minimatch` under `vite-plugin-pwa > workbox-build`), with zero direct production Express/React runtime exposure.
-
----
+3. **Origin Trust Hardening, PII Minimization, and Structured Redacted Logging**:
+   - Removed wildcard `*.vercel.app` origin trust in `/src/server/security/session.ts` (`isAllowedSessionOrigin`) and `/src/server/security/googleOAuth.ts` (`isAllowedOpenerOrigin` and `renderGoogleFragmentBridgeHtml`). Trusted Vercel hosts are now derived strictly from server environment variables (`VERCEL_URL`, `VERCEL_BRANCH_URL`, `VERCEL_PROJECT_PRODUCTION_URL`, `APP_URL`, `CORS_ORIGIN`) or exact request origin matching.
+   - Staff loyalty analytics (`GET /api/orders/analytics`) now mask customer email addresses when requested by `STAFF` accounts while preserving full visibility for `RESTAURANT_ADMIN` and `SUPER_ADMIN`.
+   - Added `/src/server/security/logger.ts` with `X-Request-Id` request correlation and automatic redaction of PostgreSQL connection strings, Bearer tokens, passwords, PINs, cookies, IBANs, and proof URLs.
+   - Fixed error handling in `admin.routes.ts` and `restaurants.routes.ts` so unexpected database errors return `503 DATABASE_ERROR` instead of misleading `404` responses (restricting `404` strictly to Prisma `P2025` not-found errors).
 
 ## PoC Verification
 
-### 1. Security Headers & Cache Isolation (`GET /api/health` vs `GET /api/public/menus`)
-Verified against the live running server (`http://localhost:3000`):
-- `GET /api/health` returned `HTTP/1.1 200 OK` with:
-  - `X-Content-Type-Options: nosniff`
-  - `Referrer-Policy: strict-origin-when-cross-origin`
-  - `X-DNS-Prefetch-Control: off`
-  - `X-Permitted-Cross-Domain-Policies: none`
-  - `Cross-Origin-Resource-Policy: same-origin`
-  - `Content-Security-Policy: default-src 'none'; base-uri 'none'; form-action 'none'`
-  - `Cache-Control: no-store, private` and `Pragma: no-cache`
-  - `X-RateLimit-Limit: 240`
-- `GET /api/public/menus?limit=1` returned `Cache-Control: public, max-age=15, stale-while-revalidate=30`, and `GET /api/public/menus/tasca-da-ilha` returned `Cache-Control: public, max-age=10, stale-while-revalidate=20`.
-
-### 2. Malformed Payload & Invalid Bearer Rejection
-- `POST /api/auth/login` with malformed JSON `{bad-json` returned `HTTP/1.1 400 Bad Request` (`INVALID_JSON`) instead of an unhandled `500`.
-- `GET /api/restaurants` with `Authorization: Bearer invalid.token.here` returned `HTTP/1.1 401 Unauthorized` with `Cache-Control: no-store, private`.
-
-### 3. Multi-Container Session Persistence & Rate Limiter Unit Verification
-- `src/server/config/env.test.ts` verified deterministic KDF stretching (`deriveJwtSecretFromEnv`) and confirmed `resolveJwtSecret` persists and retrieves the exact same signing key across simulated cold instances (`globalThis._flowmenuJwtSecret = undefined`), including automatic `CREATE TABLE IF NOT EXISTS "system_configs"` recovery when the table is missing.
-- `src/server/security/rateLimit.test.ts` verified `429 RATE_LIMITED` enforcement, `Retry-After` / `X-RateLimit-*` response headers, and `keyPrefix` isolation across endpoints.
-
-### 4. Browser Smoke & Responsive Verification
-- Verified `/`, `/entrar`, `/menu/tasca-da-ilha` (at `390x844` mobile viewport), and `/planos` in headless Chromium (`playwright-cli`) with `0` console errors and `0` page errors.
+- **Automated Unit & HTTP Integration Suite (`npm test`)**: **115 / 115 tests passed**, covering validation schemas, multi-tenant plan/billing gates, cross-tenant denial (`403 TENANT_ACCESS_DENIED`), bounded SSE serverless immediate termination (`VERCEL=1`) and non-serverless max-duration cleanup, foreign `*.vercel.app` origin rejection, structured log redaction (`postgresql://` and Bearer token scrubbing), external JWKS fetch timeout propagation, batched `syncExpiredSubscriptions`, unauthenticated access rejection (`401`), malformed JSON handling (`400 INVALID_JSON`), missing route handling (`404`), CORS rejection (`403`), and unconfigured database degradation (`503 DATABASE_UNCONFIGURED`).
+- **Build & Typecheck**: `npm run build` (`compile_applet`) and `tsc --noEmit` (`lint_applet`) completed with zero errors after all edits.
+- **Live Server & Browser Verification**:
+  - Verified live Express server responses on port `3000` with `X-Request-Id` headers across `/api/health` (`200`, 12 tables verified), `/api/health/db` (`200`, 187ms latency), `/api/meta/architecture` (`200`, phase 6), `/api/public/menus` (`200`), `/api/restaurants` (`401`), `/api/admin/overview` (`401`), `/api/nonexistent-audit-route` (`404`), and malformed JSON login (`400`).
+  - Verified rendered pages in headless Chromium (`playwright-cli`) at desktop (`1440x900`) and mobile (`390x844`) across `/`, `/menu/saboresbenguela`, and `/entrar` with zero console errors, zero HTTP errors, and zero horizontal overflow (`scrollWidth === 390`).

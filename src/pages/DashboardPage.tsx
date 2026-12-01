@@ -559,17 +559,19 @@ export function DashboardPage() {
     }
   }, [token, selectedRestaurant, productSearch, productCategoryFilter, productAvailableFilter]);
 
-  useEffect(() => {
-    if (!section.startsWith('admin_')) {
-      void loadMenusAndCategories();
-    }
-  }, [section, loadMenusAndCategories]);
+  const isAdminSection = section.startsWith('admin_');
 
   useEffect(() => {
-    if (!section.startsWith('admin_')) {
+    if (!isAdminSection) {
+      void loadMenusAndCategories();
+    }
+  }, [isAdminSection, loadMenusAndCategories]);
+
+  useEffect(() => {
+    if (!isAdminSection) {
       void loadProducts();
     }
-  }, [section, loadProducts]);
+  }, [isAdminSection, loadProducts]);
 
   const loadMemberships = useCallback(async () => {
     if (!token || !selectedRestaurant) {

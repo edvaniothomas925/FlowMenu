@@ -16,6 +16,8 @@ import { createPublicRouter } from './routes/public.routes.ts';
 import { createRestaurantsRouter } from './routes/restaurants.routes.ts';
 import { createThemesRouter } from './routes/themes.routes.ts';
 import { createUploadsRouter } from './routes/uploads.routes.ts';
+import type { AuthenticatedRequest } from './middleware/auth.ts';
+import { logApiRequest, logServerError, resolveRequestId } from './security/logger.ts';
 import { createRateLimiter } from './security/rateLimit.ts';
 
 class CorsForbiddenError extends Error {}
@@ -46,7 +48,27 @@ export function createApiApp(): Express {
     ]),
   );
 
-  app.use((_req: Request, res: Response, next: NextFunction) => {
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const requestId = resolveRequestId(req.headers['x-request-id']);
+    res.setHeader('X-Request-Id', requestId);
+    res.locals.requestId = requestId;
+
+    if (req.path.startsWith('/api')) {
+      const startedAt = performance.now();
+      res.on('finish', () => {
+        const durationMs = performance.now() - startedAt;
+        const authUserId = (req as AuthenticatedRequest).auth?.userId;
+        logApiRequest({
+          requestId,
+          method: req.method,
+          path: req.path,
+          status: res.statusCode,
+          durationMs,
+          userId: authUserId,
+        });
+      });
+    }
+
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('X-DNS-Prefetch-Control', 'off');
@@ -76,7 +98,7 @@ export function createApiApp(): Express {
         callback(new CorsForbiddenError('Origem não autorizada pela política CORS.'));
       },
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Request-Id'],
       credentials: true,
       maxAge: 600,
     }),
@@ -133,7 +155,7 @@ export function createApiApp(): Express {
     });
   });
 
-  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof CorsForbiddenError) {
       res.status(403).json({
         error: 'CORS_FORBIDDEN',
@@ -156,8 +178,11 @@ export function createApiApp(): Express {
       return;
     }
 
-    const message = err instanceof Error ? err.message : 'Erro interno no servidor.';
-    console.error('[FlowMenu API Error]:', message);
+    logServerError('api_unhandled', err, {
+      requestId: res.locals.requestId,
+      method: req.method,
+      path: req.path,
+    });
     res.status(500).json({
       error: 'INTERNAL_SERVER_ERROR',
       message: 'Ocorreu um erro interno ao processar o pedido.',

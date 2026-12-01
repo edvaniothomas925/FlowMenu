@@ -209,6 +209,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let pollTimer: number | undefined;
     let retryAttempt = 0;
     let sseHealthy = false;
+    let pollingOnlyMode = false;
     let unsubscribe = () => {};
 
     const isOperator = user.globalRole === 'SUPER_ADMIN' || user.memberships.length > 0;
@@ -237,7 +238,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     scheduleNextPoll();
 
     const scheduleReconnect = () => {
-      if (!active || document.visibilityState === 'hidden') return;
+      if (!active || pollingOnlyMode || document.visibilityState === 'hidden') return;
       const delayMs = Math.min(60000, 5000 * Math.pow(2, Math.min(retryAttempt, 3)));
       retryAttempt += 1;
       if (reconnectTimer !== undefined) {
@@ -247,7 +248,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
 
     const connectStream = () => {
-      if (!active || document.visibilityState === 'hidden') return;
+      if (!active || pollingOnlyMode || document.visibilityState === 'hidden') return;
       unsubscribe();
       unsubscribe = subscribeUnifiedNotifications(
         token,
@@ -289,6 +290,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           sseHealthy = true;
           scheduleNextPoll();
         },
+        (mode) => {
+          if (!active) return;
+          if (mode === 'serverless') {
+            pollingOnlyMode = true;
+            sseHealthy = false;
+            scheduleNextPoll();
+            return;
+          }
+          retryAttempt = 0;
+          if (reconnectTimer !== undefined) {
+            window.clearTimeout(reconnectTimer);
+          }
+          if (document.visibilityState !== 'hidden') {
+            reconnectTimer = window.setTimeout(connectStream, 1500);
+          }
+        },
       );
     };
 
@@ -297,7 +314,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (document.visibilityState === 'visible') {
         retryAttempt = 0;
         void refreshNotifications();
-        connectStream();
+        if (!pollingOnlyMode) {
+          connectStream();
+        }
         scheduleNextPoll();
       } else {
         sseHealthy = false;

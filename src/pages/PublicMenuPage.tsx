@@ -292,6 +292,7 @@ export function PublicMenuPage() {
     let reconnectTimer: number | undefined;
     let pollTimer: number | undefined;
     let sseHealthy = false;
+    let pollingOnlyMode = false;
     let unsubscribe = () => {};
 
     const syncStatusOnce = () => {
@@ -325,7 +326,7 @@ export function PublicMenuPage() {
     };
 
     const connectStream = () => {
-      if (!active || document.visibilityState === 'hidden') return;
+      if (!active || pollingOnlyMode || document.visibilityState === 'hidden') return;
       unsubscribe();
       unsubscribe = subscribePublicTableCallStatus(
         restaurantSlug,
@@ -337,7 +338,7 @@ export function PublicMenuPage() {
           }
         },
         () => {
-          if (!active || document.visibilityState === 'hidden') return;
+          if (!active || pollingOnlyMode || document.visibilityState === 'hidden') return;
           if (sseHealthy) {
             sseHealthy = false;
             scheduleNextPoll();
@@ -351,6 +352,19 @@ export function PublicMenuPage() {
           if (!active) return;
           sseHealthy = true;
           scheduleNextPoll();
+        },
+        (mode) => {
+          if (!active) return;
+          if (mode === 'serverless') {
+            pollingOnlyMode = true;
+            sseHealthy = false;
+            scheduleNextPoll();
+            return;
+          }
+          if (reconnectTimer !== undefined) {
+            window.clearTimeout(reconnectTimer);
+          }
+          reconnectTimer = window.setTimeout(connectStream, 1500);
         },
       );
     };

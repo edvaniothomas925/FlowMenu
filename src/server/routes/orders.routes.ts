@@ -19,6 +19,16 @@ import { buildOrderStatusNotificationCopy } from '../../shared/order.ts';
 import type { OrderStatusValue } from '../../shared/order.ts';
 import { updateOrderStatusSchema } from '../../shared/validation.ts';
 
+function maskEmailForStaff(email: string): string {
+  const atIndex = email.indexOf('@');
+  if (atIndex <= 1) {
+    return '***';
+  }
+  const local = email.slice(0, atIndex);
+  const domain = email.slice(atIndex);
+  return `${local.slice(0, 2)}***${domain}`;
+}
+
 function serializeOrder(order: {
   id: string;
   restaurantId: string;
@@ -234,6 +244,8 @@ export function createOrdersRouter(): Router {
         const targetOrders = settings?.loyaltyTargetOrders ?? 8;
         const rewardText = settings?.loyaltyRewardText ?? null;
 
+        const isStaffOnly = req.restaurantMembership?.role === 'STAFF';
+
         res.status(200).json({
           analytics,
           loyaltyConfig: {
@@ -246,7 +258,12 @@ export function createOrdersRouter(): Router {
             stampsCount: card.stampsCount,
             redeemedCount: card.redeemedCount,
             lastStampAt: card.lastStampAt ? card.lastStampAt.toISOString() : null,
-            user: card.user,
+            user: {
+              id: card.user.id,
+              name: card.user.name,
+              email: isStaffOnly ? maskEmailForStaff(card.user.email) : card.user.email,
+              phone: card.user.phone,
+            },
             progress: evaluateLoyaltyProgress({
               enabled: loyaltyEnabled,
               stampsCount: card.stampsCount,

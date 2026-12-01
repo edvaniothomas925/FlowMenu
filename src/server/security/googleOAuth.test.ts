@@ -71,7 +71,7 @@ test('createSignedGoogleOAuthState and verifyGoogleOAuthState validate HMAC, non
   assert.equal(verifyGoogleOAuthState(`${state}tampered`, secret, 1_700_000_100), null);
 });
 
-test('isAllowedOpenerOrigin accepts AI Studio / Vercel / localhost and rejects untrusted origins', () => {
+test('isAllowedOpenerOrigin accepts AI Studio / configured / localhost origins and rejects untrusted and foreign vercel.app origins', () => {
   assert.equal(
     isAllowedOpenerOrigin({
       candidateOrigin: 'https://ais-dev-demo.europe-west2.run.app',
@@ -79,6 +79,15 @@ test('isAllowedOpenerOrigin accepts AI Studio / Vercel / localhost and rejects u
       allowedOrigins: ['http://localhost:3000'],
     }),
     'https://ais-dev-demo.europe-west2.run.app',
+  );
+
+  assert.equal(
+    isAllowedOpenerOrigin({
+      candidateOrigin: 'https://evil-app.vercel.app',
+      requestOrigin: 'https://flowmenu.vercel.app',
+      allowedOrigins: ['https://flowmenu.vercel.app'],
+    }),
+    'https://flowmenu.vercel.app',
   );
 
   assert.equal(

@@ -4,10 +4,48 @@ declare global {
   var _flowmenuAuthSchemaPromise: Promise<void> | undefined;
 }
 
+const REQUIRED_USER_COLUMNS = [
+  'google_id',
+  'auth_provider',
+  'pin_hash',
+  'onboarding_completed',
+] as const;
+
+async function isAuthSchemaAlreadySynced(prisma: PrismaClient): Promise<boolean> {
+  try {
+    const [columnRows, tableRows] = await Promise.all([
+      prisma.$queryRaw<Array<{ column_name: string; is_nullable: string }>>`
+        SELECT column_name, is_nullable
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'users'
+          AND column_name IN ('password_hash', 'google_id', 'auth_provider', 'pin_hash', 'onboarding_completed')
+      `,
+      prisma.$queryRaw<Array<{ table_name: string }>>`
+        SELECT table_name
+        FROM information_schema.tables
+        WHERE table_schema = 'public'
+          AND table_name = 'user_sessions'
+      `,
+    ]);
+
+    if (tableRows.length === 0) return false;
+    const colMap = new Map(columnRows.map((row) => [row.column_name, row.is_nullable]));
+    if (colMap.get('password_hash') !== 'YES') return false;
+    return REQUIRED_USER_COLUMNS.every((col) => colMap.has(col));
+  } catch {
+    return false;
+  }
+}
+
 export async function ensureAuthSchemaOnce(prisma: PrismaClient): Promise<void> {
   if (!globalThis._flowmenuAuthSchemaPromise) {
     globalThis._flowmenuAuthSchemaPromise = (async () => {
       try {
+        if (await isAuthSchemaAlreadySynced(prisma)) {
+          return;
+        }
+
         await prisma.$executeRawUnsafe(`
           ALTER TABLE "public"."users"
           ALTER COLUMN "password_hash" DROP NOT NULL;

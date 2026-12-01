@@ -130,10 +130,7 @@ export function isAllowedSessionOrigin(options: {
     if (url.hostname === 'localhost' || url.hostname === '127.0.0.1') {
       return true;
     }
-    if (
-      url.protocol === 'https:' &&
-      (url.hostname.endsWith('.run.app') || url.hostname.endsWith('.vercel.app'))
-    ) {
+    if (url.protocol === 'https:' && url.hostname.endsWith('.run.app')) {
       return true;
     }
   } catch {

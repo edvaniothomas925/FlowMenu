@@ -3,6 +3,7 @@ import type { Response } from 'express';
 import { getPrismaClient } from '../db/prisma.ts';
 import { requireAuth, requireSuperAdmin } from '../middleware/auth.ts';
 import type { AuthenticatedRequest } from '../middleware/auth.ts';
+import { logServerError } from '../security/logger.ts';
 import { notifyRestaurantMembers } from '../services/notifications.ts';
 import { syncExpiredSubscriptions } from '../services/subscriptionEnforcement.ts';
 import {
@@ -29,6 +30,15 @@ import {
   updateUserActiveSchema,
   uuidParamSchema,
 } from '../../shared/validation.ts';
+
+function isPrismaNotFoundError(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    (err as { code?: unknown }).code === 'P2025'
+  );
+}
 
 export function createAdminRouter(): Router {
   const router = Router();
@@ -223,10 +233,18 @@ export function createAdminRouter(): Router {
       });
 
       res.status(200).json({ user: updated });
-    } catch {
-      res.status(404).json({
-        error: 'NOT_FOUND',
-        message: 'Utilizador não encontrado.',
+    } catch (error: unknown) {
+      if (isPrismaNotFoundError(error)) {
+        res.status(404).json({
+          error: 'NOT_FOUND',
+          message: 'Utilizador não encontrado.',
+        });
+        return;
+      }
+      logServerError('admin_update_user', error);
+      res.status(503).json({
+        error: 'DATABASE_ERROR',
+        message: 'Erro ao actualizar utilizador na base de dados.',
       });
     }
   });
@@ -318,10 +336,18 @@ export function createAdminRouter(): Router {
           isSponsorActive: isSponsorActive(updated.isSponsoredFeature, updated.sponsoredUntil),
         },
       });
-    } catch {
-      res.status(404).json({
-        error: 'NOT_FOUND',
-        message: 'Restaurante não encontrado.',
+    } catch (error: unknown) {
+      if (isPrismaNotFoundError(error)) {
+        res.status(404).json({
+          error: 'NOT_FOUND',
+          message: 'Restaurante não encontrado.',
+        });
+        return;
+      }
+      logServerError('admin_toggle_sponsor', error);
+      res.status(503).json({
+        error: 'DATABASE_ERROR',
+        message: 'Erro ao actualizar destaque do restaurante.',
       });
     }
   });

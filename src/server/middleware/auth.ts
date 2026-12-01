@@ -77,20 +77,20 @@ export async function requireAuth(
   res: Response,
   next: NextFunction,
 ): Promise<void> {
-  const env = parseServerEnv(process.env);
-  if (!env.databaseConfigured) {
-    res.status(503).json({
-      error: 'DATABASE_UNCONFIGURED',
-      message: 'Base de dados PostgreSQL por configurar no servidor.',
-    });
-    return;
-  }
-
   const token = extractBearerToken(req);
   if (!token) {
     res.status(401).json({
       error: 'UNAUTHORIZED',
       message: 'Autenticação necessária para aceder a este recurso.',
+    });
+    return;
+  }
+
+  const env = parseServerEnv(process.env);
+  if (!env.databaseConfigured) {
+    res.status(503).json({
+      error: 'DATABASE_UNCONFIGURED',
+      message: 'Base de dados PostgreSQL por configurar no servidor.',
     });
     return;
   }
