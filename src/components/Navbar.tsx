@@ -19,12 +19,12 @@ export function Navbar() {
     user && (user.globalRole === 'SUPER_ADMIN' || user.memberships.length > 0),
   );
   const ctaLabel = !isAuthenticated
-    ? 'Entrar'
+    ? 'Começar grátis'
     : isRestaurantOrAdmin
       ? 'Abrir Painel'
       : 'Os Meus Pedidos';
   const ctaPath = !isAuthenticated
-    ? '/entrar'
+    ? '/entrar?modo=registar'
     : isRestaurantOrAdmin
       ? '/painel'
       : '/meus-pedidos';

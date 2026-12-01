@@ -61,7 +61,7 @@ export const COMMERCIAL_PLANS: readonly CommercialPlanSpec[] = [
     monthlyFeeKz: 3000,
     features: [
       'Cardápio digital público consultivo',
-      'App instalável (PWA) e funcionamento offline',
+      'App instalável (PWA) e consulta offline de cardápios já carregados',
       'Categorias e produtos ilimitados',
       'QR Code geral e filtro por localização',
       '1 administrador do estabelecimento',
