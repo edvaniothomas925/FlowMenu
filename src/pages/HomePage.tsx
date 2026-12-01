@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Bell,
   Check,
+  MessageCircle,
   QrCode,
   ShoppingBag,
   Sparkles,
@@ -64,6 +65,16 @@ export function HomePage() {
                     <span>Experimentar Pro por 14 dias</span>
                     <ArrowRight className="w-4 h-4" />
                   </Link>
+
+                  <a
+                    href="https://wa.me/244962735965?text=Ol%C3%A1%21%20Gostaria%20de%20conhecer%20melhor%20o%20FlowMenu%20para%20o%20meu%20estabelecimento."
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 px-5 py-3 text-sm font-bold text-white bg-[#15803D] hover:bg-[#166534] rounded-xl transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <MessageCircle className="w-4 h-4" />
+                    <span>Falar pelo WhatsApp</span>
+                  </a>
 
                   <a
                     href="#planos"
@@ -468,6 +479,15 @@ export function HomePage() {
               >
                 Começar teste grátis
               </Link>
+              <a
+                href="https://wa.me/244962735965?text=Ol%C3%A1%21%20Quero%20uma%20demonstra%C3%A7%C3%A3o%20do%20FlowMenu%20e%20informa%C3%A7%C3%B5es%20sobre%20a%20configura%C3%A7%C3%A3o%20assistida."
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 px-5 py-3 text-sm font-bold text-white border border-[#4ADE80] hover:bg-[#104E3A] rounded-xl transition-colors whitespace-nowrap"
+              >
+                <MessageCircle className="w-4 h-4" />
+                Falar com a FlowBusiness
+              </a>
               <button
                 type="button"
                 onClick={() => setQrOpen(true)}
