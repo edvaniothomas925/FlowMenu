@@ -9,6 +9,7 @@ import {
   createRestaurantSchema,
   createSubscriptionSchema,
   isSafeHttpUrl,
+  isSafeMediaUrl,
   markNotificationsReadSchema,
   registerSchema,
   slugifyRestaurantName,
@@ -22,10 +23,13 @@ test('slugifyRestaurantName normalizes Portuguese accents and spaces', () => {
   assert.equal(slugifyRestaurantName('  Café Pão & Açúcar  '), 'cafe-pao-acucar');
 });
 
-test('isSafeHttpUrl blocks javascript and data URIs', () => {
+test('isSafeHttpUrl and isSafeMediaUrl block unsafe URIs and path traversal', () => {
   assert.equal(isSafeHttpUrl('https://res.cloudinary.com/demo/image/upload/sample.jpg'), true);
   assert.equal(isSafeHttpUrl('javascript:alert(1)'), false);
   assert.equal(isSafeHttpUrl('data:text/html,<script>alert(1)</script>'), false);
+  assert.equal(isSafeMediaUrl('/demo/mufete-cacusso.jpg'), true);
+  assert.equal(isSafeMediaUrl('/demo/../etc/passwd.jpg'), false);
+  assert.equal(isSafeMediaUrl('//evil.example.com/x.jpg'), false);
 });
 
 test('registerSchema enforces password length and valid email', () => {

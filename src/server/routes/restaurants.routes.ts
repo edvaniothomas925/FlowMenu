@@ -815,56 +815,90 @@ export function createRestaurantsRouter(): Router {
           return;
         }
 
-        const existing = await prisma.membership.findUnique({
-          where: {
-            userId_restaurantId: {
-              userId: targetUser.id,
-              restaurantId,
+        const billing = req.restaurantBilling;
+        const maxTeam = billing?.entitlements.maxTeamMembers ?? null;
+
+        const outcome = await prisma.$transaction(async (tx) => {
+          const existing = await tx.membership.findUnique({
+            where: {
+              userId_restaurantId: {
+                userId: targetUser.id,
+                restaurantId,
+              },
             },
-          },
-          select: { id: true },
+            select: { id: true },
+          });
+
+          if (existing) {
+            return { error: 'MEMBERSHIP_EXISTS' as const };
+          }
+
+          if (maxTeam !== null) {
+            const currentCount = await tx.membership.count({ where: { restaurantId } });
+            if (currentCount >= maxTeam) {
+              return { error: 'TEAM_QUOTA_REACHED' as const };
+            }
+          }
+
+          const [restaurantInfo, membership] = await Promise.all([
+            tx.restaurant.findUnique({
+              where: { id: restaurantId },
+              select: { name: true, slug: true },
+            }),
+            tx.membership.create({
+              data: {
+                userId: targetUser.id,
+                restaurantId,
+                role: parsed.data.role,
+                canManageOrders: parsed.data.canManageOrders,
+                canManageAvailability: parsed.data.canManageAvailability,
+              },
+              select: {
+                id: true,
+                restaurantId: true,
+                role: true,
+                canManageOrders: true,
+                canManageAvailability: true,
+                createdAt: true,
+                user: {
+                  select: {
+                    id: true,
+                    name: true,
+                    email: true,
+                    globalRole: true,
+                    isActive: true,
+                  },
+                },
+              },
+            }),
+          ]);
+
+          return { restaurantInfo, membership };
         });
 
-        if (existing) {
-          res.status(409).json({
-            error: 'MEMBERSHIP_EXISTS',
-            message: 'Este utilizador já faz parte da equipa deste restaurante.',
+        if ('error' in outcome) {
+          if (outcome.error === 'MEMBERSHIP_EXISTS') {
+            res.status(409).json({
+              error: 'MEMBERSHIP_EXISTS',
+              message: 'Este utilizador já faz parte da equipa deste restaurante.',
+            });
+            return;
+          }
+          const currentPlan = billing?.effectivePlan ?? 'START';
+          const requiredPlan = currentPlan === 'START' ? 'PRO' : 'PREMIUM';
+          const nextLimitText =
+            requiredPlan === 'PRO' ? 'até 3 utilizadores' : 'equipa ilimitada';
+          res.status(403).json({
+            error: 'PLAN_UPGRADE_REQUIRED',
+            requiredPlan,
+            currentPlan,
+            feature: 'teamMembers',
+            message: `O plano ${PLAN_LABELS[currentPlan]} permite no máximo ${maxTeam} membro(s) na equipa. Actualize para o plano ${PLAN_LABELS[requiredPlan]} para ter ${nextLimitText}.`,
           });
           return;
         }
 
-        const [restaurantInfo, membership] = await Promise.all([
-          prisma.restaurant.findUnique({
-            where: { id: restaurantId },
-            select: { name: true, slug: true },
-          }),
-          prisma.membership.create({
-            data: {
-              userId: targetUser.id,
-              restaurantId,
-              role: parsed.data.role,
-              canManageOrders: parsed.data.canManageOrders,
-              canManageAvailability: parsed.data.canManageAvailability,
-            },
-            select: {
-              id: true,
-              restaurantId: true,
-              role: true,
-              canManageOrders: true,
-              canManageAvailability: true,
-              createdAt: true,
-              user: {
-                select: {
-                  id: true,
-                  name: true,
-                  email: true,
-                  globalRole: true,
-                  isActive: true,
-                },
-              },
-            },
-          }),
-        ]);
+        const { restaurantInfo, membership } = outcome;
 
         if (restaurantInfo && targetUser.id !== req.auth!.userId) {
           const copy = buildTeamAddedNotificationCopy({
@@ -888,7 +922,19 @@ export function createRestaurantsRouter(): Router {
         }
 
         res.status(201).json({ membership });
-      } catch {
+      } catch (error: unknown) {
+        if (
+          typeof error === 'object' &&
+          error !== null &&
+          'code' in error &&
+          (error as { code?: unknown }).code === 'P2002'
+        ) {
+          res.status(409).json({
+            error: 'MEMBERSHIP_EXISTS',
+            message: 'Este utilizador já faz parte da equipa deste restaurante.',
+          });
+          return;
+        }
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao associar membro ao restaurante.',

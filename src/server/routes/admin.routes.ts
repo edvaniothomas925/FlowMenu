@@ -457,20 +457,37 @@ export function createAdminRouter(): Router {
 
       const now = new Date();
       if (parsed.data.action === 'REJECT') {
-        const rejected = await prisma.renewalRequest.update({
-          where: { id: requestRecord.id },
-          data: {
-            status: 'REJECTED',
-            reviewedAt: now,
-            ...(parsed.data.notes ? { notes: parsed.data.notes } : {}),
-          },
-          select: {
-            id: true,
-            status: true,
-            reviewedAt: true,
-            notes: true,
-          },
+        const rejected = await prisma.$transaction(async (tx) => {
+          const claimed = await tx.renewalRequest.updateMany({
+            where: { id: requestRecord.id, status: 'PENDING' },
+            data: {
+              status: 'REJECTED',
+              reviewedAt: now,
+              ...(parsed.data.notes ? { notes: parsed.data.notes } : {}),
+            },
+          });
+          if (claimed.count === 0) {
+            return null;
+          }
+          return tx.renewalRequest.findUniqueOrThrow({
+            where: { id: requestRecord.id },
+            select: {
+              id: true,
+              status: true,
+              reviewedAt: true,
+              notes: true,
+            },
+          });
         });
+
+        if (!rejected) {
+          res.status(409).json({
+            error: 'ALREADY_REVIEWED',
+            message: 'Este pedido de renovação já foi processado anteriormente.',
+          });
+          return;
+        }
+
         const rejectCopy = buildSubscriptionDecisionNotificationCopy({
           restaurantName: requestRecord.restaurant.name,
           approved: false,
@@ -497,6 +514,18 @@ export function createAdminRouter(): Router {
       const planSpec = getCommercialPlanSpec(requestRecord.plan);
 
       const outcome = await prisma.$transaction(async (tx) => {
+        const claimed = await tx.renewalRequest.updateMany({
+          where: { id: requestRecord.id, status: 'PENDING' },
+          data: {
+            status: 'APPROVED',
+            reviewedAt: now,
+            ...(parsed.data.notes ? { notes: parsed.data.notes } : {}),
+          },
+        });
+        if (claimed.count === 0) {
+          return null;
+        }
+
         const latestSub = requestRecord.subscriptionId
           ? await tx.subscription.findUnique({
               where: { id: requestRecord.subscriptionId },
@@ -561,10 +590,7 @@ export function createAdminRouter(): Router {
         const approved = await tx.renewalRequest.update({
           where: { id: requestRecord.id },
           data: {
-            status: 'APPROVED',
             subscriptionId: targetSub.id,
-            reviewedAt: now,
-            ...(parsed.data.notes ? { notes: parsed.data.notes } : {}),
           },
           select: {
             id: true,
@@ -576,6 +602,14 @@ export function createAdminRouter(): Router {
 
         return { approved, subscription: targetSub };
       });
+
+      if (!outcome) {
+        res.status(409).json({
+          error: 'ALREADY_REVIEWED',
+          message: 'Este pedido de renovação já foi processado anteriormente.',
+        });
+        return;
+      }
 
       const approveCopy = buildSubscriptionDecisionNotificationCopy({
         restaurantName: requestRecord.restaurant.name,

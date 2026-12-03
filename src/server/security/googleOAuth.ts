@@ -53,6 +53,12 @@ function base64UrlDecode(input: string): string {
   return base64UrlDecodeToBuffer(input).toString('utf8');
 }
 
+const AI_STUDIO_PREVIEW_HOST_REGEX = /^ais-(?:dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i;
+
+export function isAiStudioPreviewHostname(hostname: string): boolean {
+  return AI_STUDIO_PREVIEW_HOST_REGEX.test(hostname.trim());
+}
+
 function isLocalhostUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
@@ -113,7 +119,7 @@ export function isAllowedOpenerOrigin(options: {
     options.allowedOrigins.includes(normalized) ||
     parsed.hostname === 'localhost' ||
     parsed.hostname === '127.0.0.1' ||
-    (parsed.protocol === 'https:' && parsed.hostname.endsWith('.run.app'))
+    (parsed.protocol === 'https:' && isAiStudioPreviewHostname(parsed.hostname))
   ) {
     return normalized;
   }
@@ -464,7 +470,7 @@ export function renderGoogleFragmentBridgeHtml(options: {
                 allowedOrigins.indexOf(u.origin) !== -1 ||
                 u.hostname === 'localhost' ||
                 u.hostname === '127.0.0.1' ||
-                (u.protocol === 'https:' && u.hostname.endsWith('.run.app'))
+                (u.protocol === 'https:' && /^ais-(?:dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i.test(u.hostname))
               ) {
                 candidate = u.origin;
               }

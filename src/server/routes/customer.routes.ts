@@ -1128,7 +1128,19 @@ export function createCustomerRouter(): Router {
       });
 
       res.status(201).json({ review });
-    } catch {
+    } catch (error: unknown) {
+      if (
+        typeof error === 'object' &&
+        error !== null &&
+        'code' in error &&
+        (error as { code?: unknown }).code === 'P2002'
+      ) {
+        res.status(409).json({
+          error: 'REVIEW_EXISTS',
+          message: 'Este pedido já foi avaliado. Obrigado pelo seu feedback!',
+        });
+        return;
+      }
       res.status(503).json({
         error: 'DATABASE_ERROR',
         message: 'Erro ao guardar a sua avaliação.',

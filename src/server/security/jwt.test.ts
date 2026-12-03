@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { revokeTokenId, signAccessToken, verifyAccessToken } from './jwt.ts';
+import type { PrismaClient } from '@prisma/client';
+import {
+  consumeOneTimeNoncePersisted,
+  revokeTokenId,
+  signAccessToken,
+  verifyAccessToken,
+} from './jwt.ts';
 
 const TEST_SECRET = 'test-signing-secret-with-sufficient-entropy-12345';
 
@@ -37,4 +43,30 @@ test('verifyAccessToken rejects tampered, expired, and revoked tokens', () => {
   assert.ok(decoded);
   revokeTokenId(decoded.jti, decoded.exp);
   assert.equal(verifyAccessToken(token, TEST_SECRET, now + 10), null);
+});
+
+test('consumeOneTimeNoncePersisted allows first consumption and blocks replays and expired nonces', async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const futureExp = now + 600;
+  const key = `oauth-nonce:test-${now}-mem`;
+
+  assert.equal(await consumeOneTimeNoncePersisted(key, now - 1, undefined, now), false);
+  assert.equal(await consumeOneTimeNoncePersisted(key, futureExp, undefined, now), true);
+  assert.equal(await consumeOneTimeNoncePersisted(key, futureExp, undefined, now + 1), false);
+
+  const seen = new Set<string>();
+  const dbKey = `oauth-nonce:test-${now}-db`;
+  const mockPrisma = {
+    $executeRaw: async () => 0,
+    $queryRaw: async (_strings: TemplateStringsArray, value: string) => {
+      if (seen.has(value)) {
+        return [];
+      }
+      seen.add(value);
+      return [{ jti: value }];
+    },
+  } as unknown as PrismaClient;
+
+  assert.equal(await consumeOneTimeNoncePersisted(dbKey, futureExp, mockPrisma, now), true);
+  assert.equal(await consumeOneTimeNoncePersisted(dbKey, futureExp, mockPrisma, now + 1), false);
 });

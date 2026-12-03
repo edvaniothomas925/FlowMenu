@@ -29,6 +29,8 @@ import {
   UtensilsCrossed,
   XCircle,
 } from 'lucide-react';
+import { OfflineAccessCard } from '../components/OfflineAccessCard.tsx';
+import { OfflineSessionBanner } from '../components/OfflineSessionBanner.tsx';
 import { PWAInstallButton } from '../components/PWAInstallButton.tsx';
 import { LazyQrScannerModal } from '../components/LazyQrScannerModal.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
@@ -48,6 +50,7 @@ import {
   postCreateCustomerAddress,
   postCreateOrderReview,
 } from '../services/api.ts';
+import { prewarmOfflineImages } from '../services/offlineMediaCache.ts';
 import {
   CUSTOMER_PAYMENT_LABELS,
   canCustomerCancelOrder,
@@ -127,11 +130,14 @@ export function CustomerOrdersPage() {
     token,
     user,
     isAuthenticated,
+    isOfflineSession,
+    offlineSnapshot,
     initializingSession,
     notifications,
     unreadNotificationsCount,
     markNotificationsRead,
     refreshNotifications,
+    updateOfflineSnapshot,
     refreshMe,
     logout,
   } = useAuth();
@@ -203,7 +209,13 @@ export function CustomerOrdersPage() {
   }, []);
 
   const loadWorkspace = useCallback(async () => {
-    if (!token) return;
+    if (!token) {
+      if (isOfflineSession && offlineSnapshot?.customerOrders) {
+        setOrders(offlineSnapshot.customerOrders);
+      }
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -222,12 +234,19 @@ export function CustomerOrdersPage() {
         hydrateProfileFields(profileRes.profile);
         setAddresses(profileRes.addresses);
       }
+      const logoUrls = ordersRes.orders
+        .map((o) => optimizeImageUrl(o.restaurant?.logoUrl, { width: 128 }))
+        .filter((u): u is string => Boolean(u));
+      if (logoUrls.length > 0) {
+        void prewarmOfflineImages(logoUrls);
+      }
+      void updateOfflineSnapshot({ customerOrders: ordersRes.orders });
     } catch (err: unknown) {
       setError(err instanceof ApiError ? err.message : 'Erro ao carregar o seu espaço de cliente.');
     } finally {
       setLoading(false);
     }
-  }, [token, hydrateProfileFields]);
+  }, [token, isOfflineSession, offlineSnapshot, hydrateProfileFields, updateOfflineSnapshot]);
 
   useEffect(() => {
     void loadWorkspace();
@@ -614,6 +633,8 @@ export function CustomerOrdersPage() {
       </header>
 
       <main className="max-w-5xl mx-auto px-4 sm:px-6 py-7 space-y-6">
+        <OfflineSessionBanner />
+
         {/* Welcome + Quick Actions */}
         <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
@@ -1806,12 +1827,21 @@ export function CustomerOrdersPage() {
 
                 <button
                   type="submit"
-                  disabled={profileSaving}
+                  disabled={profileSaving || isOfflineSession}
                   className="w-full min-h-[42px] px-4 py-2 text-xs font-bold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-xl cursor-pointer disabled:opacity-60"
                 >
                   {profileSaving ? 'A guardar...' : 'Guardar Preferências'}
                 </button>
               </form>
+
+              <div className="pt-2 border-t border-[#EEF2F0]">
+                <OfflineAccessCard
+                  compact
+                  snapshotProvider={() => ({
+                    customerOrders: orders,
+                  })}
+                />
+              </div>
             </section>
 
             {/* Saved Address Book */}

@@ -24,6 +24,10 @@ import {
   postAddFavoriteRestaurant,
 } from '../services/api.ts';
 import {
+  collectDirectoryImageUrls,
+  prewarmOfflineImages,
+} from '../services/offlineMediaCache.ts';
+import {
   buildGoogleMapsDirectionsUrl,
   formatDistancePt,
 } from '../shared/geo.ts';
@@ -31,6 +35,45 @@ import { formatKz } from '../shared/health.ts';
 import { optimizeImageUrl } from '../shared/media.ts';
 import { hasActiveProductPromo } from '../shared/productOptions.ts';
 import type { PublicDirectoryRestaurant } from '../types/menu.ts';
+
+const OFFLINE_DIRECTORY_CACHE_KEY = 'flowmenu:cached-directory:v1';
+
+function readCachedDirectory(): {
+  restaurants: PublicDirectoryRestaurant[];
+  facets: { cities: string[]; neighborhoods: string[] };
+} | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(OFFLINE_DIRECTORY_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {
+      restaurants?: PublicDirectoryRestaurant[];
+      facets?: { cities: string[]; neighborhoods: string[] };
+    };
+    if (!Array.isArray(parsed.restaurants)) return null;
+    return {
+      restaurants: parsed.restaurants,
+      facets: parsed.facets ?? { cities: [], neighborhoods: [] },
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedDirectory(
+  restaurants: PublicDirectoryRestaurant[],
+  facets: { cities: string[]; neighborhoods: string[] },
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      OFFLINE_DIRECTORY_CACHE_KEY,
+      JSON.stringify({ restaurants, facets }),
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 interface PublicCatalogSectionProps {
   onOpenQrScanner: () => void;
@@ -83,8 +126,19 @@ export function PublicCatalogSection({ onOpenQrScanner }: PublicCatalogSectionPr
     };
   }, [isAuthenticated, token]);
 
+  useEffect(() => {
+    const handleOnline = () => {
+      setFailedImageUrls(new Set());
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, []);
+
   const loadDirectory = useCallback(async () => {
     setLoading(true);
+    const hasQueryFilters = Boolean(
+      search.trim() || city || neighborhood || deliveryOnly || openOnly || userCoords,
+    );
     try {
       const res = await fetchPublicMenusDirectory({
         search: search.trim() || undefined,
@@ -98,11 +152,34 @@ export function PublicCatalogSection({ onOpenQrScanner }: PublicCatalogSectionPr
         sort: userCoords ? sort : sort === 'distance' ? 'recent' : sort,
       });
       setRestaurants(res.restaurants);
+      const nextFacets = res.facets ?? { cities: [], neighborhoods: [] };
       if (res.facets) {
         setFacets(res.facets);
       }
+      if (!hasQueryFilters) {
+        writeCachedDirectory(res.restaurants, nextFacets);
+      }
+      void prewarmOfflineImages(collectDirectoryImageUrls(res.restaurants));
     } catch {
-      setRestaurants([]);
+      const cached = readCachedDirectory();
+      if (cached) {
+        const searchLower = search.trim().toLowerCase();
+        const filteredCached = cached.restaurants.filter((r) => {
+          if (city && r.settings.city !== city) return false;
+          if (neighborhood && r.settings.neighborhood !== neighborhood) return false;
+          if (deliveryOnly && !r.settings.acceptsDelivery) return false;
+          if (openOnly && !r.settings.isOpenNow) return false;
+          if (searchLower) {
+            const hay = `${r.name} ${r.description ?? ''} ${r.settings.city} ${r.settings.neighborhood ?? ''}`.toLowerCase();
+            if (!hay.includes(searchLower)) return false;
+          }
+          return true;
+        });
+        setRestaurants(filteredCached);
+        setFacets(cached.facets);
+      } else {
+        setRestaurants([]);
+      }
     } finally {
       setLoading(false);
     }

@@ -19,7 +19,12 @@ import {
   verifyGoogleIdToken,
   verifyGoogleOAuthState,
 } from '../security/googleOAuth.ts';
-import { revokeTokenPersisted, signAccessToken, verifyAccessToken } from '../security/jwt.ts';
+import {
+  consumeOneTimeNoncePersisted,
+  revokeTokenPersisted,
+  signAccessToken,
+  verifyAccessToken,
+} from '../security/jwt.ts';
 import { hashPassword, verifyPassword } from '../security/password.ts';
 import { createBruteForceGuard, createRateLimiter, getClientIp } from '../security/rateLimit.ts';
 import {
@@ -523,6 +528,18 @@ export function createAuthRouter(): Router {
           }),
         });
       } catch (error: unknown) {
+        if (
+          typeof error === 'object' &&
+          error !== null &&
+          'code' in error &&
+          (error as { code?: unknown }).code === 'P2002'
+        ) {
+          res.status(409).json({
+            error: 'EMAIL_EXISTS',
+            message: 'Já existe uma conta registada com este email.',
+          });
+          return;
+        }
         console.error('[FlowMenu Register] Erro:', error instanceof Error ? error.message : 'ERROR');
         res.status(503).json({
           error: 'DATABASE_ERROR',
@@ -890,6 +907,19 @@ export function createAuthRouter(): Router {
           return;
         }
 
+        const nonceConsumed = await consumeOneTimeNoncePersisted(
+          `oauth-nonce:${statePayload.nonce}`,
+          statePayload.exp,
+          prisma,
+        );
+        if (!nonceConsumed) {
+          res.status(401).json({
+            error: 'INVALID_OAUTH_STATE',
+            message: 'Sessão de autenticação Google já utilizada ou expirada. Tente novamente.',
+          });
+          return;
+        }
+
         const googleSub = claims.sub.trim();
         const normalizedEmail = claims.email.trim().toLowerCase();
         const displayNameRaw =
@@ -1043,7 +1073,7 @@ export function createAuthRouter(): Router {
         const cleanCity = parsed.data.city?.trim() || 'Luanda';
         const cleanNeighborhood = parsed.data.neighborhood?.trim() || null;
 
-        const completedUser = await prisma.$transaction(async (tx) => {
+        const completedOutcome = await prisma.$transaction(async (tx) => {
           const current = await tx.user.findUnique({
             where: { id: auth.userId },
             select: {
@@ -1060,6 +1090,14 @@ export function createAuthRouter(): Router {
               },
             },
           });
+
+          if (!current) {
+            return { error: 'USER_NOT_FOUND' as const };
+          }
+
+          if (current.onboardingCompleted) {
+            return { error: 'ALREADY_ONBOARDED' as const };
+          }
 
           const updatedUser = await tx.user.update({
             where: { id: auth.userId },
@@ -1081,11 +1119,7 @@ export function createAuthRouter(): Router {
             },
           });
 
-          if (
-            parsed.data.accountType === 'restaurant' &&
-            restaurantName &&
-            (!current?.onboardingCompleted || (current?.memberships.length ?? 0) === 0)
-          ) {
+          if (parsed.data.accountType === 'restaurant' && restaurantName) {
             const baseSlug = slugifyRestaurantName(restaurantName) || 'restaurante';
             let candidateSlug = baseSlug;
             const slugMatch = await tx.restaurant.findUnique({
@@ -1166,10 +1200,25 @@ export function createAuthRouter(): Router {
             },
           });
 
-          return toAuthUserDto({ ...updatedUser, memberships });
+          return { user: toAuthUserDto({ ...updatedUser, memberships }) };
         });
 
-        res.status(200).json({ user: completedUser });
+        if ('error' in completedOutcome) {
+          if (completedOutcome.error === 'USER_NOT_FOUND') {
+            res.status(404).json({
+              error: 'USER_NOT_FOUND',
+              message: 'Conta de utilizador não encontrada.',
+            });
+            return;
+          }
+          res.status(409).json({
+            error: 'ALREADY_ONBOARDED',
+            message: 'Esta conta já concluiu a configuração inicial.',
+          });
+          return;
+        }
+
+        res.status(200).json({ user: completedOutcome.user });
       } catch (error: unknown) {
         console.error(
           '[FlowMenu Onboarding] Erro:',

@@ -76,6 +76,30 @@ test('isAllowedSessionOrigin allows configured, localhost, and run.app origins w
   );
   assert.equal(
     isAllowedSessionOrigin({
+      originOrReferer: 'https://ais-dev-demo.europe-west2.run.app/entrar',
+      requestOrigin: 'https://flowmenu-ao.vercel.app',
+      allowedOrigins: ['https://flowmenu-ao.vercel.app'],
+    }),
+    true,
+  );
+  assert.equal(
+    isAllowedSessionOrigin({
+      originOrReferer: 'https://evil-attacker.run.app/entrar',
+      requestOrigin: 'https://flowmenu-ao.vercel.app',
+      allowedOrigins: ['https://flowmenu-ao.vercel.app'],
+    }),
+    false,
+  );
+  assert.equal(
+    isAllowedSessionOrigin({
+      originOrReferer: 'https://attacker-123.a.run.app',
+      requestOrigin: 'https://flowmenu-ao.vercel.app',
+      allowedOrigins: ['https://flowmenu-ao.vercel.app'],
+    }),
+    false,
+  );
+  assert.equal(
+    isAllowedSessionOrigin({
       originOrReferer: 'https://evil-attacker.vercel.app',
       requestOrigin: 'https://flowmenu-ao.vercel.app',
       allowedOrigins: ['https://flowmenu-ao.vercel.app'],

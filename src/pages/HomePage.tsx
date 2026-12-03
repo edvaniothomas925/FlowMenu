@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
@@ -17,6 +17,7 @@ import { Navbar } from '../components/Navbar.tsx';
 import { PublicCatalogSection } from '../components/PublicCatalogSection.tsx';
 import { LazyQrScannerModal } from '../components/LazyQrScannerModal.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
+import { prewarmOfflineImages } from '../services/offlineMediaCache.ts';
 import {
   BILLING_CYCLES,
   COMMERCIAL_PLANS,
@@ -27,6 +28,10 @@ import {
 export function HomePage() {
   const { isAuthenticated, user } = useAuth();
   const [qrOpen, setQrOpen] = useState(false);
+
+  useEffect(() => {
+    void prewarmOfflineImages([heroDiningImg, featureTableQrImg, featureKitchenTabletImg]);
+  }, []);
 
   const isRestaurantOrAdmin = Boolean(
     user && (user.globalRole === 'SUPER_ADMIN' || user.memberships.length > 0),

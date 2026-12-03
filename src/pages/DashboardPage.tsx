@@ -26,6 +26,8 @@ import {
 } from 'lucide-react';
 import { ConfirmModal } from '../components/ConfirmModal.tsx';
 import { ImageUploader } from '../components/ImageUploader.tsx';
+import { OfflineAccessCard } from '../components/OfflineAccessCard.tsx';
+import { OfflineSessionBanner } from '../components/OfflineSessionBanner.tsx';
 import { PWAInstallButton } from '../components/PWAInstallButton.tsx';
 import { BillingAlertBanner } from '../components/dashboard/BillingAlertBanner.tsx';
 import { OverviewPanel } from '../components/dashboard/OverviewPanel.tsx';
@@ -142,6 +144,10 @@ import type { OrderStatusValue } from '../shared/order.ts';
 import { NOTIFICATION_CATEGORY_META } from '../shared/notifications.ts';
 import { getPlanEntitlements, resolveEffectivePlan } from '../shared/planFeatures.ts';
 import type { PlanEntitlements } from '../shared/planFeatures.ts';
+import {
+  collectDashboardImageUrls,
+  prewarmOfflineImages,
+} from '../services/offlineMediaCache.ts';
 import type { ProductOptionGroup } from '../shared/productOptions.ts';
 import { evaluateSubscriptionAccess } from '../shared/subscription.ts';
 import type { SubscriptionEvaluationResult } from '../shared/subscription.ts';
@@ -210,10 +216,13 @@ export function DashboardPage() {
     token,
     user,
     isAuthenticated,
+    isOfflineSession,
+    offlineSnapshot,
     initializingSession,
     notifications,
     unreadNotificationsCount,
     markNotificationsRead,
+    updateOfflineSnapshot,
     bootstrapSuperAdmin,
     logout,
   } = useAuth();
@@ -429,15 +438,47 @@ export function DashboardPage() {
   }, []);
 
   const loadRestaurants = useCallback(async () => {
-    if (!token) return;
+    if (!token) {
+      if (isOfflineSession && offlineSnapshot?.restaurants) {
+        const cached = offlineSnapshot.restaurants;
+        setRestaurants(cached);
+        setMenus(offlineSnapshot.menus ?? []);
+        setCategories(offlineSnapshot.categories ?? []);
+        setProducts(offlineSnapshot.products ?? []);
+        setOrders(offlineSnapshot.orders ?? []);
+        setSelectedId((prev) => {
+          if (prev && cached.some((r) => r.id === prev)) return prev;
+          if (
+            offlineSnapshot.selectedRestaurantId &&
+            cached.some((r) => r.id === offlineSnapshot.selectedRestaurantId)
+          ) {
+            return offlineSnapshot.selectedRestaurantId;
+          }
+          return cached[0]?.id ?? null;
+        });
+      }
+      setLoadingRestaurants(false);
+      return;
+    }
     setLoadingRestaurants(true);
     try {
       const res = await fetchRestaurants(token, { search: searchQuery, status: statusFilter });
       setRestaurants(res.restaurants);
+      const nextSelectedId =
+        selectedId && res.restaurants.some((r) => r.id === selectedId)
+          ? selectedId
+          : (res.restaurants[0]?.id ?? null);
       setSelectedId((prev) => {
         if (prev && res.restaurants.some((r) => r.id === prev)) return prev;
         return res.restaurants[0]?.id ?? null;
       });
+      if (!searchQuery && !statusFilter) {
+        void prewarmOfflineImages(collectDashboardImageUrls(res.restaurants, []));
+        void updateOfflineSnapshot({
+          restaurants: res.restaurants,
+          selectedRestaurantId: nextSelectedId,
+        });
+      }
     } catch (err: unknown) {
       setFeedback({
         type: 'error',
@@ -446,7 +487,7 @@ export function DashboardPage() {
     } finally {
       setLoadingRestaurants(false);
     }
-  }, [token, searchQuery, statusFilter]);
+  }, [token, isOfflineSession, offlineSnapshot, searchQuery, statusFilter, selectedId, updateOfflineSnapshot]);
 
   useEffect(() => {
     void loadRestaurants();
@@ -513,9 +554,20 @@ export function DashboardPage() {
   }, [selectedRestaurant]);
 
   const loadMenusAndCategories = useCallback(async () => {
-    if (!token || !selectedRestaurant) {
+    if (!selectedRestaurant) {
       setMenus([]);
       setCategories([]);
+      return;
+    }
+    if (!token) {
+      if (isOfflineSession && offlineSnapshot) {
+        setMenus(offlineSnapshot.menus ?? []);
+        setCategories(offlineSnapshot.categories ?? []);
+      } else {
+        setMenus([]);
+        setCategories([]);
+      }
+      setLoadingCategories(false);
       return;
     }
     setLoadingCategories(true);
@@ -526,6 +578,11 @@ export function DashboardPage() {
       ]);
       setMenus(menuRes.menus);
       setCategories(catRes.categories);
+      void updateOfflineSnapshot({
+        selectedRestaurantId: selectedRestaurant.id,
+        menus: menuRes.menus,
+        categories: catRes.categories,
+      });
     } catch (err: unknown) {
       setFeedback({
         type: 'error',
@@ -534,11 +591,20 @@ export function DashboardPage() {
     } finally {
       setLoadingCategories(false);
     }
-  }, [token, selectedRestaurant]);
+  }, [token, isOfflineSession, offlineSnapshot, selectedRestaurant, updateOfflineSnapshot]);
 
   const loadProducts = useCallback(async () => {
-    if (!token || !selectedRestaurant) {
+    if (!selectedRestaurant) {
       setProducts([]);
+      return;
+    }
+    if (!token) {
+      if (isOfflineSession && offlineSnapshot) {
+        setProducts(offlineSnapshot.products ?? []);
+      } else {
+        setProducts([]);
+      }
+      setLoadingProducts(false);
       return;
     }
     setLoadingProducts(true);
@@ -549,6 +615,10 @@ export function DashboardPage() {
         available: productAvailableFilter,
       });
       setProducts(res.products);
+      if (!productSearch && !productCategoryFilter && !productAvailableFilter) {
+        void prewarmOfflineImages(collectDashboardImageUrls([], res.products));
+        void updateOfflineSnapshot({ products: res.products });
+      }
     } catch (err: unknown) {
       setFeedback({
         type: 'error',
@@ -557,7 +627,16 @@ export function DashboardPage() {
     } finally {
       setLoadingProducts(false);
     }
-  }, [token, selectedRestaurant, productSearch, productCategoryFilter, productAvailableFilter]);
+  }, [
+    token,
+    isOfflineSession,
+    offlineSnapshot,
+    selectedRestaurant,
+    productSearch,
+    productCategoryFilter,
+    productAvailableFilter,
+    updateOfflineSnapshot,
+  ]);
 
   const isAdminSection = section.startsWith('admin_');
 
@@ -599,19 +678,27 @@ export function DashboardPage() {
   }, [section, loadMemberships]);
 
   const loadOrders = useCallback(async () => {
-    if (
-      !token ||
-      !selectedRestaurant ||
-      !canManageOrdersSelected ||
-      !entitlements.whatsappCartOrders
-    ) {
+    if (!selectedRestaurant || !canManageOrdersSelected || !entitlements.whatsappCartOrders) {
       setOrders([]);
+      return;
+    }
+    if (!token) {
+      if (isOfflineSession && offlineSnapshot) {
+        setOrders(offlineSnapshot.orders ?? []);
+      } else {
+        setOrders([]);
+      }
+      setLoadingOrders(false);
       return;
     }
     setLoadingOrders(true);
     try {
       const res = await fetchOrders(token, selectedRestaurant.id, orderStatusFilter);
-      setOrders(Array.isArray(res.orders) ? res.orders : []);
+      const list = Array.isArray(res.orders) ? res.orders : [];
+      setOrders(list);
+      if (!orderStatusFilter) {
+        void updateOfflineSnapshot({ orders: list });
+      }
     } catch (err: unknown) {
       setFeedback({
         type: 'error',
@@ -622,10 +709,13 @@ export function DashboardPage() {
     }
   }, [
     token,
+    isOfflineSession,
+    offlineSnapshot,
     selectedRestaurant,
     canManageOrdersSelected,
     entitlements.whatsappCartOrders,
     orderStatusFilter,
+    updateOfflineSnapshot,
   ]);
 
   useEffect(() => {
@@ -850,7 +940,9 @@ export function DashboardPage() {
           }
         }
       }
-      navigate(notif.actionPath);
+      if (notif.actionPath.startsWith('/') && !/^\/[\\/]/.test(notif.actionPath)) {
+        navigate(notif.actionPath);
+      }
     }
   }
 
@@ -2024,6 +2116,8 @@ export function DashboardPage() {
         </header>
 
         <main className="flex-1 p-4 sm:p-8 max-w-6xl w-full mx-auto space-y-6">
+          <OfflineSessionBanner />
+
           {feedback && (
             <div
               role="status"
@@ -2305,23 +2399,35 @@ export function DashboardPage() {
             )}
 
             {section === 'overview' && selectedRestaurant && (
-              <OverviewPanel
-                restaurant={selectedRestaurant}
-                menu={primaryMenu}
-                categories={categories}
-                products={products}
-                entitlements={entitlements}
-                canAdmin={canAdminSelected}
-                busyAction={busyAction}
-                onTogglePublish={handleToggleMenuPublish}
-                onToggleOpenNow={handleToggleOpenNow}
-                onApplyTemplate={handleApplyMenuTemplate}
-                onNavigateSection={(next) => setSection(next)}
-                onRequestUpgrade={handleRequestUpgrade}
-              />
+              <div className="space-y-6">
+                <OverviewPanel
+                  restaurant={selectedRestaurant}
+                  menu={primaryMenu}
+                  categories={categories}
+                  products={products}
+                  entitlements={entitlements}
+                  canAdmin={canAdminSelected && !isOfflineSession}
+                  busyAction={busyAction}
+                  onTogglePublish={handleToggleMenuPublish}
+                  onToggleOpenNow={handleToggleOpenNow}
+                  onApplyTemplate={handleApplyMenuTemplate}
+                  onNavigateSection={(next) => setSection(next)}
+                  onRequestUpgrade={handleRequestUpgrade}
+                />
+                <OfflineAccessCard
+                  snapshotProvider={() => ({
+                    restaurants,
+                    selectedRestaurantId: selectedRestaurant.id,
+                    menus,
+                    categories,
+                    products,
+                    orders,
+                  })}
+                />
+              </div>
             )}
 
-            {section === 'billing' && selectedRestaurant && token && (
+            {section === 'billing' && selectedRestaurant && (token ? (
               <SubscriptionStatusPanel
                 token={token}
                 restaurantId={selectedRestaurant.id}
@@ -2335,18 +2441,22 @@ export function DashboardPage() {
                 loading={loadingRestaurantSub}
                 onNotify={(type, text) => setFeedback({ type, text })}
               />
-            )}
+            ) : (
+              <div className="bg-white border border-[#DDE4E0] rounded-xl p-6 text-sm text-[#556960]">
+                Ligue-se à internet e sincronize a sessão para consultar pagamentos e enviar comprovativos.
+              </div>
+            ))}
 
-            {section === 'orders' && selectedRestaurant && token && (
+            {section === 'orders' && selectedRestaurant && (token || isOfflineSession) && (
               <OrdersPanel
-                token={token}
+                token={token ?? ''}
                 restaurantId={selectedRestaurant.id}
                 restaurantName={selectedRestaurant.name}
                 whatsappNumber={selectedRestaurant.settings?.whatsappNumber}
                 entitlements={entitlements}
                 orders={orders}
                 loading={loadingOrders}
-                canManageOrders={canManageOrdersSelected}
+                canManageOrders={canManageOrdersSelected && !isOfflineSession}
                 busyAction={busyAction}
                 statusFilter={orderStatusFilter}
                 onStatusFilterChange={setOrderStatusFilter}
@@ -2363,7 +2473,7 @@ export function DashboardPage() {
                 theme={theme}
                 entitlements={entitlements}
                 loading={loadingTheme}
-                canAdmin={canAdminSelected}
+                canAdmin={canAdminSelected && !isOfflineSession}
                 busyAction={busyAction}
                 onSaveTheme={handleSaveTheme}
                 onValidationError={(msg) => setFeedback({ type: 'error', text: msg })}
@@ -2387,7 +2497,7 @@ export function DashboardPage() {
                 categories={categories}
                 entitlements={entitlements}
                 loading={loadingCategories}
-                canAdmin={canAdminSelected}
+                canAdmin={canAdminSelected && !isOfflineSession}
                 busyAction={busyAction}
                 onCreateCategory={handleCreateCategory}
                 onUpdateCategory={handleUpdateCategory}
@@ -2399,9 +2509,9 @@ export function DashboardPage() {
               />
             )}
 
-            {section === 'products' && selectedRestaurant && token && (
+            {section === 'products' && selectedRestaurant && (token || isOfflineSession) && (
               <ProductsPanel
-                token={token}
+                token={token ?? ''}
                 restaurantId={selectedRestaurant.id}
                 restaurantName={selectedRestaurant.name}
                 restaurantSlug={selectedRestaurant.slug}
@@ -2411,8 +2521,8 @@ export function DashboardPage() {
                 products={products}
                 entitlements={entitlements}
                 loading={loadingProducts}
-                canAdmin={canAdminSelected}
-                canToggleAvailability={canToggleAvailabilitySelected}
+                canAdmin={canAdminSelected && !isOfflineSession}
+                canToggleAvailability={canToggleAvailabilitySelected && !isOfflineSession}
                 busyAction={busyAction}
                 searchQuery={productSearch}
                 categoryFilter={productCategoryFilter}
@@ -2574,7 +2684,7 @@ export function DashboardPage() {
             </section>
           )}
 
-          {section === 'settings' && selectedRestaurant && token && (
+          {section === 'settings' && selectedRestaurant && (token || isOfflineSession) && (
             <section className="bg-white border border-[#DDE4E0] rounded-xl p-6 sm:p-8 space-y-6">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-[#E9EEEC]">
                 <div>
@@ -2583,9 +2693,9 @@ export function DashboardPage() {
                     ID: {selectedRestaurant.id} · /menu/{selectedRestaurant.slug}
                   </p>
                 </div>
-                {!canAdminSelected && (
+                {(!canAdminSelected || isOfflineSession) && (
                   <span className="text-xs font-medium text-[#556960]">
-                    Modo de consulta (Funcionário)
+                    {isOfflineSession ? 'Modo de consulta (Offline)' : 'Modo de consulta (Funcionário)'}
                   </span>
                 )}
               </div>
@@ -2601,7 +2711,7 @@ export function DashboardPage() {
                   <input
                     id="edit-name"
                     type="text"
-                    disabled={!canAdminSelected}
+                    disabled={!canAdminSelected || isOfflineSession}
                     value={editName}
                     onChange={(e) => setEditName(e.target.value)}
                     className="w-full px-3.5 py-2 text-sm border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
@@ -2615,7 +2725,7 @@ export function DashboardPage() {
                   <input
                     id="edit-slug"
                     type="text"
-                    disabled={!canAdminSelected}
+                    disabled={!canAdminSelected || isOfflineSession}
                     value={editSlug}
                     onChange={(e) => setEditSlug(e.target.value)}
                     className="w-full px-3.5 py-2 text-sm font-mono border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
@@ -2629,14 +2739,14 @@ export function DashboardPage() {
                   <textarea
                     id="edit-desc"
                     rows={3}
-                    disabled={!canAdminSelected}
+                    disabled={!canAdminSelected || isOfflineSession}
                     value={editDescription}
                     onChange={(e) => setEditDescription(e.target.value)}
                     className="w-full px-3.5 py-2 text-sm border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
                   />
                 </div>
 
-                {entitlements.brandImages ? (
+                {entitlements.brandImages && token ? (
                   <>
                     <div className="sm:col-span-2">
                       <ImageUploader
@@ -2645,7 +2755,7 @@ export function DashboardPage() {
                         assetType="logo"
                         label="Logótipo do estabelecimento"
                         value={editLogoUrl}
-                        disabled={!canAdminSelected}
+                        disabled={!canAdminSelected || isOfflineSession}
                         onChange={setEditLogoUrl}
                       />
                     </div>
@@ -2657,12 +2767,12 @@ export function DashboardPage() {
                         assetType="cover"
                         label="Imagem de capa do cardápio"
                         value={editCoverUrl}
-                        disabled={!canAdminSelected}
+                        disabled={!canAdminSelected || isOfflineSession}
                         onChange={setEditCoverUrl}
                       />
                     </div>
                   </>
-                ) : (
+                ) : !entitlements.brandImages ? (
                   <div className="sm:col-span-2">
                     <PlanUpgradeNotice
                       compact
@@ -2671,7 +2781,7 @@ export function DashboardPage() {
                       onUpgrade={handleRequestUpgrade}
                     />
                   </div>
-                )}
+                ) : null}
 
                 <div className="space-y-1.5">
                   <label htmlFor="edit-whatsapp" className="block text-xs font-semibold text-[#2A3B33]">
@@ -3087,7 +3197,7 @@ export function DashboardPage() {
                     </label>
                   </div>
 
-                  {canAdminSelected && (
+                  {canAdminSelected && !isOfflineSession && (
                     <button
                       type="submit"
                       disabled={busyAction}

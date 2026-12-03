@@ -520,7 +520,13 @@ export function createPublicRouter(): Router {
         res.setHeader('Cache-Control', 'private, no-store');
         const decoded = verifyAccessToken(token, jwtSecret);
         if (decoded && !(await isTokenRevokedPersisted(decoded.jti, prisma))) {
-          viewerUserId = decoded.sub;
+          const activeUser = await prisma.user.findUnique({
+            where: { id: decoded.sub },
+            select: { id: true, isActive: true },
+          });
+          if (activeUser?.isActive) {
+            viewerUserId = activeUser.id;
+          }
         }
       } else {
         res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
@@ -991,7 +997,13 @@ export function createPublicRouter(): Router {
             const jwtSecret = await resolveJwtSecret(prisma);
             const decoded = verifyAccessToken(token, jwtSecret);
             if (decoded && !(await isTokenRevokedPersisted(decoded.jti, prisma))) {
-              customerUserId = decoded.sub;
+              const activeUser = await prisma.user.findUnique({
+                where: { id: decoded.sub },
+                select: { id: true, isActive: true },
+              });
+              if (activeUser?.isActive) {
+                customerUserId = activeUser.id;
+              }
             }
           } catch {
             // Keep anonymous table call working if token lookup fails

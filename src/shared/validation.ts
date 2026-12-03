@@ -38,6 +38,23 @@ export const safeOptionalUrlSchema = z
   .nullable()
   .optional();
 
+const SAFE_LOCAL_DEMO_MEDIA_REGEX = /^\/demo\/[a-z0-9-]+\.(?:jpg|jpeg|png|webp)$/i;
+
+export function isSafeMediaUrl(value: string): boolean {
+  return SAFE_LOCAL_DEMO_MEDIA_REGEX.test(value) || isSafeHttpUrl(value);
+}
+
+export const safeOptionalMediaUrlSchema = z
+  .string()
+  .trim()
+  .max(500, 'O endereço da imagem é demasiado longo.')
+  .refine(
+    (val) => val === '' || isSafeMediaUrl(val),
+    'URL de imagem inválido. Utilize https://, http:// ou caminho /demo/.',
+  )
+  .nullable()
+  .optional();
+
 export const safeProofOrUrlSchema = z
   .string()
   .trim()
@@ -205,8 +222,8 @@ export const updateRestaurantSchema = z.object({
   name: z.string().trim().min(2, 'O nome deve ter pelo menos 2 caracteres.').max(120).optional(),
   slug: slugSchema.optional(),
   description: z.string().trim().max(500).nullable().optional(),
-  logoUrl: safeOptionalUrlSchema,
-  coverUrl: safeOptionalUrlSchema,
+  logoUrl: safeOptionalMediaUrlSchema,
+  coverUrl: safeOptionalMediaUrlSchema,
   whatsappNumber: z.string().trim().max(30).nullable().optional(),
   phone: z.string().trim().max(30).nullable().optional(),
   address: z.string().trim().max(240).nullable().optional(),
@@ -320,7 +337,7 @@ export const createProductSchema = z.object({
     .optional(),
   promoLabel: z.string().trim().max(40, 'Etiqueta promocional demasiado longa.').nullable().optional(),
   optionsJson: z.array(productOptionGroupSchema).max(12).nullable().optional(),
-  imageUrl: safeOptionalUrlSchema,
+  imageUrl: safeOptionalMediaUrlSchema,
   isAvailable: z.boolean().default(true),
   isFeatured: z.boolean().default(false),
   sortOrder: z.number().int().min(0).max(9999).default(0),
@@ -345,7 +362,7 @@ export const updateProductSchema = z.object({
     .optional(),
   promoLabel: z.string().trim().max(40, 'Etiqueta promocional demasiado longa.').nullable().optional(),
   optionsJson: z.array(productOptionGroupSchema).max(12).nullable().optional(),
-  imageUrl: safeOptionalUrlSchema,
+  imageUrl: safeOptionalMediaUrlSchema,
   isAvailable: z.boolean().optional(),
   isFeatured: z.boolean().optional(),
   sortOrder: z.number().int().min(0).max(9999).optional(),

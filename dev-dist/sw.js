@@ -81,14 +81,24 @@ define(['./workbox-bbbdf4d3'], (function (workbox) { 'use strict';
     "revision": "3ca0b8505b4bec776b69afdba2768812"
   }, {
     "url": "/index.html",
-    "revision": "0.7h99v031u58"
+    "revision": "0.0mp202vpt4"
   }], {});
   workbox.cleanupOutdatedCaches();
   workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("/index.html"), {
-    allowlist: [/^\/$/],
+    allowlist: [/^\//],
     denylist: [/^\/api\//]
   }));
-  workbox.registerRoute(/^\/api\/public\/menus(?:\/[^/?]+)?(?:\?.*)?$/, new workbox.NetworkFirst({
+  workbox.registerRoute(/\/(?:src\/|@vite|@react-refresh|node_modules\/)/, new workbox.NetworkFirst({
+    "cacheName": "flowmenu-dev-modules",
+    "networkTimeoutSeconds": 3,
+    plugins: [new workbox.ExpirationPlugin({
+      maxEntries: 250,
+      maxAgeSeconds: 86400
+    }), new workbox.CacheableResponsePlugin({
+      statuses: [0, 200]
+    })]
+  }), 'GET');
+  workbox.registerRoute(/\/api\/public\/menus(?:\/[^/?]+)?(?:\?.*)?$/, new workbox.NetworkFirst({
     "cacheName": "flowmenu-public-menus",
     "networkTimeoutSeconds": 4,
     plugins: [new workbox.ExpirationPlugin({
@@ -98,19 +108,39 @@ define(['./workbox-bbbdf4d3'], (function (workbox) { 'use strict';
       statuses: [0, 200]
     })]
   }), 'GET');
-  workbox.registerRoute(/^\/assets\/.*\.(?:jpg|jpeg|png|webp)$/i, new workbox.CacheFirst({
-    "cacheName": "flowmenu-static-images",
+  workbox.registerRoute(/\/(?:demo|assets|src\/assets)\/.*\.(?:jpg|jpeg|png|webp|avif|svg)(?:\?.*)?$/i, new workbox.CacheFirst({
+    "cacheName": "flowmenu-images-v2",
     plugins: [new workbox.ExpirationPlugin({
-      maxEntries: 30,
+      maxEntries: 180,
+      maxAgeSeconds: 2592000
+    }), new workbox.CacheableResponsePlugin({
+      statuses: [0, 200]
+    })]
+  }), 'GET');
+  workbox.registerRoute(/\/(?:pwa-.*\.png|apple-touch-icon\.png|icon\.svg)(?:\?.*)?$/i, new workbox.CacheFirst({
+    "cacheName": "flowmenu-images-v2",
+    plugins: [new workbox.ExpirationPlugin({
+      maxEntries: 20,
       maxAgeSeconds: 2592000
     }), new workbox.CacheableResponsePlugin({
       statuses: [0, 200]
     })]
   }), 'GET');
   workbox.registerRoute(/^https:\/\/res\.cloudinary\.com\/.*/i, new workbox.CacheFirst({
-    "cacheName": "flowmenu-cloudinary-images",
+    "cacheName": "flowmenu-images-v2",
     plugins: [new workbox.ExpirationPlugin({
-      maxEntries: 120,
+      maxEntries: 180,
+      maxAgeSeconds: 1209600
+    }), new workbox.CacheableResponsePlugin({
+      statuses: [0, 200]
+    })]
+  }), 'GET');
+  workbox.registerRoute(({
+    request
+  }) => request.destination === "image", new workbox.CacheFirst({
+    "cacheName": "flowmenu-images-v2",
+    plugins: [new workbox.ExpirationPlugin({
+      maxEntries: 160,
       maxAgeSeconds: 1209600
     }), new workbox.CacheableResponsePlugin({
       statuses: [0, 200]

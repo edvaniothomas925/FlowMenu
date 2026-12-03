@@ -2,6 +2,9 @@ import { useEffect, useId, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { Image as ImageIcon, Upload, X } from 'lucide-react';
 import { ApiError, fetchUploadStatus, uploadImageToCloudinary } from '../services/api.ts';
+import { prewarmOfflineImages } from '../services/offlineMediaCache.ts';
+import { optimizeImageUrl } from '../shared/media.ts';
+import { compressImageFileForUpload } from '../utils/compressImage.ts';
 
 interface ImageUploaderProps {
   token: string;
@@ -68,8 +71,24 @@ export function ImageUploader({
 
     setUploading(true);
     try {
-      const secureUrl = await uploadImageToCloudinary(token, restaurantId, assetType, file);
+      const maxDimension = assetType === 'logo' ? 512 : assetType === 'cover' ? 1400 : 900;
+      const optimizedFile = await compressImageFileForUpload(file, {
+        maxDimension,
+        quality: 0.78,
+      });
+      const secureUrl = await uploadImageToCloudinary(
+        token,
+        restaurantId,
+        assetType,
+        optimizedFile,
+      );
       onChange(secureUrl);
+      const previewUrl = optimizeImageUrl(secureUrl, {
+        width: assetType === 'logo' ? 160 : assetType === 'cover' ? 1200 : 480,
+      });
+      if (previewUrl) {
+        void prewarmOfflineImages([previewUrl]);
+      }
     } catch (err: unknown) {
       setUploadError(
         err instanceof ApiError ? err.message : 'Erro ao carregar imagem para o Cloudinary.',

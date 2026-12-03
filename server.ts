@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createApiApp } from './src/server/app.ts';
 import { parseServerEnv } from './src/server/config/env.ts';
+import { getPrismaClient } from './src/server/db/prisma.ts';
+import { ensureDemoPlanAccounts } from './src/server/db/seedDemoPlans.ts';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
@@ -78,7 +80,7 @@ async function startServer(): Promise<void> {
   httpServer.listen(env.port, '0.0.0.0', () => {
     console.log(`[FlowMenu] Servidor activo na porta ${env.port} (${env.nodeEnv})`);
     if (env.databaseConfigured) {
-      void syncPrismaMigrations();
+      void syncPrismaMigrations().then(() => ensureDemoPlanAccounts(getPrismaClient()));
     }
   });
 }

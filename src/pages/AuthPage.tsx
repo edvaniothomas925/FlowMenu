@@ -1,14 +1,28 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, ArrowLeft, CheckCircle2, Eye, EyeOff, KeyRound, LogOut, Shield } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Lock,
+  LogOut,
+  Shield,
+  Trash2,
+  WifiOff,
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
+import { useOnlineStatus } from '../hooks/usePWAInstall.ts';
 import {
   ApiError,
   fetchBootstrapStatus,
   fetchGoogleAuthUrl,
   postVerifyGoogleIdToken,
 } from '../services/api.ts';
+import { OFFLINE_PIN_REGEX } from '../services/offlineAuthVault.ts';
 import { ANGOLA_CITIES_SUGGESTIONS } from '../shared/geo.ts';
 import { FREE_TRIAL_DAYS } from '../shared/health.ts';
 import {
@@ -26,7 +40,7 @@ function resolveRedirectTarget(
   user: AuthUser,
   redirectParam: string | null,
 ): string {
-  if (redirectParam && redirectParam.startsWith('/') && !redirectParam.startsWith('//')) {
+  if (redirectParam && redirectParam.startsWith('/') && !/^\/[\\/]/.test(redirectParam)) {
     return redirectParam;
   }
   if (user.globalRole === 'SUPER_ADMIN' || user.memberships.length > 0) {
@@ -61,21 +75,29 @@ function GoogleIcon() {
 export function AuthPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const isOnline = useOnlineStatus();
   const {
     user,
     isAuthenticated,
     initializingSession,
+    offlineVaultSummary,
+    offlineFallbackRecommended,
+    sessionSyncNotice,
     login,
     register,
     loginWithGoogleResult,
     completeOnboarding,
     bootstrapSuperAdmin,
+    unlockOfflineSession,
+    disableOfflineAccess,
+    dismissSessionSyncNotice,
     logout,
   } = useAuth();
 
   const initialTab: AuthTab = searchParams.get('modo') === 'registar' ? 'register' : 'login';
   const initialAccountType: AccountType =
     searchParams.get('tipo') === 'cliente' ? 'customer' : 'restaurant';
+  const offlineParam = searchParams.get('offline') === '1';
   const redirectParam = searchParams.get('redirect');
 
   const [activeTab, setActiveTab] = useState<AuthTab>(initialTab);
@@ -89,6 +111,15 @@ export function AuthPage() {
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [restaurantName, setRestaurantName] = useState('');
+
+  // Offline PIN unlock state
+  const [preferOfflineUnlock, setPreferOfflineUnlock] = useState(
+    () => offlineParam || !isOnline || offlineFallbackRecommended,
+  );
+  const [offlinePin, setOfflinePin] = useState('');
+  const [showOfflinePin, setShowOfflinePin] = useState(false);
+  const [unlockingOffline, setUnlockingOffline] = useState(false);
+  const [lockCountdownSec, setLockCountdownSec] = useState(0);
 
   // Post-Google account configuration (onboarding) state
   const [onboardingAccountType, setOnboardingAccountType] = useState<AccountType>('restaurant');
@@ -109,6 +140,27 @@ export function AuthPage() {
   const rememberMeRef = useRef(rememberMe);
   rememberMeRef.current = rememberMe;
   const needsOnboarding = Boolean(isAuthenticated && user && user.onboardingCompleted === false);
+  const hasUsableOfflineVault = Boolean(offlineVaultSummary && !offlineVaultSummary.isExpired);
+
+  useEffect(() => {
+    if (hasUsableOfflineVault && (offlineParam || !isOnline || offlineFallbackRecommended)) {
+      setPreferOfflineUnlock(true);
+    }
+  }, [hasUsableOfflineVault, offlineParam, isOnline, offlineFallbackRecommended]);
+
+  useEffect(() => {
+    if (!offlineVaultSummary?.lockedUntil) {
+      setLockCountdownSec(0);
+      return;
+    }
+    const updateCountdown = () => {
+      const remainingMs = Date.parse(offlineVaultSummary.lockedUntil!) - Date.now();
+      setLockCountdownSec(remainingMs > 0 ? Math.ceil(remainingMs / 1000) : 0);
+    };
+    updateCountdown();
+    const timer = window.setInterval(updateCountdown, 1000);
+    return () => window.clearInterval(timer);
+  }, [offlineVaultSummary?.lockedUntil]);
 
   useEffect(() => {
     if (initializingSession) return;
@@ -125,6 +177,9 @@ export function AuthPage() {
   }, [user]);
 
   useEffect(() => {
+    if (!isOnline) {
+      return;
+    }
     let active = true;
     fetchBootstrapStatus()
       .then((status) => {
@@ -143,7 +198,7 @@ export function AuthPage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [isOnline]);
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
@@ -385,6 +440,50 @@ export function AuthPage() {
     }
   }
 
+  async function handleUnlockOffline(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    setErrorMessage(null);
+    dismissSessionSyncNotice();
+
+    const cleanPin = offlinePin.trim();
+    if (!OFFLINE_PIN_REGEX.test(cleanPin)) {
+      setErrorMessage('Introduza o seu PIN offline de 4 a 6 dígitos numéricos.');
+      return;
+    }
+
+    setUnlockingOffline(true);
+    try {
+      const res = await unlockOfflineSession(cleanPin);
+      if (res.ok) {
+        setOfflinePin('');
+        navigate(resolveRedirectTarget(res.payload.user, redirectParam), { replace: true });
+        return;
+      }
+      setOfflinePin('');
+      setErrorMessage(res.message);
+      if (res.reason === 'WIPED_MAX_ATTEMPTS' || res.reason === 'EXPIRED') {
+        setPreferOfflineUnlock(false);
+      }
+    } finally {
+      setUnlockingOffline(false);
+    }
+  }
+
+  async function handleForgetOfflineDevice(): Promise<void> {
+    setErrorMessage(null);
+    await disableOfflineAccess();
+    setOfflinePin('');
+    setPreferOfflineUnlock(false);
+  }
+
+  const showOfflineUnlockCard = Boolean(hasUsableOfflineVault && preferOfflineUnlock);
+  const offlineExpiresDateLabel = offlineVaultSummary
+    ? new Date(offlineVaultSummary.expiresAt).toLocaleDateString('pt-PT', {
+        day: '2-digit',
+        month: 'short',
+      })
+    : null;
+
   return (
     <div className="min-h-screen bg-[#F4F6F5] text-[#0F1F18] flex flex-col">
       <header className="bg-white border-b border-[#DDE4E0]">
@@ -609,6 +708,139 @@ export function AuthPage() {
               </button>
             </div>
           </div>
+        ) : showOfflineUnlockCard && offlineVaultSummary ? (
+          <div
+            data-testid="offline-unlock-card"
+            className="w-full max-w-md bg-white border border-[#DDE4E0] rounded-xl p-6 sm:p-8 space-y-5"
+          >
+            <div className="space-y-1.5">
+              <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0B3B2B]">
+                {!isOnline ? (
+                  <>
+                    <WifiOff className="w-3.5 h-3.5 text-[#D97706]" />
+                    <span>Sem ligação à internet · Cofre Encriptado</span>
+                  </>
+                ) : (
+                  <>
+                    <Lock className="w-3.5 h-3.5 text-[#16A34A]" />
+                    <span>Acesso Rápido Offline com PIN</span>
+                  </>
+                )}
+              </div>
+              <h1 className="text-2xl font-bold text-[#0F1F18] tracking-tight">
+                Desbloquear Sessão
+              </h1>
+              <p className="text-xs text-[#556960] leading-relaxed">
+                Introduza o PIN de 4 a 6 dígitos configurado neste dispositivo para consultar os seus dados sem precisar de internet.
+              </p>
+            </div>
+
+            <div className="bg-[#F8FAF9] border border-[#DDE4E0] rounded-xl p-3.5 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-sm font-bold text-[#0F1F18] truncate">
+                  {offlineVaultSummary.accountHintName}
+                </p>
+                <span className="text-[11px] font-semibold text-[#0B3B2B] shrink-0">
+                  {offlineVaultSummary.accountRoleLabel}
+                </span>
+              </div>
+              <p className="text-xs font-mono text-[#556960] truncate">
+                {offlineVaultSummary.maskedEmail}
+              </p>
+              <p className="text-[11px] text-[#556960]">
+                Válido até {offlineExpiresDateLabel} · {offlineVaultSummary.remainingAttempts}{' '}
+                {offlineVaultSummary.remainingAttempts === 1
+                  ? 'tentativa restante'
+                  : 'tentativas restantes'}
+              </p>
+            </div>
+
+            {sessionSyncNotice && (
+              <div
+                role="status"
+                className="p-3 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] text-xs text-[#92400E]"
+              >
+                {sessionSyncNotice}
+              </div>
+            )}
+
+            {errorMessage && (
+              <div
+                role="alert"
+                data-testid="offline-unlock-error"
+                className="p-3.5 rounded-lg border border-[#FECACA] bg-[#FEF2F2] text-xs font-medium text-[#991B1B]"
+              >
+                {errorMessage}
+              </div>
+            )}
+
+            <form onSubmit={(e) => void handleUnlockOffline(e)} noValidate className="space-y-4">
+              <div className="space-y-1.5">
+                <label htmlFor="offline-unlock-pin" className="block text-xs font-semibold text-[#2A3B33]">
+                  PIN do dispositivo (4 a 6 dígitos)
+                </label>
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-[#556960] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="offline-unlock-pin"
+                    type={showOfflinePin ? 'text' : 'password'}
+                    inputMode="numeric"
+                    pattern="[0-9]{4,6}"
+                    maxLength={6}
+                    autoFocus
+                    required
+                    disabled={lockCountdownSec > 0 || unlockingOffline}
+                    value={offlinePin}
+                    onChange={(e) => setOfflinePin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="••••"
+                    className="w-full pl-9 pr-10 py-2.5 text-base font-mono tracking-[0.35em] bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A] disabled:bg-[#F4F6F5]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowOfflinePin((prev) => !prev)}
+                    aria-label={showOfflinePin ? 'Ocultar PIN' : 'Mostrar PIN'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#556960] hover:text-[#0F1F18] cursor-pointer"
+                  >
+                    {showOfflinePin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={unlockingOffline || lockCountdownSec > 0}
+                data-testid="offline-unlock-submit"
+                className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+              >
+                {lockCountdownSec > 0
+                  ? `Bloqueado temporariamente (${lockCountdownSec}s)`
+                  : unlockingOffline
+                    ? 'A desencriptar...'
+                    : 'Desbloquear Sessão Offline'}
+              </button>
+            </form>
+
+            <div className="pt-3 border-t border-[#EEF2F0] flex flex-wrap items-center justify-between gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setErrorMessage(null);
+                  setPreferOfflineUnlock(false);
+                }}
+                className="font-semibold text-[#0B3B2B] hover:underline cursor-pointer"
+              >
+                Entrar com email / Google
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleForgetOfflineDevice()}
+                className="inline-flex items-center gap-1 font-medium text-[#991B1B] hover:underline cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Esquecer dispositivo</span>
+              </button>
+            </div>
+          </div>
         ) : (
           <div className="w-full max-w-md bg-white border border-[#DDE4E0] rounded-xl p-6 sm:p-8 space-y-6">
             <div className="space-y-1">
@@ -624,7 +856,50 @@ export function AuthPage() {
               </h1>
             </div>
 
-            {bootstrapStatus && !bootstrapStatus.databaseConfigured && (
+            {sessionSyncNotice && (
+              <div
+                role="status"
+                className="p-3.5 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] text-xs text-[#92400E]"
+              >
+                {sessionSyncNotice}
+              </div>
+            )}
+
+            {hasUsableOfflineVault && offlineVaultSummary && (
+              <button
+                type="button"
+                onClick={() => {
+                  setErrorMessage(null);
+                  setPreferOfflineUnlock(true);
+                }}
+                data-testid="switch-to-offline-unlock-btn"
+                className="w-full px-3.5 py-3 rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] hover:bg-[#DCFCE7] text-left flex items-center justify-between gap-3 transition-colors cursor-pointer"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-[#0B3B2B]">
+                    Desbloquear com PIN Offline ({offlineVaultSummary.maskedEmail})
+                  </p>
+                  <p className="text-[11px] text-[#166534] truncate">
+                    Cofre encriptado pronto neste dispositivo {!isOnline ? '(sem internet)' : ''}
+                  </p>
+                </div>
+                <KeyRound className="w-4 h-4 text-[#16A34A] shrink-0" />
+              </button>
+            )}
+
+            {!isOnline && !hasUsableOfflineVault && (
+              <div className="p-3.5 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] text-xs text-[#92400E] flex items-start gap-2.5">
+                <WifiOff className="w-4 h-4 shrink-0 mt-0.5 text-[#D97706]" />
+                <div>
+                  <p className="font-semibold">Sem ligação à internet</p>
+                  <p className="mt-0.5 leading-relaxed">
+                    Para iniciar sessão pela primeira vez neste dispositivo é necessária ligação à internet. Depois pode activar o acesso rápido offline com PIN.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {bootstrapStatus && !bootstrapStatus.databaseConfigured && isOnline && (
               <div className="p-4 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] text-xs text-[#92400E] flex items-start gap-2.5">
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#D97706]" />
                 <div>

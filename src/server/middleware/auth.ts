@@ -97,10 +97,18 @@ export async function requireAuth(
 
   try {
     const prisma = getPrismaClient();
-    await ensureAuthSchemaOnce(prisma);
     const jwtSecret = await resolveJwtSecret(prisma);
     const decoded = verifyAccessToken(token, jwtSecret);
-    if (!decoded || (await isTokenRevokedPersisted(decoded.jti, prisma))) {
+    if (!decoded) {
+      res.status(401).json({
+        error: 'INVALID_TOKEN',
+        message: 'Sessão inválida ou expirada. Inicie sessão novamente.',
+      });
+      return;
+    }
+
+    await ensureAuthSchemaOnce(prisma);
+    if (await isTokenRevokedPersisted(decoded.jti, prisma)) {
       res.status(401).json({
         error: 'INVALID_TOKEN',
         message: 'Sessão inválida ou expirada. Inicie sessão novamente.',

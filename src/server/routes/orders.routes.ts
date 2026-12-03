@@ -477,7 +477,15 @@ export function createOrdersRouter(): Router {
         };
       };
 
-      const target = card.restaurant.settings?.loyaltyTargetOrders ?? 8;
+      if (!card.restaurant.settings?.loyaltyEnabled) {
+        res.status(400).json({
+          error: 'LOYALTY_UNAVAILABLE',
+          message: 'O programa de fidelidade não está activo neste estabelecimento.',
+        });
+        return;
+      }
+
+      const target = Math.max(2, card.restaurant.settings?.loyaltyTargetOrders ?? 8);
       if (card.stampsCount < target) {
         res.status(400).json({
           error: 'INSUFFICIENT_STAMPS',
@@ -488,18 +496,40 @@ export function createOrdersRouter(): Router {
 
       try {
         const prisma = getPrismaClient();
-        const updated = await prisma.loyaltyCard.update({
-          where: { id: card.id },
-          data: {
-            stampsCount: { decrement: target },
-            redeemedCount: { increment: 1 },
-          },
-          select: {
-            id: true,
-            stampsCount: true,
-            redeemedCount: true,
-          },
+        const updated = await prisma.$transaction(async (tx) => {
+          const claim = await tx.loyaltyCard.updateMany({
+            where: {
+              id: card.id,
+              restaurantId: card.restaurantId,
+              stampsCount: { gte: target },
+            },
+            data: {
+              stampsCount: { decrement: target },
+              redeemedCount: { increment: 1 },
+            },
+          });
+
+          if (claim.count === 0) {
+            return null;
+          }
+
+          return tx.loyaltyCard.findUnique({
+            where: { id: card.id },
+            select: {
+              id: true,
+              stampsCount: true,
+              redeemedCount: true,
+            },
+          });
         });
+
+        if (!updated) {
+          res.status(400).json({
+            error: 'INSUFFICIENT_STAMPS',
+            message: 'Saldo de carimbos insuficiente para resgatar o prémio.',
+          });
+          return;
+        }
 
         const copy = buildLoyaltyRedeemedNotificationCopy({
           restaurantName: card.restaurant.name,
@@ -604,79 +634,101 @@ export function createOrdersRouter(): Router {
 
       const txResult = await prisma.$transaction(async (tx) => {
         let earnedStampNote: string | null = null;
+        let loyaltyAwardedNow = false;
 
         if (shouldAwardLoyalty && existing.customerUserId) {
-          const card = await tx.loyaltyCard.upsert({
+          const claimAward = await tx.order.updateMany({
             where: {
-              userId_restaurantId: {
-                userId: existing.customerUserId,
-                restaurantId: existing.restaurantId,
-              },
-            },
-            update: {
-              stampsCount: { increment: 1 },
-              lastStampAt: new Date(),
-            },
-            create: {
-              userId: existing.customerUserId,
+              id: existing.id,
               restaurantId: existing.restaurantId,
-              stampsCount: 1,
-              lastStampAt: new Date(),
+              loyaltyAwarded: false,
             },
-            select: { stampsCount: true },
+            data: {
+              status: nextStatus,
+              loyaltyAwarded: true,
+            },
           });
 
-          const targetOrders = existing.restaurant.settings?.loyaltyTargetOrders ?? 8;
-          if (card.stampsCount >= targetOrders) {
-            const reward =
-              existing.restaurant.settings?.loyaltyRewardText?.trim() || 'Prémio de fidelidade';
-            earnedStampNote = ` Completou ${card.stampsCount}/${targetOrders} carimbos! Já pode resgatar: ${reward}.`;
-          } else {
-            earnedStampNote = ` Ganhou +1 carimbo de fidelidade (${card.stampsCount}/${targetOrders}).`;
+          if (claimAward.count > 0) {
+            loyaltyAwardedNow = true;
+            const card = await tx.loyaltyCard.upsert({
+              where: {
+                userId_restaurantId: {
+                  userId: existing.customerUserId,
+                  restaurantId: existing.restaurantId,
+                },
+              },
+              update: {
+                stampsCount: { increment: 1 },
+                lastStampAt: new Date(),
+              },
+              create: {
+                userId: existing.customerUserId,
+                restaurantId: existing.restaurantId,
+                stampsCount: 1,
+                lastStampAt: new Date(),
+              },
+              select: { stampsCount: true },
+            });
+
+            const targetOrders = Math.max(2, existing.restaurant.settings?.loyaltyTargetOrders ?? 8);
+            if (card.stampsCount >= targetOrders) {
+              const reward =
+                existing.restaurant.settings?.loyaltyRewardText?.trim() || 'Prémio de fidelidade';
+              earnedStampNote = ` Completou ${card.stampsCount}/${targetOrders} carimbos! Já pode resgatar: ${reward}.`;
+            } else {
+              earnedStampNote = ` Ganhou +1 carimbo de fidelidade (${card.stampsCount}/${targetOrders}).`;
+            }
           }
         }
 
-        const updated = await tx.order.update({
-          where: { id: existing.id },
-          data: {
-            status: nextStatus,
-            ...(shouldAwardLoyalty ? { loyaltyAwarded: true } : {}),
-          },
-          select: {
-            id: true,
-            restaurantId: true,
-            customerUserId: true,
-            orderNumber: true,
-            customerName: true,
-            customerPhone: true,
-            deliveryAddress: true,
-            tableLabel: true,
-            fulfillmentType: true,
-            deliveryFeeKz: true,
-            notes: true,
-            totalKz: true,
-            status: true,
-            sentViaWhatsapp: true,
-            loyaltyAwarded: true,
-            loyaltyRewardRedeemed: true,
-            createdAt: true,
-            updatedAt: true,
-            items: {
-              select: {
-                id: true,
-                productId: true,
-                productName: true,
-                selectedOptionsSummary: true,
-                unitPriceKz: true,
-                quantity: true,
-                subtotalKz: true,
-              },
+        const orderSelect = {
+          id: true,
+          restaurantId: true,
+          customerUserId: true,
+          orderNumber: true,
+          customerName: true,
+          customerPhone: true,
+          deliveryAddress: true,
+          tableLabel: true,
+          fulfillmentType: true,
+          deliveryFeeKz: true,
+          notes: true,
+          totalKz: true,
+          status: true,
+          sentViaWhatsapp: true,
+          loyaltyAwarded: true,
+          loyaltyRewardRedeemed: true,
+          createdAt: true,
+          updatedAt: true,
+          items: {
+            select: {
+              id: true,
+              productId: true,
+              productName: true,
+              selectedOptionsSummary: true,
+              unitPriceKz: true,
+              quantity: true,
+              subtotalKz: true,
             },
           },
-        });
+        } as const;
+
+        const updated = loyaltyAwardedNow
+          ? await tx.order.findUniqueOrThrow({
+              where: { id: existing.id },
+              select: orderSelect,
+            })
+          : await tx.order.update({
+              where: { id: existing.id },
+              data: {
+                status: nextStatus,
+              },
+              select: orderSelect,
+            });
 
         let notification = null;
-        if (shouldNotify && existing.customerUserId) {
+        if (shouldNotify && existing.customerUserId && (!shouldAwardLoyalty || loyaltyAwardedNow)) {
           const copy = buildOrderStatusNotificationCopy(
             existing.orderNumber,
             existing.restaurant.name,

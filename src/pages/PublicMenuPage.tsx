@@ -62,6 +62,10 @@ import {
 } from '../shared/geo.ts';
 import { formatKz } from '../shared/health.ts';
 import { optimizeImageUrl } from '../shared/media.ts';
+import {
+  collectPublicMenuImageUrls,
+  prewarmOfflineImages,
+} from '../services/offlineMediaCache.ts';
 import { buildTableCallResolvedCopy } from '../shared/notifications.ts';
 import {
   FULFILLMENT_LABELS,
@@ -148,6 +152,7 @@ export function PublicMenuPage() {
     register,
     refreshNotifications,
   } = useAuth();
+  const isOnlineAuthenticated = Boolean(isAuthenticated && token);
 
   const [menuData, setMenuData] = useState<PublicMenuResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -241,7 +246,9 @@ export function PublicMenuPage() {
       const data = await fetchPublicMenu(slug, token);
       setMenuData(data);
       setServingOfflineCache(false);
+      setFailedHeaderImageUrls(new Set());
       writeCachedPublicMenu(slug, data);
+      void prewarmOfflineImages(collectPublicMenuImageUrls(data));
       setIsFavorite(Boolean(data.isFavorite));
       setFavoriteProductIds(new Set(data.favoriteProductIds ?? []));
       if (!data.loyalty?.rewardReady) {
@@ -916,7 +923,7 @@ export function PublicMenuPage() {
       customerLocation: fulfillmentType === 'ENTREGA' ? customerLocation : null,
       notes: notes.trim() || null,
       redeemLoyaltyReward: Boolean(
-        isAuthenticated && menuData.loyalty?.rewardReady && redeemLoyaltyReward,
+        isOnlineAuthenticated && menuData.loyalty?.rewardReady && redeemLoyaltyReward,
       ),
       items: cartItems.map((entry) => ({
         productId: entry.product.id,
@@ -1221,7 +1228,7 @@ export function PublicMenuPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-center">
-            {isAuthenticated && (
+            {isOnlineAuthenticated && (
               <button
                 type="button"
                 onClick={() => void handleToggleFavorite()}
@@ -1466,7 +1473,7 @@ export function PublicMenuPage() {
               )}
               {settings.phone && (
                 <a
-                  href={`tel:${settings.phone.replace(/\s+/g, '')}`}
+                  href={`tel:${settings.phone.replace(/[^\d+()-]/g, '')}`}
                   className="px-3.5 py-2 rounded-xl text-xs font-bold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] border border-[#DDE4E0] inline-flex items-center gap-1.5"
                 >
                   <Phone className="w-3.5 h-3.5" />
@@ -1755,7 +1762,7 @@ export function PublicMenuPage() {
                   {settings.loyaltyRewardText?.trim() ||
                     'Prato ou bebida de oferta no próximo pedido'}
                 </p>
-                {isAuthenticated && menuData.loyalty ? (
+                {isOnlineAuthenticated && menuData.loyalty ? (
                   <p className="text-xs font-semibold text-[#15803D] pt-0.5">
                     {menuData.loyalty.rewardReady
                       ? `Tem ${menuData.loyalty.stampsCount}/${menuData.loyalty.targetOrders} carimbos! Active o seu prémio em 1 clique no carrinho ou ao balcão.`
@@ -1769,7 +1776,7 @@ export function PublicMenuPage() {
               </div>
             </div>
 
-            {isAuthenticated && menuData.loyalty ? (
+            {isOnlineAuthenticated && menuData.loyalty ? (
               <div className="w-full sm:w-44 shrink-0 space-y-1">
                 <div className="flex justify-between text-xs font-mono font-bold tabular-nums text-[#0B3B2B]">
                   <span>{menuData.loyalty.stampsCount} carimbos</span>
@@ -1810,7 +1817,7 @@ export function PublicMenuPage() {
                   accentColor={theme.accentColor}
                   accentFg={accentFg}
                   canOrderOnline={canOrderOnline}
-                  showFavoriteToggle={isAuthenticated}
+                  showFavoriteToggle={isOnlineAuthenticated}
                   isFavoriteProduct={favoriteProductIds.has(prod.id)}
                   onToggleFavoriteProduct={() => void handleToggleFavoriteProduct(prod.id)}
                   onAdd={() => handleProductAddClick(prod)}
@@ -1836,7 +1843,7 @@ export function PublicMenuPage() {
                   accentColor={theme.accentColor}
                   accentFg={accentFg}
                   canOrderOnline={canOrderOnline}
-                  showFavoriteToggle={isAuthenticated}
+                  showFavoriteToggle={isOnlineAuthenticated}
                   isFavoriteProduct={favoriteProductIds.has(prod.id)}
                   onToggleFavoriteProduct={() => void handleToggleFavoriteProduct(prod.id)}
                   onAdd={() => handleProductAddClick(prod)}
@@ -1875,7 +1882,7 @@ export function PublicMenuPage() {
                     accentColor={theme.accentColor}
                     accentFg={accentFg}
                     canOrderOnline={canOrderOnline}
-                    showFavoriteToggle={isAuthenticated}
+                    showFavoriteToggle={isOnlineAuthenticated}
                     isFavoriteProduct={favoriteProductIds.has(prod.id)}
                     onToggleFavoriteProduct={() => void handleToggleFavoriteProduct(prod.id)}
                     onAdd={() => handleProductAddClick(prod)}
@@ -2418,7 +2425,7 @@ export function PublicMenuPage() {
                     </div>
                   ) : (
                     <>
-                      {isAuthenticated ? (
+                      {isOnlineAuthenticated ? (
                         <div className="px-3.5 py-2.5 rounded-xl bg-[#F0FDF4] border border-[#BBF7D0] text-xs text-[#166534] flex items-center gap-2">
                           <UserCheck className="w-4 h-4 shrink-0" />
                           <span>
@@ -2680,7 +2687,7 @@ export function PublicMenuPage() {
                           <span>
                             {submittingOrder
                               ? 'A registar pedido...'
-                              : isAuthenticated
+                              : isOnlineAuthenticated
                                 ? `Finalizar Pedido · ${formatKz(grandTotalKz)}`
                                 : `Pedir Sem Conta · ${formatKz(grandTotalKz)}`}
                           </span>

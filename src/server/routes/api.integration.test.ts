@@ -187,3 +187,74 @@ test('verifyGoogleIdToken propagates network/timeout failure instead of hanging'
     globalThis.fetch = originalFetch;
   }
 });
+
+test('API rejects forged Bearer tokens, CSRF session refresh attempts from untrusted origins, and unauthenticated onboarding calls', async () => {
+  const prevDbUrl = process.env.DATABASE_URL;
+  const prevJwtSecret = process.env.JWT_SECRET;
+  const prevAppUrl = process.env.APP_URL;
+  process.env.DATABASE_URL = 'postgresql://audit:audit@127.0.0.1:5432/flowmenu_test';
+  process.env.JWT_SECRET = 'integration-test-secret-0123456789abcdef';
+  process.env.APP_URL = 'https://flowmenu.ao';
+
+  try {
+    await withTestApiServer(async (baseUrl) => {
+      const forgedHeader = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+      const forgedPayload = Buffer.from(
+        JSON.stringify({
+          sub: '11111111-1111-4111-8111-111111111111',
+          email: 'attacker@evil.example.com',
+          role: 'SUPER_ADMIN',
+          jti: 'forged-jti',
+          iat: Math.floor(Date.now() / 1000),
+          exp: Math.floor(Date.now() / 1000) + 3600,
+        }),
+      ).toString('base64url');
+
+      const resForged = await fetch(`${baseUrl}/api/admin/overview`, {
+        headers: { Authorization: `Bearer ${forgedHeader}.${forgedPayload}.` },
+      });
+      assert.equal(resForged.status, 401);
+      const forgedJson = (await resForged.json()) as Record<string, unknown>;
+      assert.equal(forgedJson.error, 'INVALID_TOKEN');
+
+      const resOnboarding = await fetch(`${baseUrl}/api/auth/complete-onboarding`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Tester',
+          phone: '+244923000000',
+          pin: '1357',
+          accountType: 'customer',
+        }),
+      });
+      assert.equal(resOnboarding.status, 401);
+
+      const resMissingCsrf = await fetch(`${baseUrl}/api/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      assert.equal(resMissingCsrf.status, 403);
+      const csrfJson = (await resMissingCsrf.json()) as Record<string, unknown>;
+      assert.equal(csrfJson.error, 'CSRF_FORBIDDEN');
+
+      const resUntrustedRunAppCors = await fetch(`${baseUrl}/api/auth/refresh`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'FlowMenu',
+          Origin: 'https://evil-attacker.run.app',
+        },
+      });
+      assert.equal(resUntrustedRunAppCors.status, 403);
+    });
+  } finally {
+    if (prevDbUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = prevDbUrl;
+
+    if (prevJwtSecret === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = prevJwtSecret;
+
+    if (prevAppUrl === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = prevAppUrl;
+  }
+});

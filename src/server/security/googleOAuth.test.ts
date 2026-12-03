@@ -83,6 +83,33 @@ test('isAllowedOpenerOrigin accepts AI Studio / configured / localhost origins a
 
   assert.equal(
     isAllowedOpenerOrigin({
+      candidateOrigin: 'https://ais-pre-app.europe-west1.run.app',
+      requestOrigin: 'http://localhost:3000',
+      allowedOrigins: ['http://localhost:3000'],
+    }),
+    'https://ais-pre-app.europe-west1.run.app',
+  );
+
+  assert.equal(
+    isAllowedOpenerOrigin({
+      candidateOrigin: 'https://evil-attacker.run.app',
+      requestOrigin: 'https://flowmenu.vercel.app',
+      allowedOrigins: ['https://flowmenu.vercel.app'],
+    }),
+    'https://flowmenu.vercel.app',
+  );
+
+  assert.equal(
+    isAllowedOpenerOrigin({
+      candidateOrigin: 'https://attacker-123.a.run.app',
+      requestOrigin: 'https://flowmenu.vercel.app',
+      allowedOrigins: ['https://flowmenu.vercel.app'],
+    }),
+    'https://flowmenu.vercel.app',
+  );
+
+  assert.equal(
+    isAllowedOpenerOrigin({
       candidateOrigin: 'https://evil-app.vercel.app',
       requestOrigin: 'https://flowmenu.vercel.app',
       allowedOrigins: ['https://flowmenu.vercel.app'],
@@ -194,4 +221,6 @@ test('renderGoogleFragmentBridgeHtml uses per-response CSP nonce and clears hash
   assert.match(cspHeader, /script-src 'nonce-[A-Za-z0-9+/=]+'/);
   assert.ok(html.includes('FLOWMENU_GOOGLE_ID_TOKEN'));
   assert.ok(html.includes('history.replaceState'));
+  assert.ok(!html.includes(".endsWith('.run.app')"));
+  assert.ok(html.includes('ais-(?:dev|pre)-'));
 });
