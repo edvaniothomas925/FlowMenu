@@ -226,9 +226,10 @@ export function ConversionExperience() {
     <section
       id="diagnostico"
       aria-labelledby="conversion-heading"
-      className="bg-[#0B3B2B] text-white border-b border-[#07291E]"
+      className="bg-[#0B3B2B] lg:bg-[#F4F6F5] text-white"
     >
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 py-10 sm:py-14 lg:py-16">
+      <div className="max-w-6xl mx-auto px-0 lg:px-6 py-0 lg:py-12 xl:py-14">
+        <div className="bg-[#0B3B2B] lg:rounded-3xl lg:border lg:border-[#195440] lg:shadow-xl px-4 sm:px-6 lg:px-10 xl:px-12 py-10 sm:py-14 lg:py-10 xl:py-12">
         {!started ? (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
             <div className="lg:col-span-7 space-y-5">
@@ -236,7 +237,7 @@ export function ConversionExperience() {
                 <Sparkles className="w-3.5 h-3.5" />
                 Diagnóstico gratuito para o teu estabelecimento
               </div>
-              <h2 id="conversion-heading" className="text-3xl sm:text-5xl font-extrabold tracking-tight leading-[1.08] [text-wrap:balance]">
+              <h2 id="conversion-heading" className="text-3xl sm:text-4xl lg:text-[2.75rem] xl:text-5xl font-extrabold tracking-tight leading-[1.08] [text-wrap:balance]">
                 Descobre como simplificar a gestão dos pedidos do teu negócio.
               </h2>
               <p className="text-base sm:text-lg text-[#D1E3DC] leading-relaxed max-w-2xl">
@@ -489,6 +490,7 @@ export function ConversionExperience() {
             )}
           </div>
         )}
+        </div>
       </div>
     </section>
   );
