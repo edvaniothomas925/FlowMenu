@@ -236,9 +236,9 @@ export function ConversionExperience() {
                 <Sparkles className="w-3.5 h-3.5" />
                 Diagnóstico gratuito para o teu estabelecimento
               </div>
-              <h1 id="conversion-heading" className="text-3xl sm:text-5xl font-extrabold tracking-tight leading-[1.08] [text-wrap:balance]">
+              <h2 id="conversion-heading" className="text-3xl sm:text-5xl font-extrabold tracking-tight leading-[1.08] [text-wrap:balance]">
                 Descobre como simplificar a gestão dos pedidos do teu negócio.
-              </h1>
+              </h2>
               <p className="text-base sm:text-lg text-[#D1E3DC] leading-relaxed max-w-2xl">
                 Responde a algumas perguntas rápidas. Vamos identificar o que pode ser melhorado,
                 mostrar como o FlowMenu se adapta ao teu estabelecimento e indicar por onde começar.
