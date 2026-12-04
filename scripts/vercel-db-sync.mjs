@@ -7,6 +7,15 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const projectRoot = path.resolve(__dirname, '..');
 
+export function shouldSyncDatabase(rawEnv = process.env) {
+  const vercelEnv = (rawEnv.VERCEL_ENV || '').trim().toLowerCase();
+  const gitRef = (rawEnv.VERCEL_GIT_COMMIT_REF || '').trim();
+
+  // Preview builds must never run migrations against the shared production DB.
+  // Only the dedicated QA branch is allowed to sync, using its isolated Neon variables.
+  return vercelEnv !== 'preview' || gitRef === 'qa/client-simulation';
+}
+
 export function resolveSyncDatabaseUrl(rawEnv = process.env) {
   const dbUrl = (rawEnv.DATABASE_URL || '').trim();
   const directUrl = (rawEnv.DIRECT_URL || '').trim();
@@ -40,6 +49,13 @@ function runPrismaCommand(args, databaseUrl) {
 }
 
 function main() {
+  if (!shouldSyncDatabase(process.env)) {
+    console.log(
+      `[FlowMenu Vercel] Preview da branch "${process.env.VERCEL_GIT_COMMIT_REF || 'desconhecida'}": a saltar sincronização da base de dados.`,
+    );
+    return;
+  }
+
   const syncUrl = resolveSyncDatabaseUrl(process.env);
   if (!syncUrl) {
     console.log(
