@@ -43,7 +43,6 @@ export function HomePage() {
       <Navbar />
 
       <main className="flex-1">
-        <ConversionExperience />
         <section className="bg-[#0B3B2B] text-white border-b border-[#07291E]">
           <div className="max-w-6xl mx-auto px-4 sm:px-6 py-12 sm:py-16 lg:py-20 grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
             <div className="lg:col-span-6 space-y-6">
@@ -304,7 +303,11 @@ export function HomePage() {
               </article>
             </div>
           </section>
+        </div>
 
+        <ConversionExperience />
+
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-12 sm:py-16 space-y-20">
           <section
             id="planos"
             aria-labelledby="heading-plans"
