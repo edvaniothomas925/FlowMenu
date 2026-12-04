@@ -14,6 +14,7 @@ import heroDiningImg from '../assets/images/hero_angola_dining_1795343852614.jpg
 import featureTableQrImg from '../assets/images/feature_table_qr_1795343852599.jpg';
 import featureKitchenTabletImg from '../assets/images/feature_kitchen_tablet_1795343852395.jpg';
 import { Navbar } from '../components/Navbar.tsx';
+import { ConversionExperience } from '../components/ConversionExperience.tsx';
 import { PublicCatalogSection } from '../components/PublicCatalogSection.tsx';
 import { LazyQrScannerModal } from '../components/LazyQrScannerModal.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
@@ -42,6 +43,7 @@ export function HomePage() {
       <Navbar />
 
       <main className="flex-1">
+        <ConversionExperience />
         <section className="bg-[#0B3B2B] text-white border-b border-[#07291E]">
           <div className="max-w-6xl mx-auto px-4 sm:px-6 py-12 sm:py-16 lg:py-20 grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
             <div className="lg:col-span-6 space-y-6">
@@ -197,8 +199,7 @@ export function HomePage() {
                   </div>
                   <div className="p-6 sm:p-7 space-y-4">
                     <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#16A34A]">
-                      <QrCode className="w-4 h-4" />
-                      <span>Para Clientes</span>
+                      <QrCode className="w-4 h-4" />                      <span>Para Clientes</span>
                     </div>
                     <h3 className="text-xl font-extrabold text-[#0F1F18]">
                       Uma conta para vários restaurantes — ou pedido rápido sem registo
@@ -397,8 +398,7 @@ export function HomePage() {
                           {formatKz(plan.monthlyFeeKz)}
                           <span
                             className={`text-xs font-medium ml-1.5 ${
-                              isFeatured ? 'text-[#A9CEC0]' : 'text-[#556960]'
-                            }`}
+                              isFeatured ? 'text-[#A9CEC0]' : 'text-[#556960]'                            }`}
                           >
                             / mês
                           </span>
