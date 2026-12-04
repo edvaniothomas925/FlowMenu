@@ -116,6 +116,14 @@ const DEMOS = [
     description: 'Explore um exemplo de operação com menu mais completo e opções de serviço.',
     tone: 'bg-white border-[#DDE4E0]',
   },
+  {
+    plan: 'CLIENTE',
+    name: 'Experiência do Cliente',
+    type: 'Conta de cliente',
+    slug: 'cafe-baia-marginal',
+    description: 'Veja como um cliente consulta o menu e inicia um pedido, sem entrar no painel do restaurante.',
+    tone: 'bg-[#F0FDF4] border-[#BBF7D0]',
+  },
 ] as const;
 
 function recommendPlan(answers: Answers): PlanTierId {
@@ -454,17 +462,17 @@ export function ConversionExperience() {
                     </div>
                     <button type="button" onClick={() => { setShowResult(false); setStep(0); }} className="text-xs font-semibold text-[#0B3B2B] hover:underline">Alterar respostas</button>
                   </div>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
                     {DEMOS.map((demo) => {
                       const demoPlan = COMMERCIAL_PLANS.find((item) => item.id === demo.plan);
                       return (
                         <article key={demo.plan} className={`rounded-xl border p-4 ${demo.tone}`}>
-                          <p className="text-[11px] font-bold uppercase tracking-wider text-[#15803D]">Demonstração {demo.plan}</p>
+                          <p className="text-[11px] font-bold uppercase tracking-wider text-[#15803D]">{demo.plan === 'CLIENTE' ? 'Demonstração' : `Demonstração ${demo.plan}`}</p>
                           <h4 className="mt-2 font-extrabold text-[#0F1F18]">{demo.name}</h4>
-                          <p className="mt-1 text-xs text-[#556960]">{demo.type} · {demoPlan ? formatKz(demoPlan.monthlyFeeKz) + '/mês' : ''}</p>
+                          <p className="mt-1 text-xs text-[#556960]">{demo.type}{demoPlan ? ` · ${formatKz(demoPlan.monthlyFeeKz)}/mês` : ''}</p>
                           <p className="mt-3 text-xs leading-relaxed text-[#475850]">{demo.description}</p>
                           <a href={`/menu/${demo.slug}`} className="mt-4 inline-flex items-center gap-2 text-xs font-bold text-[#0B3B2B] hover:underline">
-                            Explorar demonstração <ArrowRight className="w-3.5 h-3.5" />
+                            {demo.plan === 'CLIENTE' ? 'Ver como cliente' : 'Explorar demonstração'} <ArrowRight className="w-3.5 h-3.5" />
                           </a>
                         </article>
                       );
