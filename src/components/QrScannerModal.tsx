@@ -2,8 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import jsQR from 'jsqr';
-import { Camera, ImageUp, Link2, QrCode, X } from 'lucide-react';
+import { Camera, ImageUp, Link2, QrCode } from 'lucide-react';
 import { extractMenuTargetFromQrValue } from '../shared/order.ts';
+import { Modal } from './Modal.tsx';
 
 interface QrScannerModalProps {
   open: boolean;
@@ -198,45 +199,27 @@ export function QrScannerModal({ open, onClose }: QrScannerModalProps) {
     handleDecodedValue(manualInput, 'manual');
   }
 
-  if (!open) return null;
+  function handleRequestClose(): void {
+    stopCamera();
+    onClose();
+  }
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="qr-scanner-modal-title"
-      className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
-    >
-      <div className="w-full max-w-lg bg-white border border-[#DDE4E0] rounded-2xl overflow-hidden shadow-xl">
-        <div className="px-6 py-4 border-b border-[#DDE4E0] flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-[#F0FDF4] text-[#16A34A] flex items-center justify-center shrink-0">
-              <QrCode className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 id="qr-scanner-modal-title" className="text-base font-bold text-[#0F1F18]">
-                Abrir Cardápio por QR Code
-              </h2>
-              <p className="text-xs text-[#556960]">
-                Digitalize ou carregue o QR Code de qualquer restaurante mantendo a sua conta activa.
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              stopCamera();
-              onClose();
-            }}
-            aria-label="Fechar leitor de QR Code"
-            className="p-2 rounded-lg text-[#556960] hover:bg-[#F4F6F5] cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+    <Modal
+      open={open}
+      onClose={handleRequestClose}
+      title="Abrir Cardápio por QR Code"
+      subtitle="Digitalize ou carregue o QR Code de qualquer restaurante mantendo a sua conta activa."
+      size="md"
+      backdropClassName="bg-black/60"
+      closeLabel="Fechar leitor de QR Code"
+      headerIcon={
+        <div className="w-9 h-9 rounded-xl bg-[#F0FDF4] text-[#16A34A] flex items-center justify-center shrink-0">
+          <QrCode className="w-5 h-5" />
         </div>
-
-        <div className="p-6 space-y-5">
+      }
+    >
+      <div className="space-y-5">
           <div
             role="tablist"
             aria-label="Método de leitura do QR Code"
@@ -408,8 +391,7 @@ export function QrScannerModal({ open, onClose }: QrScannerModalProps) {
               </button>
             </form>
           )}
-        </div>
       </div>
-    </div>
+    </Modal>
   );
 }

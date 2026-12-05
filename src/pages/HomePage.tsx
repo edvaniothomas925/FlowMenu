@@ -15,7 +15,6 @@ import featureTableQrImg from '../assets/images/feature_table_qr_1795343852599.j
 import featureKitchenTabletImg from '../assets/images/feature_kitchen_tablet_1795343852395.jpg';
 import { Navbar } from '../components/Navbar.tsx';
 import { ConversionExperience } from '../components/ConversionExperience.tsx';
-import { PublicCatalogSection } from '../components/PublicCatalogSection.tsx';
 import { LazyQrScannerModal } from '../components/LazyQrScannerModal.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { prewarmOfflineImages } from '../services/offlineMediaCache.ts';
@@ -159,8 +158,6 @@ export function HomePage() {
         </section>
 
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-12 sm:py-16 space-y-20">
-          <PublicCatalogSection onOpenQrScanner={() => setQrOpen(true)} />
-
           <section
             id="como-funciona"
             aria-labelledby="heading-how-it-works"
@@ -227,10 +224,16 @@ export function HomePage() {
                 </div>
 
                 <div className="px-6 sm:px-7 pb-6 flex flex-wrap gap-2.5">
+                  <Link
+                    to="/explorar"
+                    className="px-4 py-2.5 text-xs font-bold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-xl transition-colors"
+                  >
+                    Explorar Cardápios
+                  </Link>
                   <button
                     type="button"
                     onClick={() => setQrOpen(true)}
-                    className="px-4 py-2.5 text-xs font-bold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-xl cursor-pointer transition-colors"
+                    className="px-4 py-2.5 text-xs font-semibold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] border border-[#DDE4E0] rounded-xl cursor-pointer transition-colors"
                   >
                     Ler QR Code Agora
                   </button>
@@ -516,15 +519,18 @@ export function HomePage() {
             <span>Um produto FlowBusiness para restauração em Angola</span>
           </div>
           <nav aria-label="Links do rodapé" className="flex flex-wrap items-center gap-5 font-medium">
-            <a href="#cardapios" className="hover:text-[#0B3B2B]">
-              Cardápios
-            </a>
-            <a href="#como-funciona" className="hover:text-[#0B3B2B]">
+            <Link to="/explorar" className="hover:text-[#0B3B2B]">
+              Explorar Cardápios
+            </Link>
+            <Link to="/#como-funciona" className="hover:text-[#0B3B2B]">
               Como Funciona
-            </a>
-            <a href="#planos" className="hover:text-[#0B3B2B]">
+            </Link>
+            <Link to="/#diagnostico" className="hover:text-[#0B3B2B]">
+              Diagnóstico
+            </Link>
+            <Link to="/#planos" className="hover:text-[#0B3B2B]">
               Planos
-            </a>
+            </Link>
             <Link to="/entrar" className="text-[#0B3B2B] font-semibold hover:underline">
               Entrar
             </Link>

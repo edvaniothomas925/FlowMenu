@@ -4,7 +4,9 @@ import {
   buildApiLogRecord,
   redactSensitiveData,
   resolveRequestId,
+  resolveServerLogLevel,
   sanitizeLogMessage,
+  shouldEmitApiRequestLog,
 } from './logger.ts';
 
 test('resolveRequestId preserves safe alphanumeric request IDs and replaces invalid ones', () => {
@@ -17,27 +19,39 @@ test('resolveRequestId preserves safe alphanumeric request IDs and replaces inva
   assert.match(generatedFromUnsafe, /^[0-9a-f-]{36}$/i);
 });
 
-test('sanitizeLogMessage strips PostgreSQL connection strings and Bearer tokens', () => {
+test('sanitizeLogMessage strips DB URIs, Bearer tokens, JWTs, emails, IBANs, phones, and newlines', () => {
   const err = new Error(
-    'Failed connecting to postgresql://user:SuperSecret123@ep-cool-sky.aws.neon.tech/neondb?sslmode=require with Bearer eyJhbGciOiJIUzI1NiJ9.abc.def',
+    'Failed connecting to postgresql://user:SuperSecret123@ep-cool-sky.aws.neon.tech/neondb?sslmode=require\nBearer eyJhbGciOiJIUzI1NiJ9.abcdef123456.sig123456 for cliente@empresa.ao IBAN AO06000600000000000000001 tel +244 923 456 789 password=myPass123',
   );
   const sanitized = sanitizeLogMessage(err);
   assert.ok(!sanitized.includes('SuperSecret123'));
   assert.ok(!sanitized.includes('eyJhbGciOiJIUzI1NiJ9'));
+  assert.ok(!sanitized.includes('cliente@empresa.ao'));
+  assert.ok(!sanitized.includes('AO06000600000000000000001'));
+  assert.ok(!sanitized.includes('923 456 789'));
+  assert.ok(!sanitized.includes('myPass123'));
+  assert.ok(!sanitized.includes('\n'));
   assert.ok(sanitized.includes('postgresql://[REDACTED]'));
   assert.ok(sanitized.includes('Bearer [REDACTED]'));
+  assert.ok(sanitized.includes('[EMAIL_REDACTED]'));
+  assert.ok(sanitized.includes('[IBAN_REDACTED]'));
+  assert.ok(sanitized.includes('[PHONE_REDACTED]'));
 });
 
-test('redactSensitiveData recursively masks credentials, PINs, tokens, cookies, IBANs, and proof URLs', () => {
+test('redactSensitiveData recursively masks credentials, PII, PINs, tokens, cookies, IBANs, and Error instances', () => {
   const redacted = redactSensitiveData({
     userId: 'usr-1',
     password: 'my-password',
     pin: '1234',
+    email: 'owner@restaurante.ao',
+    phone: '+244923111222',
+    err: new Error('Leak user@domain.ao with token=secret123'),
     nested: {
       refreshToken: 'rt-secret',
       iban: 'AO06000000000000000000000',
       proofUrl: 'https://res.cloudinary.com/demo/proof.png',
       note: 'safe-value',
+      detail: 'contact admin@flowmenu.ao',
     },
     items: [{ token: 'abc', count: 2 }],
   }) as Record<string, unknown>;
@@ -45,12 +59,20 @@ test('redactSensitiveData recursively masks credentials, PINs, tokens, cookies, 
   assert.equal(redacted.userId, 'usr-1');
   assert.equal(redacted.password, '[REDACTED]');
   assert.equal(redacted.pin, '[REDACTED]');
+  assert.equal(redacted.email, '[REDACTED]');
+  assert.equal(redacted.phone, '[REDACTED]');
+
+  const errObj = redacted.err as { name: string; message: string };
+  assert.equal(errObj.name, 'Error');
+  assert.ok(!errObj.message.includes('user@domain.ao'));
+  assert.ok(!errObj.message.includes('secret123'));
 
   const nested = redacted.nested as Record<string, unknown>;
   assert.equal(nested.refreshToken, '[REDACTED]');
   assert.equal(nested.iban, '[REDACTED]');
   assert.equal(nested.proofUrl, '[REDACTED]');
   assert.equal(nested.note, 'safe-value');
+  assert.equal(nested.detail, 'contact [EMAIL_REDACTED]');
 
   const items = redacted.items as Array<Record<string, unknown>>;
   assert.equal(items[0].token, '[REDACTED]');
@@ -96,4 +118,47 @@ test('buildApiLogRecord classifies 2xx info, 4xx or slow >=2500ms warn, and 5xx 
     durationMs: 40,
   });
   assert.equal(failure.level, 'error');
+});
+
+test('resolveServerLogLevel defaults to warn outside test and suppresses routine 2xx/guest-401 noise', () => {
+  assert.equal(resolveServerLogLevel({ NODE_ENV: 'production' }), 'warn');
+  assert.equal(resolveServerLogLevel({ NODE_ENV: 'development' }), 'warn');
+  assert.equal(resolveServerLogLevel({ NODE_ENV: 'test' }), 'silent');
+  assert.equal(resolveServerLogLevel({ NODE_ENV: 'production', LOG_LEVEL: 'info' }), 'info');
+
+  assert.equal(
+    shouldEmitApiRequestLog(
+      { level: 'info', status: 200, path: '/api/public/menus' },
+      { NODE_ENV: 'production' },
+    ),
+    false,
+  );
+  assert.equal(
+    shouldEmitApiRequestLog(
+      { level: 'warn', status: 401, path: '/api/auth/me' },
+      { NODE_ENV: 'production' },
+    ),
+    false,
+  );
+  assert.equal(
+    shouldEmitApiRequestLog(
+      { level: 'warn', status: 401, path: '/api/admin/overview' },
+      { NODE_ENV: 'production' },
+    ),
+    true,
+  );
+  assert.equal(
+    shouldEmitApiRequestLog(
+      { level: 'error', status: 500, path: '/api/orders' },
+      { NODE_ENV: 'production' },
+    ),
+    true,
+  );
+  assert.equal(
+    shouldEmitApiRequestLog(
+      { level: 'info', status: 200, path: '/api/public/menus' },
+      { NODE_ENV: 'development', LOG_LEVEL: 'info' },
+    ),
+    true,
+  );
 });

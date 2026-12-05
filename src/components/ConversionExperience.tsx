@@ -316,7 +316,7 @@ export function ConversionExperience() {
                         type="button"
                         onClick={() => selectAnswer(key, value)}
                         aria-pressed={selected}
-                        className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3.5 text-left text-sm font-semibold transition-colors ${selected ? 'border-[#16A34A] bg-[#F0FDF4] text-[#0B3B2B]' : 'border-[#DDE4E0] bg-white hover:border-[#86B99B] hover:bg-[#F8FAF9]'}`}
+                        className={`min-h-[48px] flex items-center justify-between gap-3 rounded-xl border px-4 py-3.5 text-left text-sm font-semibold transition-all active:scale-[0.99] cursor-pointer ${selected ? 'border-[#16A34A] bg-[#F0FDF4] text-[#0B3B2B]' : 'border-[#DDE4E0] bg-white hover:border-[#86B99B] hover:bg-[#F8FAF9]'}`}
                       >
                         <span>{label}</span>
                         <ChevronRight className="w-4 h-4 shrink-0 text-[#16A34A]" />
@@ -325,10 +325,10 @@ export function ConversionExperience() {
                   })}
                 </div>
                 <div className="mt-6 flex items-center justify-between gap-3">
-                  <button type="button" disabled={step === 0} onClick={() => setStep((current) => Math.max(0, current - 1))} className="inline-flex items-center gap-2 text-sm font-semibold text-[#556960] disabled:opacity-40">
+                  <button type="button" disabled={step === 0} onClick={() => setStep((current) => Math.max(0, current - 1))} className="min-h-[44px] px-2 -ml-2 inline-flex items-center gap-2 text-sm font-semibold text-[#556960] disabled:opacity-40 cursor-pointer">
                     <ArrowLeft className="w-4 h-4" /> Voltar
                   </button>
-                  <a href="#planos" className="text-xs font-semibold text-[#556960] hover:text-[#0B3B2B]">Saltar diagnóstico</a>
+                  <a href="#planos" className="min-h-[44px] inline-flex items-center px-2 -mr-2 text-xs font-semibold text-[#556960] hover:text-[#0B3B2B]">Saltar diagnóstico</a>
                 </div>
               </div>
             )}
@@ -347,7 +347,7 @@ export function ConversionExperience() {
                         type="button"
                         onClick={() => toggleChallenge(value)}
                         aria-pressed={selected}
-                        className={`flex items-center gap-3 rounded-xl border px-4 py-3 text-left text-sm font-medium transition-colors ${selected ? 'border-[#16A34A] bg-[#F0FDF4] text-[#0B3B2B]' : 'border-[#DDE4E0] bg-white text-[#475850] hover:bg-[#F8FAF9]'}`}
+                        className={`min-h-[48px] flex items-center gap-3 rounded-xl border px-4 py-3 text-left text-sm font-medium transition-all active:scale-[0.99] cursor-pointer ${selected ? 'border-[#16A34A] bg-[#F0FDF4] text-[#0B3B2B]' : 'border-[#DDE4E0] bg-white text-[#475850] hover:bg-[#F8FAF9]'}`}
                       >
                         <span className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 ${selected ? 'border-[#16A34A] bg-[#16A34A] text-white' : 'border-[#B8C5BE]'}`}>
                           {selected && <Check className="w-3.5 h-3.5" />}
@@ -357,15 +357,15 @@ export function ConversionExperience() {
                     );
                   })}
                 </div>
-                <div className="mt-6 flex items-center justify-between gap-3">
-                  <button type="button" onClick={() => setStep(3)} className="inline-flex items-center gap-2 text-sm font-semibold text-[#556960]">
+                <div className="mt-6 flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-3">
+                  <button type="button" onClick={() => setStep(3)} className="min-h-[44px] inline-flex items-center justify-center sm:justify-start gap-2 text-sm font-semibold text-[#556960] cursor-pointer">
                     <ArrowLeft className="w-4 h-4" /> Voltar
                   </button>
                   <button
                     type="button"
                     disabled={selectedChallenges.length === 0}
                     onClick={() => setShowResult(true)}
-                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#0B3B2B] px-5 py-3 text-sm font-bold text-white hover:bg-[#104E3A] disabled:opacity-40"
+                    className="min-h-[48px] w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-[#0B3B2B] px-5 py-3 text-sm font-bold text-white hover:bg-[#104E3A] disabled:opacity-40 cursor-pointer active:scale-[0.99]"
                   >
                     Ver a minha recomendação <ArrowRight className="w-4 h-4" />
                   </button>

@@ -142,7 +142,7 @@ export function createAdminRouter(): Router {
         })),
       });
     } catch (error: unknown) {
-      console.error('[FlowMenu Admin Overview] Erro:', error instanceof Error ? error.message : 'ERROR');
+      logServerError('admin_overview', error);
       res.status(503).json({
         error: 'DATABASE_ERROR',
         message: 'Não foi possível carregar as métricas globais da plataforma.',

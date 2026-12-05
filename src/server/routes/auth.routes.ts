@@ -3,7 +3,9 @@ import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { parseServerEnv, resolveJwtSecret } from '../config/env.ts';
 import { ensureAuthSchemaOnce } from '../db/authSchemaSync.ts';
+import { ensureCustomerExperienceSchemaOnce } from '../db/customerSchemaSync.ts';
 import { getPrismaClient } from '../db/prisma.ts';
+import { ensureDemoPlanAccounts } from '../db/seedDemoPlans.ts';
 import {
   extractBearerToken,
   requireAuth,
@@ -25,6 +27,7 @@ import {
   signAccessToken,
   verifyAccessToken,
 } from '../security/jwt.ts';
+import { logServerError } from '../security/logger.ts';
 import { hashPassword, verifyPassword } from '../security/password.ts';
 import { createBruteForceGuard, createRateLimiter, getClientIp } from '../security/rateLimit.ts';
 import {
@@ -39,10 +42,12 @@ import {
   setPersistentSessionCookie,
   verifyCookieCsrf,
 } from '../security/session.ts';
+import { DEMO_ACCOUNT_EMAILS } from '../../shared/demoAccounts.ts';
 import { FREE_TRIAL_DAYS, getCommercialPlanSpec } from '../../shared/health.ts';
 import {
   bootstrapSuperAdminSchema,
   completeGoogleOnboardingSchema,
+  demoLoginSchema,
   googleIdTokenVerifySchema,
   loginSchema,
   registerSchema,
@@ -63,6 +68,13 @@ const passwordRouteLimiter = createRateLimiter({
   maxRequests: 25,
   keyPrefix: 'auth_login_ip',
   message: 'Demasiadas tentativas de início de sessão a partir deste dispositivo. Aguarde alguns minutos.',
+});
+
+const demoLoginLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 45,
+  keyPrefix: 'auth_demo_login',
+  message: 'Demasiados acessos rápidos de demonstração. Aguarde alguns minutos.',
 });
 
 const registerLimiter = createRateLimiter({
@@ -370,7 +382,7 @@ export function createAuthRouter(): Router {
           user: outcome.user,
         });
       } catch (error: unknown) {
-        console.error('[FlowMenu Bootstrap] Erro:', error instanceof Error ? error.message : 'ERROR');
+        logServerError('auth_bootstrap', error);
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Não foi possível criar o Super Admin. Confirme se as tabelas Prisma já foram aplicadas.',
@@ -540,7 +552,7 @@ export function createAuthRouter(): Router {
           });
           return;
         }
-        console.error('[FlowMenu Register] Erro:', error instanceof Error ? error.message : 'ERROR');
+        logServerError('auth_register', error);
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao registar conta na base de dados PostgreSQL.',
@@ -641,10 +653,95 @@ export function createAuthRouter(): Router {
           user: toAuthUserDto(user),
         });
       } catch (error: unknown) {
-        console.error('[FlowMenu Login] Erro:', error instanceof Error ? error.message : 'ERROR');
+        logServerError('auth_login', error);
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Não foi possível validar as credenciais no PostgreSQL.',
+        });
+      }
+    },
+  );
+
+  router.post(
+    '/demo-login',
+    demoLoginLimiter,
+    requireDatabaseConfigured,
+    async (req: Request, res: Response) => {
+      const parsed = demoLoginSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message: parsed.error.issues[0]?.message ?? 'Conta de demonstração inválida.',
+        });
+        return;
+      }
+
+      const targetEmail = DEMO_ACCOUNT_EMAILS[parsed.data.accountKey];
+
+      try {
+        const env = parseServerEnv(process.env);
+        const prisma = getPrismaClient();
+        await ensureAuthSchemaOnce(prisma);
+        await ensureCustomerExperienceSchemaOnce(prisma);
+        await ensureDemoPlanAccounts(prisma);
+
+        const user = await prisma.user.findUnique({
+          where: { email: targetEmail },
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            phone: true,
+            authProvider: true,
+            pinHash: true,
+            onboardingCompleted: true,
+            globalRole: true,
+            isActive: true,
+            memberships: {
+              select: {
+                id: true,
+                restaurantId: true,
+                role: true,
+                canManageOrders: true,
+                canManageAvailability: true,
+              },
+            },
+          },
+        });
+
+        const expectsRestaurant = parsed.data.accountKey !== 'CUSTOMER';
+        const hasMatchingRole = expectsRestaurant
+          ? Boolean(user && user.memberships.length > 0)
+          : Boolean(user && user.memberships.length === 0);
+
+        if (!user || !user.isActive || user.globalRole !== 'USER' || !hasMatchingRole) {
+          res.status(403).json({
+            error: 'DEMO_ACCOUNT_UNAVAILABLE',
+            message: 'Esta conta de demonstração não se encontra disponível.',
+          });
+          return;
+        }
+
+        const jwtSecret = await resolveJwtSecret(prisma);
+        const token = signAccessToken(
+          { userId: user.id, email: user.email, role: user.globalRole },
+          jwtSecret,
+        );
+
+        if (parsed.data.rememberMe !== false) {
+          const persisted = await createPersistedUserSession(prisma, user.id);
+          setPersistentSessionCookie(req, res, persisted.rawToken, env.appUrl);
+        }
+
+        res.status(200).json({
+          token,
+          user: toAuthUserDto(user),
+        });
+      } catch (error: unknown) {
+        logServerError('auth_demo_login', error);
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Não foi possível iniciar a conta de demonstração.',
         });
       }
     },
@@ -1034,10 +1131,7 @@ export function createAuthRouter(): Router {
           user: finalUser,
         });
       } catch (error: unknown) {
-        console.error(
-          '[FlowMenu Google Verify] Erro:',
-          error instanceof Error ? error.message : 'OAUTH_VERIFY_ERROR',
-        );
+        logServerError('auth_google_verify', error);
         res.status(503).json({
           error: 'GOOGLE_VERIFY_FAILED',
           message: 'Erro ao validar a autenticação Google no servidor.',
@@ -1220,10 +1314,7 @@ export function createAuthRouter(): Router {
 
         res.status(200).json({ user: completedOutcome.user });
       } catch (error: unknown) {
-        console.error(
-          '[FlowMenu Onboarding] Erro:',
-          error instanceof Error ? error.message : 'ONBOARDING_ERROR',
-        );
+        logServerError('auth_complete_onboarding', error);
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Não foi possível guardar os dados da conta no PostgreSQL.',
@@ -1302,10 +1393,7 @@ export function createAuthRouter(): Router {
         pinBruteForceGuard.recordSuccess(req, auth.userId);
         res.status(200).json({ verified: true });
       } catch (error: unknown) {
-        console.error(
-          '[FlowMenu Verify PIN] Erro:',
-          error instanceof Error ? error.message : 'PIN_VERIFY_ERROR',
-        );
+        logServerError('auth_verify_pin', error);
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Não foi possível validar o PIN de segurança neste momento.',

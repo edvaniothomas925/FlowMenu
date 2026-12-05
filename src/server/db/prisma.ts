@@ -1,6 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 import type { DatabaseProbe } from '../../shared/health.ts';
 import { parseServerEnv } from '../config/env.ts';
+import { logServerError, logServerWarn } from '../security/logger.ts';
 
 declare global {
   var _flowmenuPrisma: PrismaClient | undefined;
@@ -92,12 +93,12 @@ function buildResilientPrismaClient(): PrismaClient {
       void baseClient.$connect().catch(() => {});
       return;
     }
-    console.error('[FlowMenu DB Error]', event.message);
+    logServerError('db_prisma_error', event.message);
   });
 
   baseClient.$on('warn', (event) => {
-    if (process.env.NODE_ENV === 'development' && !isTransientConnectionClosedError(event.message)) {
-      console.warn('[FlowMenu DB Warn]', event.message);
+    if (!isTransientConnectionClosedError(event.message)) {
+      logServerWarn('db_prisma_warn', event.message);
     }
   });
 
@@ -189,7 +190,7 @@ export async function probeDatabaseConnection(): Promise<DatabaseProbe> {
         ? String((error as { code?: unknown }).code ?? '')
         : '';
 
-    console.error('[FlowMenu DB Probe] Falha ao consultar PostgreSQL:', rawCode || 'CONNECTION_ERROR');
+    logServerError('db_probe', rawCode || 'CONNECTION_ERROR');
 
     return {
       configured: true,

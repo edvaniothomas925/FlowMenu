@@ -125,6 +125,13 @@ export const loginSchema = z.object({
   rememberMe: z.boolean().optional(),
 });
 
+export const demoAccountKeySchema = z.enum(['START', 'PRO', 'PREMIUM', 'CUSTOMER']);
+
+export const demoLoginSchema = z.object({
+  accountKey: demoAccountKeySchema,
+  rememberMe: z.boolean().optional(),
+});
+
 export const googleIdTokenVerifySchema = z.object({
   idToken: z.string().trim().min(20, 'Token Google inválido.').max(8192),
   state: z.string().trim().min(10, 'Estado de autenticação inválido.').max(2048),

@@ -9,6 +9,7 @@ import type {
   RestaurantSummary,
   TeamMembership,
 } from '../types/auth.ts';
+import type { DemoAccountKey } from '../shared/demoAccounts.ts';
 import type { PlanEntitlements } from '../shared/planFeatures.ts';
 import type { MenuTemplateId } from '../shared/menuTemplates.ts';
 import type {
@@ -195,6 +196,17 @@ export function postLogin(payload: {
   rememberMe?: boolean;
 }): Promise<AuthResponse> {
   return requestJson<AuthResponse>('/api/auth/login', {
+    method: 'POST',
+    body: payload,
+    withCredentials: true,
+  });
+}
+
+export function postDemoLogin(payload: {
+  accountKey: DemoAccountKey;
+  rememberMe?: boolean;
+}): Promise<AuthResponse> {
+  return requestJson<AuthResponse>('/api/auth/demo-login', {
     method: 'POST',
     body: payload,
     withCredentials: true,

@@ -26,9 +26,11 @@ import {
 } from 'lucide-react';
 import { ConfirmModal } from '../components/ConfirmModal.tsx';
 import { ImageUploader } from '../components/ImageUploader.tsx';
+import { Modal } from '../components/Modal.tsx';
 import { OfflineAccessCard } from '../components/OfflineAccessCard.tsx';
 import { OfflineSessionBanner } from '../components/OfflineSessionBanner.tsx';
 import { PWAInstallButton } from '../components/PWAInstallButton.tsx';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock.ts';
 import { BillingAlertBanner } from '../components/dashboard/BillingAlertBanner.tsx';
 import { OverviewPanel } from '../components/dashboard/OverviewPanel.tsx';
 import type { DashboardSectionKey } from '../components/dashboard/OverviewPanel.tsx';
@@ -244,6 +246,28 @@ export function DashboardPage() {
   const [notifPopoverOpen, setNotifPopoverOpen] = useState(false);
   const notifContainerRef = useRef<HTMLDivElement | null>(null);
   const lastLiveNotifIdRef = useRef<string | null>(null);
+
+  useBodyScrollLock(mobileSidebarOpen);
+
+  useEffect(() => {
+    if (!mobileSidebarOpen) return;
+    function handleEscape(event: KeyboardEvent): void {
+      if (event.key === 'Escape') {
+        setMobileSidebarOpen(false);
+      }
+    }
+    function handleDesktopResize(): void {
+      if (window.innerWidth >= 1024) {
+        setMobileSidebarOpen(false);
+      }
+    }
+    document.addEventListener('keydown', handleEscape);
+    window.addEventListener('resize', handleDesktopResize);
+    return () => {
+      document.removeEventListener('keydown', handleEscape);
+      window.removeEventListener('resize', handleDesktopResize);
+    };
+  }, [mobileSidebarOpen]);
 
   const [restaurants, setRestaurants] = useState<RestaurantSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -1807,7 +1831,7 @@ export function DashboardPage() {
         <div
           onClick={() => setMobileSidebarOpen(false)}
           aria-hidden="true"
-          className="print:hidden fixed inset-0 z-30 bg-black/45 lg:hidden"
+          className="print:hidden fixed inset-0 z-30 bg-black/45 lg:hidden touch-none overscroll-none"
         />
       )}
 
@@ -1826,7 +1850,7 @@ export function DashboardPage() {
               type="button"
               onClick={() => setMobileSidebarOpen(false)}
               aria-label="Fechar menu lateral"
-              className="lg:hidden p-1.5 rounded text-white/80 hover:text-white cursor-pointer"
+              className="lg:hidden min-w-[44px] min-h-[44px] -mr-2 inline-flex items-center justify-center rounded-lg text-white/80 hover:text-white cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -1834,7 +1858,7 @@ export function DashboardPage() {
 
           <nav
             aria-label="Menu do painel"
-            className={`flex-1 overflow-hidden ${
+            className={`flex-1 overflow-y-auto overscroll-contain touch-pan-y ${
               isSuperAdmin ? 'px-3 py-2.5 space-y-2' : 'p-3.5 space-y-3'
             }`}
           >
@@ -1897,15 +1921,15 @@ export function DashboardPage() {
                       setMobileSidebarOpen(false);
                     }}
                     disabled={disabled}
-                    className={`w-full flex items-center justify-between gap-2 font-medium rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                      isSuperAdmin
-                        ? 'px-3 py-1.5 text-[13px] leading-tight'
-                        : 'px-3.5 py-2 text-sm'
-                    } ${
-                      section === item.key
-                        ? 'bg-[#16A34A] text-white'
-                        : 'text-[#D1E3DC] hover:bg-white/10'
-                    }`}
+                      className={`w-full min-h-[44px] lg:min-h-0 flex items-center justify-between gap-2 font-medium rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                        isSuperAdmin
+                          ? 'px-3 py-1.5 text-[13px] leading-tight'
+                          : 'px-3.5 py-2 text-sm'
+                      } ${
+                        section === item.key
+                          ? 'bg-[#16A34A] text-white'
+                          : 'text-[#D1E3DC] hover:bg-white/10'
+                      }`}
                   >
                     <span className="flex items-center gap-2.5 min-w-0">
                       <Icon className="w-4 h-4 shrink-0" />
@@ -1961,25 +1985,36 @@ export function DashboardPage() {
       </aside>
 
       <div className="flex-1 flex flex-col min-w-0 lg:pl-64">
-        <header className="print:hidden h-16 bg-white border-b border-[#DDE4E0] px-4 sm:px-8 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="print:hidden sticky top-0 z-20 h-16 bg-white/95 backdrop-blur-sm border-b border-[#DDE4E0] px-3 sm:px-8 flex items-center justify-between gap-2 sm:gap-4">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileSidebarOpen(true)}
               aria-label="Abrir menu lateral"
-              className="lg:hidden p-2 rounded-lg text-[#0B3B2B] hover:bg-[#F4F6F5] cursor-pointer"
+              className="lg:hidden min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-[#0B3B2B] hover:bg-[#F4F6F5] cursor-pointer shrink-0"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="text-sm text-[#556960] truncate">
-              <span>Painel</span>
-              <span className="mx-2">/</span>
-              <span className="font-semibold text-[#0F1F18]">{SECTION_TITLES[section]}</span>
+            <div className="min-w-0 truncate">
+              <div className="text-sm text-[#556960] truncate">
+                <span className="hidden sm:inline">Painel</span>
+                <span className="hidden sm:inline mx-2">/</span>
+                <span className="font-bold sm:font-semibold text-[#0F1F18]">
+                  {SECTION_TITLES[section]}
+                </span>
+                {selectedRestaurant && section !== 'restaurants' && (
+                  <>
+                    <span className="hidden md:inline mx-2">/</span>
+                    <span className="hidden md:inline text-[#0B3B2B] font-medium">
+                      {selectedRestaurant.name}
+                    </span>
+                  </>
+                )}
+              </div>
               {selectedRestaurant && section !== 'restaurants' && (
-                <>
-                  <span className="mx-2">/</span>
-                  <span className="text-[#0B3B2B] font-medium">{selectedRestaurant.name}</span>
-                </>
+                <p className="md:hidden text-[11px] font-medium text-[#556960] truncate leading-tight">
+                  {selectedRestaurant.name}
+                </p>
               )}
             </div>
           </div>
@@ -2010,7 +2045,7 @@ export function DashboardPage() {
                 aria-label={`Notificações${unreadNotificationsCount > 0 ? ` (${unreadNotificationsCount} não lidas)` : ''}`}
                 aria-expanded={notifPopoverOpen}
                 data-testid="dashboard-notifications-bell"
-                className="relative inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] border border-[#DDE4E0] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="relative min-w-[44px] min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] border border-[#DDE4E0] rounded-xl sm:rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Bell className="w-4 h-4" />
                 <span className="hidden md:inline">Alertas</span>
@@ -2053,7 +2088,7 @@ export function DashboardPage() {
                       Ainda não existem alertas para esta conta. Novos pedidos, chamadas de mesa e renovações aparecerão aqui em tempo real.
                     </div>
                   ) : (
-                    <ul className="max-h-96 overflow-y-auto divide-y divide-[#EEF2F0]">
+                    <ul className="max-h-96 overflow-y-auto overscroll-contain divide-y divide-[#EEF2F0]">
                       {notifications.slice(0, 14).map((notif) => {
                         const catMeta =
                           NOTIFICATION_CATEGORY_META[notif.category] ??
@@ -2106,7 +2141,7 @@ export function DashboardPage() {
             <button
               type="button"
               onClick={() => setShowCreateForm((prev) => !prev)}
-              className="inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[44px] sm:min-h-0 inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-xl sm:rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               <span className="hidden sm:inline">Novo Restaurante</span>
@@ -2115,7 +2150,7 @@ export function DashboardPage() {
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-8 max-w-6xl w-full mx-auto space-y-6">
+        <main className="flex-1 p-4 sm:p-8 pb-24 lg:pb-8 max-w-6xl w-full mx-auto space-y-6">
           <OfflineSessionBanner />
 
           {feedback && (
@@ -2204,28 +2239,43 @@ export function DashboardPage() {
               />
             )}
 
-          {showCreateForm && (
-            <section
-              aria-labelledby="heading-create-restaurant"
-              className="bg-white border border-[#DDE4E0] rounded-xl p-6 space-y-4"
-            >
-              <div className="flex items-center justify-between gap-4">
-                <h2 id="heading-create-restaurant" className="text-lg font-bold text-[#0F1F18]">
-                  Registar Novo Estabelecimento
-                </h2>
+          <Modal
+            open={showCreateForm}
+            onClose={() => setShowCreateForm(false)}
+            title="Registar Novo Estabelecimento"
+            subtitle="Configure os dados principais do estabelecimento e o seu endereço público."
+            size="lg"
+            backdropClassName="bg-black/55"
+            closeLabel="Fechar formulário de estabelecimento"
+            closeDisabled={busyAction}
+            closeOnBackdrop={!busyAction}
+            closeOnEscape={!busyAction}
+            footer={
+              <div className="flex items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setShowCreateForm(false)}
-                  className="text-xs font-semibold text-[#556960] hover:text-[#0F1F18] cursor-pointer"
+                  disabled={busyAction}
+                  className="px-4 py-2 text-sm font-semibold text-[#2A3B33] bg-[#F4F6F5] hover:bg-[#E7ECEA] rounded-lg cursor-pointer disabled:opacity-60"
                 >
                   Cancelar
                 </button>
+                <button
+                  type="submit"
+                  form="create-restaurant-form"
+                  disabled={busyAction}
+                  className="px-5 py-2 text-sm font-semibold text-white bg-[#16A34A] hover:bg-[#15803D] rounded-lg transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {busyAction ? 'A criar...' : 'Guardar Estabelecimento'}
+                </button>
               </div>
-
-              <form
-                onSubmit={(e) => void handleCreateRestaurant(e)}
-                className="grid grid-cols-1 sm:grid-cols-2 gap-4"
-              >
+            }
+          >
+            <form
+              id="create-restaurant-form"
+              onSubmit={(e) => void handleCreateRestaurant(e)}
+              className="grid grid-cols-1 sm:grid-cols-2 gap-4"
+            >
                 <div className="space-y-1.5">
                   <label htmlFor="create-name" className="block text-xs font-semibold text-[#2A3B33]">
                     Nome comercial
@@ -2318,18 +2368,8 @@ export function DashboardPage() {
                   </div>
                 )}
 
-                <div className="sm:col-span-2 flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={busyAction}
-                    className="px-5 py-2 text-sm font-semibold text-white bg-[#16A34A] hover:bg-[#15803D] rounded-lg transition-colors cursor-pointer disabled:opacity-60"
-                  >
-                    {busyAction ? 'A criar...' : 'Guardar Estabelecimento'}
-                  </button>
-                </div>
-              </form>
-            </section>
-          )}
+            </form>
+          </Modal>
 
           <Suspense
             fallback={
@@ -2594,8 +2634,87 @@ export function DashboardPage() {
                     </button>
                   </div>
                 ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse">
+                  <>
+                    {/* Mobile cards for establishments */}
+                    <div className="md:hidden divide-y divide-[#EEF2F0]">
+                      {restaurants.map((rest) => {
+                        const isSelected = selectedRestaurant?.id === rest.id;
+                        const statusMeta = STATUS_LABELS[rest.status];
+                        return (
+                          <article
+                            key={rest.id}
+                            className={`p-4 space-y-3 ${isSelected ? 'bg-[#F2F7F4]' : ''}`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0 space-y-0.5">
+                                <h3 className="text-sm font-bold text-[#0F1F18] truncate">
+                                  {rest.name}
+                                </h3>
+                                <p className="font-mono text-xs text-[#475850] truncate">
+                                  /menu/{rest.slug}
+                                </p>
+                              </div>
+                              <span className={`text-xs font-semibold shrink-0 ${statusMeta.className}`}>
+                                {statusMeta.label}
+                              </span>
+                            </div>
+
+                            {rest.billingStatus?.isSuspended ? (
+                              <p className="text-xs font-medium text-[#DC2626]">
+                                {rest.billingStatus.isExpired
+                                  ? 'Mensalidade expirada'
+                                  : 'Renovação pendente'}
+                              </p>
+                            ) : rest.billingStatus?.needsRenewal ? (
+                              <p className="text-xs font-medium text-[#D97706]">
+                                {rest.billingStatus.isExpiringSoon &&
+                                rest.billingStatus.daysUntilExpiration !== null
+                                  ? `Expira em ${rest.billingStatus.daysUntilExpiration}d`
+                                  : 'Pagamento em atraso'}
+                              </p>
+                            ) : null}
+
+                            <div className="flex items-center justify-between gap-2 pt-1">
+                              <p className="text-xs text-[#556960] font-mono tabular-nums">
+                                {rest._count?.products ?? 0} prod · {rest._count?.memberships ?? 0} equipa
+                              </p>
+                              <div className="flex items-center gap-2">
+                                {user.globalRole === 'SUPER_ADMIN' && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setConfirmState({
+                                        kind: 'toggle_status',
+                                        restaurant: rest,
+                                        nextStatus: rest.status === 'SUSPENDED' ? 'ACTIVE' : 'SUSPENDED',
+                                      })
+                                    }
+                                    className="min-h-[40px] px-3 py-1.5 text-xs font-semibold text-[#475850] bg-[#F4F6F5] rounded-xl cursor-pointer"
+                                  >
+                                    {rest.status === 'SUSPENDED' ? 'Reactivar' : 'Suspender'}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedId(rest.id);
+                                    setProductCategoryFilter('');
+                                    setSection('overview');
+                                  }}
+                                  className="min-h-[40px] px-4 py-1.5 text-xs font-bold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-xl cursor-pointer"
+                                >
+                                  Gerir
+                                </button>
+                              </div>
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+
+                    {/* Desktop table */}
+                    <div className="hidden md:block overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
                       <thead>
                         <tr className="border-b border-[#E9EEEC] bg-[#F8FAF9] text-xs font-semibold text-[#475850]">
                           <th className="py-3 px-6">Restaurante</th>
@@ -2679,6 +2798,7 @@ export function DashboardPage() {
                       </tbody>
                     </table>
                   </div>
+                  </>
                 )}
               </div>
             </section>
@@ -3322,8 +3442,73 @@ export function DashboardPage() {
                     Nenhum membro associado a este estabelecimento.
                   </div>
                 ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse">
+                  <>
+                    {/* Mobile cards for team members */}
+                    <div className="md:hidden divide-y divide-[#EEF2F0]">
+                      {memberships.map((m) => (
+                        <article key={m.id} className="p-4 space-y-3">
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <p className="text-sm font-bold text-[#0F1F18] truncate">
+                                {m.user.name}
+                              </p>
+                              <p className="text-xs text-[#556960] truncate">{m.user.email}</p>
+                            </div>
+                            <span className="font-mono text-xs font-semibold text-[#0B3B2B] shrink-0">
+                              {m.role}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={!canAdminSelected || busyAction}
+                                onClick={() => void handleTogglePermission(m, 'canManageOrders')}
+                                className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-xl border cursor-pointer disabled:opacity-60 ${
+                                  m.canManageOrders
+                                    ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D]'
+                                    : 'bg-[#F4F6F5] border-[#DDE4E0] text-[#556960]'
+                                }`}
+                              >
+                                Pedidos: {m.canManageOrders ? 'Sim' : 'Não'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!canAdminSelected || busyAction}
+                                onClick={() =>
+                                  void handleTogglePermission(m, 'canManageAvailability')
+                                }
+                                className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-xl border cursor-pointer disabled:opacity-60 ${
+                                  m.canManageAvailability
+                                    ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D]'
+                                    : 'bg-[#F4F6F5] border-[#DDE4E0] text-[#556960]'
+                                }`}
+                              >
+                                Stock: {m.canManageAvailability ? 'Sim' : 'Não'}
+                              </button>
+                            </div>
+
+                            {canAdminSelected && (
+                              <button
+                                type="button"
+                                aria-label={`Remover acesso de ${m.user.name}`}
+                                onClick={() =>
+                                  setConfirmState({ kind: 'remove_member', membership: m })
+                                }
+                                className="min-w-[44px] min-h-[40px] inline-flex items-center justify-center text-[#DC2626] bg-[#FEF2F2] hover:bg-[#FEE2E2] rounded-xl cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+
+                    {/* Desktop table */}
+                    <div className="hidden md:block overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
                       <thead>
                         <tr className="border-b border-[#E9EEEC] bg-[#F8FAF9] text-xs font-semibold text-[#475850]">
                           <th className="py-3 px-6">Utilizador</th>
@@ -3380,11 +3565,107 @@ export function DashboardPage() {
                       </tbody>
                     </table>
                   </div>
+                  </>
                 )}
               </div>
             </section>
           )}
         </main>
+
+        {/* Mobile Thumb-Zone Bottom Navigation Bar */}
+        <nav
+          aria-label="Atalhos principais do painel"
+          className="print:hidden lg:hidden fixed bottom-0 left-0 right-0 z-20 bg-white/95 backdrop-blur-md border-t border-[#DDE4E0] pb-[env(safe-area-inset-bottom)]"
+        >
+          <div className="grid grid-cols-5 h-16 items-center px-1">
+            {(isSuperAdmin
+              ? ([
+                  { key: 'admin_overview', label: 'Global', icon: ShieldCheck, disabled: false, badge: 0 },
+                  { key: 'admin_menus', label: 'Menus', icon: Globe, disabled: false, badge: 0 },
+                  { key: 'admin_orders', label: 'Pedidos', icon: ShoppingBag, disabled: false, badge: 0 },
+                  {
+                    key: 'admin_subscriptions',
+                    label: 'Planos',
+                    icon: CreditCard,
+                    disabled: false,
+                    badge: unreadRenewalsAlertsCount,
+                  },
+                ] as const)
+              : ([
+                  {
+                    key: 'overview',
+                    label: 'Visão',
+                    icon: LayoutDashboard,
+                    disabled: !selectedRestaurant,
+                    badge: 0,
+                  },
+                  {
+                    key: 'orders',
+                    label: 'Pedidos',
+                    icon: ShoppingBag,
+                    disabled: !selectedRestaurant,
+                    badge: unreadOrdersAlertsCount,
+                  },
+                  {
+                    key: 'products',
+                    label: 'Produtos',
+                    icon: Package,
+                    disabled: !selectedRestaurant,
+                    badge: 0,
+                  },
+                  {
+                    key: 'categories',
+                    label: 'Categorias',
+                    icon: FolderTree,
+                    disabled: !selectedRestaurant,
+                    badge: 0,
+                  },
+                ] as const)
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const active = section === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  disabled={tab.disabled}
+                  onClick={() => {
+                    setSection(tab.key);
+                    setMobileSidebarOpen(false);
+                  }}
+                  className={`relative min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl px-1 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                    active ? 'text-[#0B3B2B]' : 'text-[#556960] hover:text-[#0F1F18]'
+                  }`}
+                >
+                  <div className="relative">
+                    <Icon className={`w-5 h-5 ${active ? 'stroke-[2.4]' : 'stroke-[1.9]'}`} />
+                    {tab.badge > 0 && (
+                      <span className="absolute -top-1.5 -right-2.5 px-1 min-w-[16px] h-4 flex items-center justify-center text-[9px] font-mono font-bold tabular-nums rounded-full bg-[#D97706] text-white">
+                        {tab.badge > 9 ? '9+' : tab.badge}
+                      </span>
+                    )}
+                  </div>
+                  <span
+                    className={`text-[10px] leading-tight truncate max-w-full ${
+                      active ? 'font-bold text-[#16A34A]' : 'font-medium'
+                    }`}
+                  >
+                    {tab.label}
+                  </span>
+                </button>
+              );
+            })}
+
+            <button
+              type="button"
+              onClick={() => setMobileSidebarOpen(true)}
+              className="min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[#556960] hover:text-[#0F1F18] cursor-pointer"
+            >
+              <Menu className="w-5 h-5" />
+              <span className="text-[10px] font-medium leading-tight">Mais</span>
+            </button>
+          </div>
+        </nav>
       </div>
 
       <datalist id="angola-cities-list">

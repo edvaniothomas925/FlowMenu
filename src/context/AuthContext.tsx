@@ -7,6 +7,7 @@ import {
   markUnifiedNotificationsReadApi,
   postBootstrapSuperAdmin,
   postCompleteGoogleOnboarding,
+  postDemoLogin,
   postLogin,
   postLogout,
   postRefreshSession,
@@ -14,6 +15,7 @@ import {
   registerUnauthorizedHandler,
   subscribeUnifiedNotifications,
 } from '../services/api.ts';
+import type { DemoAccountKey } from '../shared/demoAccounts.ts';
 import {
   clearOfflineVault,
   enrollOfflineVault,
@@ -106,6 +108,7 @@ interface AuthContextValue {
   unreadNotificationsCount: number;
   latestAlert: UnifiedNotificationRecord | null;
   login: (payload: { email: string; password: string; rememberMe?: boolean }) => Promise<AuthUser>;
+  loginDemo: (payload: { accountKey: DemoAccountKey; rememberMe?: boolean }) => Promise<AuthUser>;
   register: (payload: {
     name: string;
     email: string;
@@ -526,6 +529,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const loginDemo = useCallback(
+    async (payload: { accountKey: DemoAccountKey; rememberMe?: boolean }) => {
+      manualSessionOverrideRef.current = true;
+      seenNotificationIdsRef.current.clear();
+      notificationsHydratedRef.current = false;
+      const res = await postDemoLogin(payload);
+      setToken(res.token);
+      setUser(res.user);
+      setIsOfflineSession(false);
+      setOfflineFallbackRecommended(false);
+      setSessionSyncNotice(null);
+      return res.user;
+    },
+    [],
+  );
+
   const register = useCallback(
     async (payload: {
       name: string;
@@ -722,6 +741,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         unreadNotificationsCount,
         latestAlert,
         login,
+        loginDemo,
         register,
         loginWithGoogleResult,
         completeOnboarding,

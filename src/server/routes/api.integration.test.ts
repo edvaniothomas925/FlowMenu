@@ -246,6 +246,15 @@ test('API rejects forged Bearer tokens, CSRF session refresh attempts from untru
         },
       });
       assert.equal(resUntrustedRunAppCors.status, 403);
+
+      const resBadDemoKey = await fetch(`${baseUrl}/api/auth/demo-login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountKey: 'SUPER_ADMIN' }),
+      });
+      assert.equal(resBadDemoKey.status, 400);
+      const badDemoBody = (await resBadDemoKey.json()) as Record<string, unknown>;
+      assert.equal(badDemoBody.error, 'VALIDATION_ERROR');
     });
   } finally {
     if (prevDbUrl === undefined) delete process.env.DATABASE_URL;

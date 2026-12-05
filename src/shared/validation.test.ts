@@ -424,3 +424,33 @@ test('verifyPinSchema validates 4 to 6 numeric digits strictly', async () => {
   assert.equal(verifyPinSchema.safeParse({ pin: '1234567' }).success, false);
   assert.equal(verifyPinSchema.safeParse({ pin: '12ab' }).success, false);
 });
+
+test('demoLoginSchema and demoAccounts catalog strictly accept START/PRO/PREMIUM/CUSTOMER only', async () => {
+  const { demoLoginSchema } = await import('./validation.ts');
+  const {
+    DEMO_ACCOUNT_KEYS,
+    DEMO_CUSTOMER_ACCOUNTS,
+    DEMO_QUICK_ACCESS_ACCOUNTS,
+    DEMO_RESTAURANT_ACCOUNTS,
+  } = await import('./demoAccounts.ts');
+
+  for (const key of DEMO_ACCOUNT_KEYS) {
+    assert.equal(demoLoginSchema.safeParse({ accountKey: key, rememberMe: true }).success, true);
+  }
+  assert.equal(demoLoginSchema.safeParse({ accountKey: 'SUPER_ADMIN' }).success, false);
+  assert.equal(demoLoginSchema.safeParse({ accountKey: '' }).success, false);
+
+  assert.equal(DEMO_RESTAURANT_ACCOUNTS.length, 3);
+  assert.deepEqual(
+    DEMO_RESTAURANT_ACCOUNTS.map((item) => item.accountKey),
+    ['START', 'PRO', 'PREMIUM'],
+  );
+  assert.deepEqual(
+    DEMO_RESTAURANT_ACCOUNTS.map((item) => item.priceLabel.replace(/\u00a0/g, ' ')),
+    ['3 000 Kz/mês', '5 000 Kz/mês', '10 000 Kz/mês'],
+  );
+  assert.equal(DEMO_CUSTOMER_ACCOUNTS.length, 1);
+  assert.equal(DEMO_CUSTOMER_ACCOUNTS[0]?.accountKey, 'CUSTOMER');
+  assert.equal(DEMO_QUICK_ACCESS_ACCOUNTS.length, 4);
+});
+

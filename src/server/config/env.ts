@@ -1,6 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import type { PrismaClient } from '@prisma/client';
 import { z } from 'zod';
+import { logServerWarn } from '../security/logger.ts';
 
 declare global {
   var _flowmenuJwtSecret: string | undefined;
@@ -116,10 +117,7 @@ export async function resolveJwtSecret(prisma?: PrismaClient): Promise<string> {
       })
       .catch((error: unknown) => {
         globalThis._flowmenuJwtSecretPromise = undefined;
-        console.warn(
-          '[FlowMenu JWT] Falha ao ler chave persistida no PostgreSQL:',
-          error instanceof Error ? error.message : 'ERROR',
-        );
+        logServerWarn('jwt_secret_resolve', error);
         return getJwtSecret();
       });
   }

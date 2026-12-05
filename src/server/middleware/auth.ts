@@ -4,6 +4,7 @@ import { ensureAuthSchemaOnce } from '../db/authSchemaSync.ts';
 import { getPrismaClient } from '../db/prisma.ts';
 import { isTokenRevokedPersisted, verifyAccessToken } from '../security/jwt.ts';
 import type { GlobalRoleValue } from '../security/jwt.ts';
+import { logServerError } from '../security/logger.ts';
 import type { AuthProviderType } from '../../types/auth.ts';
 import type { PlanTierId } from '../../shared/health.ts';
 import type { PlanEntitlements } from '../../shared/planFeatures.ts';
@@ -167,7 +168,7 @@ export async function requireAuth(
 
     next();
   } catch (error: unknown) {
-    console.error('[FlowMenu Auth] Erro ao validar utilizador:', error instanceof Error ? error.message : 'DB_ERROR');
+    logServerError('auth_middleware', error);
     res.status(503).json({
       error: 'DATABASE_UNAVAILABLE',
       message: 'Não foi possível verificar a sessão na base de dados PostgreSQL.',

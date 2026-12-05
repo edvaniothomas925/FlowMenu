@@ -4,6 +4,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowRight,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -23,6 +24,11 @@ import {
   postVerifyGoogleIdToken,
 } from '../services/api.ts';
 import { OFFLINE_PIN_REGEX } from '../services/offlineAuthVault.ts';
+import {
+  DEMO_CUSTOMER_ACCOUNTS,
+  DEMO_RESTAURANT_ACCOUNTS,
+} from '../shared/demoAccounts.ts';
+import type { DemoAccountKey } from '../shared/demoAccounts.ts';
 import { ANGOLA_CITIES_SUGGESTIONS } from '../shared/geo.ts';
 import { FREE_TRIAL_DAYS } from '../shared/health.ts';
 import {
@@ -84,6 +90,7 @@ export function AuthPage() {
     offlineFallbackRecommended,
     sessionSyncNotice,
     login,
+    loginDemo,
     register,
     loginWithGoogleResult,
     completeOnboarding,
@@ -133,6 +140,7 @@ export function AuthPage() {
 
   const [submitting, setSubmitting] = useState(false);
   const [googleBusy, setGoogleBusy] = useState(false);
+  const [demoBusyKey, setDemoBusyKey] = useState<DemoAccountKey | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const popupRef = useRef<Window | null>(null);
@@ -326,6 +334,24 @@ export function AuthPage() {
           ? err.message
           : 'Não foi possível iniciar a autenticação com Google.',
       );
+    }
+  }
+
+  async function handleDemoLogin(accountKey: DemoAccountKey): Promise<void> {
+    if (!isOnline || submitting || googleBusy || demoBusyKey !== null) return;
+    setErrorMessage(null);
+    setDemoBusyKey(accountKey);
+    try {
+      const loggedUser = await loginDemo({ accountKey, rememberMe });
+      navigate(resolveRedirectTarget(loggedUser, redirectParam), { replace: true });
+    } catch (err: unknown) {
+      setErrorMessage(
+        err instanceof ApiError
+          ? err.message
+          : 'Não foi possível iniciar a conta de demonstração.',
+      );
+    } finally {
+      setDemoBusyKey(null);
     }
   }
 
@@ -842,7 +868,18 @@ export function AuthPage() {
             </div>
           </div>
         ) : (
-          <div className="w-full max-w-md bg-white border border-[#DDE4E0] rounded-xl p-6 sm:p-8 space-y-6">
+          <div
+            className={
+              activeTab === 'login'
+                ? 'w-full max-w-4xl grid grid-cols-1 lg:grid-cols-12 gap-6 items-start'
+                : 'w-full max-w-md'
+            }
+          >
+            <div
+              className={`${
+                activeTab === 'login' ? 'lg:col-span-6' : 'w-full'
+              } bg-white border border-[#DDE4E0] rounded-xl p-6 sm:p-8 space-y-6`}
+            >
             <div className="space-y-1">
               <p className="text-xs font-medium text-[#556960]">FlowBusiness · Acesso Seguro</p>
               <h1 className="text-2xl font-bold text-[#0F1F18] tracking-tight">
@@ -923,7 +960,7 @@ export function AuthPage() {
                 role="tab"
                 aria-selected={activeTab === 'login'}
                 onClick={() => switchTab('login')}
-                className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                className={`min-h-[42px] sm:min-h-0 py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
                   activeTab === 'login'
                     ? 'bg-white text-[#0B3B2B] shadow-xs'
                     : 'text-[#475850] hover:text-[#0F1F18]'
@@ -936,7 +973,7 @@ export function AuthPage() {
                 role="tab"
                 aria-selected={activeTab === 'register'}
                 onClick={() => switchTab('register')}
-                className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                className={`min-h-[42px] sm:min-h-0 py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
                   activeTab === 'register'
                     ? 'bg-white text-[#0B3B2B] shadow-xs'
                     : 'text-[#475850] hover:text-[#0F1F18]'
@@ -951,7 +988,7 @@ export function AuthPage() {
                 <button
                   type="button"
                   onClick={() => setAccountType('customer')}
-                  className={`px-3 py-2 text-xs font-semibold rounded-lg border text-center cursor-pointer transition-colors ${
+                  className={`min-h-[44px] px-3 py-2 text-xs font-semibold rounded-lg border text-center cursor-pointer transition-colors ${
                     accountType === 'customer'
                       ? 'border-[#0B3B2B] bg-[#F0FDF4] text-[#0B3B2B]'
                       : 'border-[#DDE4E0] bg-white text-[#475850] hover:bg-[#F8FAF9]'
@@ -962,7 +999,7 @@ export function AuthPage() {
                 <button
                   type="button"
                   onClick={() => setAccountType('restaurant')}
-                  className={`px-3 py-2 text-xs font-semibold rounded-lg border text-center cursor-pointer transition-colors ${
+                  className={`min-h-[44px] px-3 py-2 text-xs font-semibold rounded-lg border text-center cursor-pointer transition-colors ${
                     accountType === 'restaurant'
                       ? 'border-[#0B3B2B] bg-[#F0FDF4] text-[#0B3B2B]'
                       : 'border-[#DDE4E0] bg-white text-[#475850] hover:bg-[#F8FAF9]'
@@ -1007,7 +1044,7 @@ export function AuthPage() {
                   type="button"
                   onClick={() => void handleGoogleLogin()}
                   disabled={googleBusy || submitting}
-                  className="w-full py-2.5 px-4 text-sm font-semibold text-[#0F1F18] bg-white hover:bg-[#F8FAF9] border border-[#DDE4E0] rounded-lg flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60 cursor-pointer"
+                  className="w-full min-h-[46px] py-2.5 px-4 text-sm font-semibold text-[#0F1F18] bg-white hover:bg-[#F8FAF9] border border-[#DDE4E0] rounded-xl flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60 cursor-pointer active:scale-[0.99]"
                 >
                   <GoogleIcon />
                   <span>{googleBusy ? 'A ligar ao Google...' : 'Continuar com Google'}</span>
@@ -1088,13 +1125,13 @@ export function AuthPage() {
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder={activeTab === 'login' ? '••••••••' : 'Mínimo 8 caracteres'}
-                    className="w-full pl-3.5 pr-10 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
+                    className="w-full min-h-[44px] pl-3.5 pr-12 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword((prev) => !prev)}
                     aria-label={showPassword ? 'Ocultar palavra-passe' : 'Mostrar palavra-passe'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#556960] hover:text-[#0F1F18] cursor-pointer"
+                    className="absolute right-0.5 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-[#556960] hover:text-[#0F1F18] cursor-pointer"
                   >
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -1141,8 +1178,8 @@ export function AuthPage() {
 
               <button
                 type="submit"
-                disabled={submitting || googleBusy}
-                className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+                disabled={submitting || googleBusy || demoBusyKey !== null}
+                className="w-full min-h-[46px] py-2.5 px-4 text-sm font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] disabled:opacity-60 rounded-xl transition-colors cursor-pointer active:scale-[0.99]"
               >
                 {submitting
                   ? 'A processar...'
@@ -1153,6 +1190,118 @@ export function AuthPage() {
                       : 'Criar Super Admin'}
               </button>
             </form>
+            </div>
+
+            {activeTab === 'login' && (
+              <section
+                aria-labelledby="demo-quick-access-heading"
+                data-testid="demo-quick-access-panel"
+                className="lg:col-span-6 bg-white border border-[#DDE4E0] rounded-xl p-6 sm:p-8 space-y-5"
+              >
+                <div className="space-y-1">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[#556960]">
+                    Modo Demonstração
+                  </p>
+                  <h2
+                    id="demo-quick-access-heading"
+                    className="text-lg font-bold text-[#0F1F18] tracking-tight"
+                  >
+                    Acesso rápido por perfil
+                  </h2>
+                  <p className="text-xs text-[#556960] leading-relaxed">
+                    Entre com um clique para mostrar cada plano de restaurante ou testar a experiência completa do cliente.
+                  </p>
+                </div>
+
+                <div className="space-y-2.5">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[#556960]">
+                    Restaurantes por plano
+                  </p>
+                  <div className="space-y-2">
+                    {DEMO_RESTAURANT_ACCOUNTS.map((entry) => {
+                      const isBusy = demoBusyKey === entry.accountKey;
+                      return (
+                        <button
+                          key={entry.accountKey}
+                          type="button"
+                          onClick={() => void handleDemoLogin(entry.accountKey)}
+                          disabled={!isOnline || submitting || googleBusy || demoBusyKey !== null}
+                          data-testid={`demo-login-${entry.accountKey.toLowerCase()}`}
+                          className="w-full text-left px-4 py-3 rounded-xl border border-[#DDE4E0] bg-white hover:border-[#0B3B2B] hover:bg-[#F8FAF9] disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center gap-1.5 text-xs font-semibold">
+                              <span className="text-[#0B3B2B]">{entry.planLabel}</span>
+                              <span className="text-[#8FA097]" aria-hidden="true">
+                                ·
+                              </span>
+                              <span className="text-[#556960]">{entry.priceLabel}</span>
+                            </div>
+                            <p className="text-sm font-bold text-[#0F1F18] truncate">
+                              {entry.title}
+                            </p>
+                            <p className="text-xs text-[#556960] leading-snug">
+                              {entry.summary}
+                            </p>
+                          </div>
+                          <span className="shrink-0 inline-flex items-center gap-1 text-xs font-semibold text-[#0B3B2B] whitespace-nowrap">
+                            <span>{isBusy ? 'A entrar...' : 'Entrar'}</span>
+                            <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="pt-4 border-t border-[#EEF2F0] space-y-2.5">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[#556960]">
+                    Experiência do cliente
+                  </p>
+                  <div className="space-y-2">
+                    {DEMO_CUSTOMER_ACCOUNTS.map((entry) => {
+                      const isBusy = demoBusyKey === entry.accountKey;
+                      return (
+                        <button
+                          key={entry.accountKey}
+                          type="button"
+                          onClick={() => void handleDemoLogin(entry.accountKey)}
+                          disabled={!isOnline || submitting || googleBusy || demoBusyKey !== null}
+                          data-testid={`demo-login-${entry.accountKey.toLowerCase()}`}
+                          className="w-full text-left px-4 py-3 rounded-xl border border-[#DDE4E0] bg-white hover:border-[#0B3B2B] hover:bg-[#F8FAF9] disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center gap-1.5 text-xs font-semibold">
+                              <span className="text-[#0B3B2B]">{entry.planLabel}</span>
+                              <span className="text-[#8FA097]" aria-hidden="true">
+                                ·
+                              </span>
+                              <span className="text-[#556960]">{entry.priceLabel}</span>
+                            </div>
+                            <p className="text-sm font-bold text-[#0F1F18] truncate">
+                              {entry.title}
+                            </p>
+                            <p className="text-xs text-[#556960] leading-snug">
+                              {entry.summary}
+                            </p>
+                          </div>
+                          <span className="shrink-0 inline-flex items-center gap-1 text-xs font-semibold text-[#0B3B2B] whitespace-nowrap">
+                            <span>{isBusy ? 'A entrar...' : 'Entrar'}</span>
+                            <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {!isOnline && (
+                  <p className="text-[11px] text-[#92400E] leading-relaxed">
+                    Ligue-se à internet para iniciar uma conta de demonstração pela primeira vez neste dispositivo.
+                  </p>
+                )}
+              </section>
+            )}
           </div>
         )}
       </main>

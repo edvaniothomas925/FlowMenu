@@ -1,26 +1,35 @@
-import type { PrismaClient } from '@prisma/client';
+import type { PlanTier, PrismaClient } from '@prisma/client';
+import { DEMO_ACCOUNT_EMAILS } from '../../shared/demoAccounts.ts';
+import { ensureAuthSchemaOnce } from './authSchemaSync.ts';
+import { ensureCustomerExperienceSchemaOnce } from './customerSchemaSync.ts';
 import { hashPassword } from '../security/password.ts';
+import { logServerWarn } from '../security/logger.ts';
 
 export const DEMO_PLAN_ACCOUNTS = [
   {
     plan: 'START' as const,
-    email: 'demo.cafebaia@flowmenu.ao',
+    email: DEMO_ACCOUNT_EMAILS.START,
     restaurantSlug: 'cafe-baia-marginal',
     restaurantName: 'Café Baía da Marginal',
   },
   {
     plan: 'PRO' as const,
-    email: 'demo.kwanzagrill@flowmenu.ao',
+    email: DEMO_ACCOUNT_EMAILS.PRO,
     restaurantSlug: 'kwanza-grill-sabores',
     restaurantName: 'Kwanza Grill & Sabores',
   },
   {
     plan: 'PREMIUM' as const,
-    email: 'demo.palaciodomar@flowmenu.ao',
+    email: DEMO_ACCOUNT_EMAILS.PREMIUM,
     restaurantSlug: 'palacio-do-mar',
     restaurantName: 'Palácio do Mar — Ilha',
   },
 ] as const;
+
+export const DEMO_CUSTOMER_ACCOUNT = {
+  email: DEMO_ACCOUNT_EMAILS.CUSTOMER,
+  name: 'Mateus Domingos',
+} as const;
 
 let demoSeedPromise: Promise<void> | null = null;
 
@@ -28,14 +37,157 @@ function addDays(base: Date, days: number): Date {
   return new Date(base.getTime() + days * 24 * 60 * 60 * 1000);
 }
 
+function daysAgo(base: Date, days: number): Date {
+  return new Date(base.getTime() - days * 24 * 60 * 60 * 1000);
+}
+
+function minutesAgo(base: Date, mins: number): Date {
+  return new Date(base.getTime() - mins * 60 * 1000);
+}
+
+async function attachAdminAndEnsureActiveDemoPlan(
+  prisma: PrismaClient,
+  params: {
+    restaurantSlug: string;
+    adminEmail: string;
+    adminName: string;
+    adminPhone: string;
+    adminPassword: string;
+    plan: PlanTier;
+    setupFeeKz: string;
+    monthlyFeeKz: string;
+    now: Date;
+    expiresAt: Date;
+  },
+): Promise<boolean> {
+  const existingRestaurant = await prisma.restaurant.findUnique({
+    where: { slug: params.restaurantSlug },
+    select: {
+      id: true,
+      status: true,
+      subscriptions: {
+        orderBy: { createdAt: 'desc' },
+        take: 1,
+        select: {
+          id: true,
+          plan: true,
+          status: true,
+          setupFeeKz: true,
+          monthlyFeeKz: true,
+          expiresAt: true,
+        },
+      },
+    },
+  });
+
+  if (!existingRestaurant) {
+    return false;
+  }
+
+  let user = await prisma.user.findUnique({
+    where: { email: params.adminEmail },
+    select: { id: true },
+  });
+
+  if (!user) {
+    const passwordHash = await hashPassword(params.adminPassword);
+    user = await prisma.user.create({
+      data: {
+        name: params.adminName,
+        email: params.adminEmail,
+        phone: params.adminPhone,
+        passwordHash,
+        authProvider: 'LOCAL',
+        onboardingCompleted: true,
+        globalRole: 'USER',
+        isActive: true,
+      },
+      select: { id: true },
+    });
+  }
+
+  await prisma.membership.upsert({
+    where: {
+      userId_restaurantId: {
+        userId: user.id,
+        restaurantId: existingRestaurant.id,
+      },
+    },
+    update: {
+      role: 'RESTAURANT_ADMIN',
+      canManageOrders: true,
+      canManageAvailability: true,
+    },
+    create: {
+      userId: user.id,
+      restaurantId: existingRestaurant.id,
+      role: 'RESTAURANT_ADMIN',
+      canManageOrders: true,
+      canManageAvailability: true,
+    },
+  });
+
+  if (existingRestaurant.status !== 'ACTIVE') {
+    await prisma.restaurant.update({
+      where: { id: existingRestaurant.id },
+      data: { status: 'ACTIVE' },
+    });
+  }
+
+  const latestSub = existingRestaurant.subscriptions[0];
+  const needsFreshDemoSub =
+    !latestSub ||
+    latestSub.plan !== params.plan ||
+    latestSub.status !== 'ACTIVE' ||
+    Number(latestSub.setupFeeKz) !== Number(params.setupFeeKz) ||
+    Number(latestSub.monthlyFeeKz) !== Number(params.monthlyFeeKz) ||
+    (latestSub.expiresAt !== null && latestSub.expiresAt.getTime() < params.now.getTime());
+
+  if (needsFreshDemoSub) {
+    if (latestSub) {
+      await prisma.subscription.update({
+        where: { id: latestSub.id },
+        data: {
+          plan: params.plan,
+          status: 'ACTIVE',
+          setupFeeKz: params.setupFeeKz,
+          monthlyFeeKz: params.monthlyFeeKz,
+          expiresAt: params.expiresAt,
+        },
+      });
+    } else {
+      await prisma.subscription.create({
+        data: {
+          restaurantId: existingRestaurant.id,
+          plan: params.plan,
+          status: 'ACTIVE',
+          billingCycle: 'MONTHLY',
+          setupFeeKz: params.setupFeeKz,
+          monthlyFeeKz: params.monthlyFeeKz,
+          startsAt: params.now,
+          expiresAt: params.expiresAt,
+          notes: `Conta demo Plano ${params.plan} (FlowMenu).`,
+        },
+      });
+    }
+  }
+
+  return true;
+}
+
 async function runDemoPlanSeed(prisma: PrismaClient): Promise<void> {
+  await ensureAuthSchemaOnce(prisma);
+  await ensureCustomerExperienceSchemaOnce(prisma);
+
   const existingUsers = await prisma.user.findMany({
     where: {
       email: {
         in: [
-          'demo.cafebaia@flowmenu.ao',
-          'demo.palaciodomar@flowmenu.ao',
+          DEMO_ACCOUNT_EMAILS.START,
+          DEMO_ACCOUNT_EMAILS.PRO,
+          DEMO_ACCOUNT_EMAILS.PREMIUM,
           'staff.palaciodomar@flowmenu.ao',
+          DEMO_ACCOUNT_EMAILS.CUSTOMER,
         ],
       },
     },
@@ -47,13 +199,20 @@ async function runDemoPlanSeed(prisma: PrismaClient): Promise<void> {
   const expiresAt = addDays(now, 30);
 
   // 1. Plano START — Café Baía da Marginal
-  if (!existingEmails.has('demo.cafebaia@flowmenu.ao')) {
-    const startSlugTaken = await prisma.restaurant.findUnique({
-      where: { slug: 'cafe-baia-marginal' },
-      select: { id: true },
-    });
+  const startAttachedOrExists = await attachAdminAndEnsureActiveDemoPlan(prisma, {
+    restaurantSlug: 'cafe-baia-marginal',
+    adminEmail: DEMO_ACCOUNT_EMAILS.START,
+    adminName: 'Inês Domingos',
+    adminPhone: '+244924112233',
+    adminPassword: 'BaiaDemo2026!',
+    plan: 'START',
+    setupFeeKz: '15000.00',
+    monthlyFeeKz: '3000.00',
+    now,
+    expiresAt,
+  });
 
-    if (!startSlugTaken) {
+  if (!startAttachedOrExists && !existingEmails.has(DEMO_ACCOUNT_EMAILS.START)) {
       const startPasswordHash = await hashPassword('BaiaDemo2026!');
 
       await prisma.$transaction(async (tx) => {
@@ -288,19 +447,293 @@ async function runDemoPlanSeed(prisma: PrismaClient): Promise<void> {
           ],
         });
       });
-
-      console.log('[FlowMenu Demo] Conta Plano START criada: demo.cafebaia@flowmenu.ao');
-    }
   }
 
-  // 2. Plano PREMIUM — Palácio do Mar — Ilha
-  if (!existingEmails.has('demo.palaciodomar@flowmenu.ao')) {
-    const premiumSlugTaken = await prisma.restaurant.findUnique({
-      where: { slug: 'palacio-do-mar' },
-      select: { id: true },
-    });
+  // 2. Plano PRO — Kwanza Grill & Sabores
+  const proAttachedOrExists = await attachAdminAndEnsureActiveDemoPlan(prisma, {
+    restaurantSlug: 'kwanza-grill-sabores',
+    adminEmail: DEMO_ACCOUNT_EMAILS.PRO,
+    adminName: 'Helder Baptista',
+    adminPhone: '+244923456789',
+    adminPassword: 'KwanzaDemo2026!',
+    plan: 'PRO',
+    setupFeeKz: '30000.00',
+    monthlyFeeKz: '5000.00',
+    now,
+    expiresAt,
+  });
 
-    if (!premiumSlugTaken) {
+  if (!proAttachedOrExists && !existingEmails.has(DEMO_ACCOUNT_EMAILS.PRO)) {
+    const proPasswordHash = await hashPassword('KwanzaDemo2026!');
+
+    await prisma.$transaction(async (tx) => {
+      const owner = await tx.user.create({
+        data: {
+          name: 'Helder Baptista',
+          email: DEMO_ACCOUNT_EMAILS.PRO,
+          phone: '+244923456789',
+          passwordHash: proPasswordHash,
+          authProvider: 'LOCAL',
+          onboardingCompleted: true,
+          globalRole: 'USER',
+          isActive: true,
+        },
+      });
+
+      const restaurant = await tx.restaurant.create({
+        data: {
+          name: 'Kwanza Grill & Sabores',
+          slug: 'kwanza-grill-sabores',
+          description:
+            'Grelhados no carvão, cozinha tradicional angolana e sumos naturais em Talatona. Pedidos rápidos na mesa, retirada ao balcão ou entrega em Luanda.',
+          logoUrl: '/demo/kwanza-grill-logo.jpg',
+          coverUrl: '/demo/kwanza-grill-cover.jpg',
+          status: 'ACTIVE',
+        },
+      });
+
+      await tx.membership.create({
+        data: {
+          userId: owner.id,
+          restaurantId: restaurant.id,
+          role: 'RESTAURANT_ADMIN',
+          canManageOrders: true,
+          canManageAvailability: true,
+        },
+      });
+
+      await tx.theme.create({
+        data: {
+          restaurantId: restaurant.id,
+          primaryColor: '#0B3B2B',
+          accentColor: '#D97706',
+          surfaceColor: '#FFFFFF',
+          fontPreset: 'jakarta',
+          showCoverImage: true,
+        },
+      });
+
+      await tx.restaurantSettings.create({
+        data: {
+          restaurantId: restaurant.id,
+          whatsappNumber: '+244923456789',
+          phone: '+244923456789',
+          address: 'Av. Samora Machel, Belas Business Park, Loja 4',
+          neighborhood: 'Talatona',
+          city: 'Luanda',
+          latitude: -8.9186,
+          longitude: 13.1892,
+          openingHours: 'Seg–Dom · 11:00–23:00',
+          estimatedPrepMinutes: 25,
+          deliveryFeeKz: '1500.00',
+          isOpenNow: true,
+          acceptsDelivery: true,
+          currencyCode: 'AOA',
+          loyaltyEnabled: false,
+          paymentBankName: 'Banco BAI',
+          paymentIban: 'AO06004000001234567890123',
+          paymentAccountHolder: 'Kwanza Grill & Sabores Lda',
+          paymentExpressPhone: '+244923456789',
+        },
+      });
+
+      const subscription = await tx.subscription.create({
+        data: {
+          restaurantId: restaurant.id,
+          plan: 'PRO',
+          status: 'ACTIVE',
+          billingCycle: 'MONTHLY',
+          setupFeeKz: '30000.00',
+          monthlyFeeKz: '5000.00',
+          startsAt: now,
+          expiresAt,
+          notes: 'Conta demo Plano Pro (FlowMenu).',
+        },
+      });
+
+      await tx.payment.create({
+        data: {
+          restaurantId: restaurant.id,
+          subscriptionId: subscription.id,
+          amountKz: '5000.00',
+          method: 'MULTICAIXA_EXPRESS',
+          reference: 'DEMO-PRO-2026',
+          notes: 'Activação demonstração Plano Pro',
+          paidAt: now,
+        },
+      });
+
+      const menu = await tx.menu.create({
+        data: {
+          restaurantId: restaurant.id,
+          title: 'Cardápio Principal',
+          isPublished: true,
+          publishedAt: now,
+        },
+      });
+
+      const catEntradas = await tx.category.create({
+        data: {
+          restaurantId: restaurant.id,
+          menuId: menu.id,
+          name: 'Entradas & Petiscos',
+          description: 'Para abrir o apetite antes do prato principal.',
+          sortOrder: 0,
+          isActive: true,
+        },
+      });
+
+      const catGrelhados = await tx.category.create({
+        data: {
+          restaurantId: restaurant.id,
+          menuId: menu.id,
+          name: 'Grelhados na Brasa',
+          description: 'Carnes grelhadas no carvão com acompanhamentos angolanos.',
+          sortOrder: 1,
+          isActive: true,
+        },
+      });
+
+      const catTradicional = await tx.category.create({
+        data: {
+          restaurantId: restaurant.id,
+          menuId: menu.id,
+          name: 'Cozinha Tradicional',
+          description: 'Pratos clássicos preparados diariamente.',
+          sortOrder: 2,
+          isActive: true,
+        },
+      });
+
+      const prodChoco = await tx.product.create({
+        data: {
+          restaurantId: restaurant.id,
+          categoryId: catEntradas.id,
+          name: 'Choco Frito à Casa',
+          description: 'Tiras de choco crocantes com limão e molho tártaro.',
+          priceKz: '4500.00',
+          imageUrl: '/demo/sumo-mucua-choco.jpg',
+          isAvailable: true,
+          isFeatured: false,
+          sortOrder: 0,
+        },
+      });
+
+      const prodEspetada = await tx.product.create({
+        data: {
+          restaurantId: restaurant.id,
+          categoryId: catGrelhados.id,
+          name: 'Espetada Mista na Brasa',
+          description:
+            'Carne de vaca e frango grelhados com mandioca frita, arroz branco e salada.',
+          priceKz: '8500.00',
+          promoPriceKz: '7200.00',
+          promoLabel: 'Promo do Dia',
+          imageUrl: '/demo/espetada-brasa.jpg',
+          optionsJson: [
+            {
+              id: 'opt-ponto-espetada',
+              name: 'Ponto da carne',
+              required: true,
+              maxSelect: 1,
+              choices: [
+                { id: 'c-mal', name: 'Mal passada', priceDeltaKz: 0 },
+                { id: 'c-ponto', name: 'No ponto', priceDeltaKz: 0 },
+                { id: 'c-bem', name: 'Bem passada', priceDeltaKz: 0 },
+              ],
+            },
+          ],
+          isAvailable: true,
+          isFeatured: true,
+          sortOrder: 0,
+        },
+      });
+
+      await tx.product.create({
+        data: {
+          restaurantId: restaurant.id,
+          categoryId: catTradicional.id,
+          name: 'Muamba de Galinha com Funge',
+          description: 'Receita tradicional em óleo de palma com quiabos e funge de bombó.',
+          priceKz: '6800.00',
+          imageUrl: '/demo/muamba-galinha.jpg',
+          isAvailable: true,
+          isFeatured: true,
+          sortOrder: 0,
+        },
+      });
+
+      await tx.order.create({
+        data: {
+          restaurantId: restaurant.id,
+          orderNumber: 'KG-2015',
+          customerName: 'Paulo Kambundo',
+          customerPhone: '+244922110099',
+          deliveryAddress: 'Talatona, Condomínio Mirantes, Bloco B',
+          fulfillmentType: 'ENTREGA',
+          deliveryFeeKz: '1500.00',
+          totalKz: '8700.00',
+          status: 'PENDING',
+          sentViaWhatsapp: true,
+          createdAt: minutesAgo(now, 8),
+          items: {
+            create: [
+              {
+                productId: prodEspetada.id,
+                productName: prodEspetada.name,
+                selectedOptionsSummary: 'Ponto da carne: No ponto',
+                unitPriceKz: '7200.00',
+                quantity: 1,
+                subtotalKz: '7200.00',
+              },
+            ],
+          },
+        },
+      });
+
+      await tx.order.create({
+        data: {
+          restaurantId: restaurant.id,
+          orderNumber: 'KG-2014',
+          customerName: 'Teresa Magalhães',
+          customerPhone: '+244923776655',
+          fulfillmentType: 'RETIRADA',
+          deliveryFeeKz: '0.00',
+          totalKz: '4500.00',
+          status: 'COMPLETED',
+          sentViaWhatsapp: true,
+          createdAt: minutesAgo(now, 52),
+          items: {
+            create: [
+              {
+                productId: prodChoco.id,
+                productName: prodChoco.name,
+                unitPriceKz: '4500.00',
+                quantity: 1,
+                subtotalKz: '4500.00',
+              },
+            ],
+          },
+        },
+      });
+    });
+  }
+
+  // 3. Plano PREMIUM — Palácio do Mar — Ilha
+  const premiumAttachedOrExists = await attachAdminAndEnsureActiveDemoPlan(prisma, {
+    restaurantSlug: 'palacio-do-mar',
+    adminEmail: DEMO_ACCOUNT_EMAILS.PREMIUM,
+    adminName: 'Carlos Sebastião',
+    adminPhone: '+244925334455',
+    adminPassword: 'PalacioDemo2026!',
+    plan: 'PREMIUM',
+    setupFeeKz: '50000.00',
+    monthlyFeeKz: '10000.00',
+    now,
+    expiresAt,
+  });
+
+  if (!premiumAttachedOrExists && !existingEmails.has(DEMO_ACCOUNT_EMAILS.PREMIUM)) {
       const adminPasswordHash = await hashPassword('PalacioDemo2026!');
       const staffPasswordHash = await hashPassword('PalacioStaff2026!');
 
@@ -791,11 +1224,264 @@ async function runDemoPlanSeed(prisma: PrismaClient): Promise<void> {
           },
         });
       });
+  }
 
-      console.log(
-        '[FlowMenu Demo] Conta Plano PREMIUM criada: demo.palaciodomar@flowmenu.ao (+ staff.palaciodomar@flowmenu.ao)',
-      );
-    }
+  // 4. Conta de Cliente de Demonstração — Mateus Domingos
+  if (!existingEmails.has(DEMO_ACCOUNT_EMAILS.CUSTOMER)) {
+    const [customerPasswordHash, customerPinHash, palacio, kwanza] = await Promise.all([
+      hashPassword('ClienteDemo2026!'),
+      hashPassword('2468'),
+      prisma.restaurant.findUnique({
+        where: { slug: 'palacio-do-mar' },
+        select: {
+          id: true,
+          name: true,
+          products: {
+            where: { isAvailable: true },
+            orderBy: { sortOrder: 'asc' },
+            take: 4,
+            select: {
+              id: true,
+              name: true,
+              priceKz: true,
+              promoPriceKz: true,
+            },
+          },
+        },
+      }),
+      prisma.restaurant.findUnique({
+        where: { slug: 'kwanza-grill-sabores' },
+        select: {
+          id: true,
+          name: true,
+          products: {
+            where: { isAvailable: true },
+            orderBy: { sortOrder: 'asc' },
+            take: 2,
+            select: {
+              id: true,
+              name: true,
+              priceKz: true,
+              promoPriceKz: true,
+            },
+          },
+        },
+      }),
+    ]);
+
+    await prisma.$transaction(async (tx) => {
+      const customer = await tx.user.create({
+        data: {
+          name: DEMO_CUSTOMER_ACCOUNT.name,
+          email: DEMO_ACCOUNT_EMAILS.CUSTOMER,
+          phone: '+244923445566',
+          passwordHash: customerPasswordHash,
+          pinHash: customerPinHash,
+          authProvider: 'LOCAL',
+          onboardingCompleted: true,
+          globalRole: 'USER',
+          isActive: true,
+          defaultFulfillment: 'ENTREGA',
+          defaultPaymentMethod: 'MULTICAIXA_EXPRESS',
+          defaultOrderNotes: 'Ligar ao chegar ao portão principal.',
+        },
+      });
+
+      await tx.customerAddress.createMany({
+        data: [
+          {
+            userId: customer.id,
+            label: 'Casa · Talatona',
+            addressLine: 'Condomínio Jardim de Rosas, Vivenda 14, Talatona',
+            referencePoint: 'Portão verde após a farmácia',
+            latitude: -8.9182,
+            longitude: 13.1924,
+            isDefault: true,
+          },
+          {
+            userId: customer.id,
+            label: 'Escritório · Ingombota',
+            addressLine: 'Rua Rainha Ginga n.º 82, 4.º andar, Ingombota',
+            referencePoint: 'Edifício junto ao Largo do Kinaxixi',
+            latitude: -8.8147,
+            longitude: 13.2358,
+            isDefault: false,
+          },
+        ],
+      });
+
+      if (palacio) {
+        await tx.favoriteRestaurant.create({
+          data: {
+            userId: customer.id,
+            restaurantId: palacio.id,
+          },
+        });
+
+        await tx.loyaltyCard.create({
+          data: {
+            userId: customer.id,
+            restaurantId: palacio.id,
+            stampsCount: 4,
+            redeemedCount: 1,
+            lastStampAt: daysAgo(now, 3),
+          },
+        });
+
+        const primaryProduct = palacio.products[0];
+        const secondaryProduct = palacio.products[1] ?? palacio.products[0];
+
+        if (primaryProduct) {
+          await tx.favoriteProduct.create({
+            data: {
+              userId: customer.id,
+              restaurantId: palacio.id,
+              productId: primaryProduct.id,
+            },
+          });
+
+          const unitPrice = Number(primaryProduct.promoPriceKz ?? primaryProduct.priceKz);
+          const deliveryFee = 2500;
+          const activeOrder = await tx.order.create({
+            data: {
+              restaurantId: palacio.id,
+              customerUserId: customer.id,
+              orderNumber: 'PM-DEMO-208',
+              customerName: DEMO_CUSTOMER_ACCOUNT.name,
+              customerPhone: '+244923445566',
+              deliveryAddress: 'Condomínio Jardim de Rosas, Vivenda 14, Talatona',
+              fulfillmentType: 'ENTREGA',
+              deliveryFeeKz: deliveryFee.toFixed(2),
+              notes: 'Ligar ao chegar ao portão principal.',
+              totalKz: (unitPrice + deliveryFee).toFixed(2),
+              status: 'PREPARING',
+              sentViaWhatsapp: true,
+              createdAt: minutesAgo(now, 12),
+              items: {
+                create: [
+                  {
+                    productId: primaryProduct.id,
+                    productName: primaryProduct.name,
+                    unitPriceKz: unitPrice.toFixed(2),
+                    quantity: 1,
+                    subtotalKz: unitPrice.toFixed(2),
+                  },
+                ],
+              },
+            },
+          });
+
+          await tx.orderNotification.create({
+            data: {
+              userId: customer.id,
+              orderId: activeOrder.id,
+              restaurantId: palacio.id,
+              status: 'PREPARING',
+              title: 'Pedido PM-DEMO-208 em preparação',
+              message: `${palacio.name} já está a preparar o seu pedido.`,
+              isRead: false,
+            },
+          });
+        }
+
+        if (secondaryProduct) {
+          const unitPrice = Number(secondaryProduct.promoPriceKz ?? secondaryProduct.priceKz);
+          const completedOrder = await tx.order.create({
+            data: {
+              restaurantId: palacio.id,
+              customerUserId: customer.id,
+              orderNumber: 'PM-DEMO-194',
+              customerName: DEMO_CUSTOMER_ACCOUNT.name,
+              customerPhone: '+244923445566',
+              tableLabel: '07',
+              fulfillmentType: 'MESA',
+              deliveryFeeKz: '0.00',
+              totalKz: unitPrice.toFixed(2),
+              status: 'COMPLETED',
+              sentViaWhatsapp: true,
+              loyaltyAwarded: true,
+              createdAt: daysAgo(now, 3),
+              items: {
+                create: [
+                  {
+                    productId: secondaryProduct.id,
+                    productName: secondaryProduct.name,
+                    unitPriceKz: unitPrice.toFixed(2),
+                    quantity: 1,
+                    subtotalKz: unitPrice.toFixed(2),
+                  },
+                ],
+              },
+            },
+          });
+
+          await tx.review.create({
+            data: {
+              orderId: completedOrder.id,
+              userId: customer.id,
+              restaurantId: palacio.id,
+              rating: 5,
+              tag: 'Sabor excelente',
+              comment: 'Marisco fresco, atendimento rápido à mesa e óptimo ambiente.',
+            },
+          });
+        }
+      }
+
+      if (kwanza) {
+        await tx.favoriteRestaurant.create({
+          data: {
+            userId: customer.id,
+            restaurantId: kwanza.id,
+          },
+        });
+
+        const kwanzaProduct = kwanza.products[0];
+        if (kwanzaProduct) {
+          const unitPrice = Number(kwanzaProduct.promoPriceKz ?? kwanzaProduct.priceKz);
+          await tx.order.create({
+            data: {
+              restaurantId: kwanza.id,
+              customerUserId: customer.id,
+              orderNumber: 'KG-DEMO-112',
+              customerName: DEMO_CUSTOMER_ACCOUNT.name,
+              customerPhone: '+244923445566',
+              fulfillmentType: 'RETIRADA',
+              deliveryFeeKz: '0.00',
+              totalKz: (unitPrice * 2).toFixed(2),
+              status: 'COMPLETED',
+              sentViaWhatsapp: true,
+              createdAt: daysAgo(now, 1),
+              items: {
+                create: [
+                  {
+                    productId: kwanzaProduct.id,
+                    productName: kwanzaProduct.name,
+                    unitPriceKz: unitPrice.toFixed(2),
+                    quantity: 2,
+                    subtotalKz: (unitPrice * 2).toFixed(2),
+                  },
+                ],
+              },
+            },
+          });
+        }
+      }
+
+      await tx.systemNotification.create({
+        data: {
+          userId: customer.id,
+          restaurantId: palacio?.id ?? null,
+          category: 'LOYALTY_REWARD',
+          audience: 'CUSTOMER',
+          title: 'Faltam apenas 2 carimbos no Palácio do Mar',
+          message:
+            'Complete 6 carimbos no cartão de fidelidade para desbloquear Sobremesa da Casa ou Jarro de Sangria.',
+          actionPath: '/meus-pedidos',
+          isRead: false,
+        },
+      });
+    });
   }
 }
 
@@ -803,10 +1489,7 @@ export function ensureDemoPlanAccounts(prisma: PrismaClient): Promise<void> {
   if (!demoSeedPromise) {
     demoSeedPromise = runDemoPlanSeed(prisma).catch((err: unknown) => {
       demoSeedPromise = null;
-      console.warn(
-        '[FlowMenu Demo] Não foi possível verificar/criar contas de exemplo:',
-        err instanceof Error ? err.message : 'erro desconhecido',
-      );
+      logServerWarn('demo_seed', err);
     });
   }
   return demoSeedPromise;

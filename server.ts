@@ -10,6 +10,7 @@ import { createApiApp } from './src/server/app.ts';
 import { parseServerEnv } from './src/server/config/env.ts';
 import { getPrismaClient } from './src/server/db/prisma.ts';
 import { ensureDemoPlanAccounts } from './src/server/db/seedDemoPlans.ts';
+import { logServerError, logServerWarn } from './src/server/security/logger.ts';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
@@ -25,9 +26,11 @@ async function syncPrismaMigrations(): Promise<void> {
       cwd: __dirname,
       timeout: 25000,
     });
-    console.log('[FlowMenu] Migrações Prisma verificadas no PostgreSQL.');
   } catch {
-    console.warn('[FlowMenu] Migrações Prisma pendentes; verifique DATABASE_URL ou execute npm run db:migrate.');
+    logServerWarn(
+      'prisma_migrations',
+      'Migrações Prisma pendentes; verifique DATABASE_URL ou execute npm run db:migrate.',
+    );
   }
 }
 
@@ -86,6 +89,6 @@ async function startServer(): Promise<void> {
 }
 
 startServer().catch((error: unknown) => {
-  console.error('[FlowMenu] Falha ao iniciar servidor:', error);
+  logServerError('server_startup', error);
   process.exit(1);
 });

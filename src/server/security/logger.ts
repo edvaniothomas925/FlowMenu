@@ -1,7 +1,45 @@
 import { randomUUID } from 'node:crypto';
 
+export type ServerLogLevel = 'silent' | 'error' | 'warn' | 'info' | 'debug';
+
+const LOG_LEVEL_PRIORITY: Record<ServerLogLevel, number> = {
+  silent: 0,
+  error: 1,
+  warn: 2,
+  info: 3,
+  debug: 4,
+};
+
 const SENSITIVE_KEY_PATTERN =
-  /(password|passcode|pinhash|pin_hash|^pin$|token|authorization|cookie|secret|apikey|api_key|database_url|databaseurl|iban|proofurl|proof_url)/i;
+  /(password|passcode|pinhash|pin_hash|^pin$|token|authorization|cookie|secret|apikey|api_key|database_url|databaseurl|direct_url|directurl|iban|proofurl|proof_url|email|phone|whatsapp|multicaixa|address|referencepoint|reference_point|jwt|session|jti|credential|privatekey|private_key|clientsecret|client_secret|nif|bi|otp|verificationcode|verification_code|signature|salt|hash|^ip$)/i;
+
+export function resolveServerLogLevel(
+  rawEnv: Record<string, string | undefined> = process.env,
+): ServerLogLevel {
+  if (rawEnv.NODE_ENV === 'test') {
+    return 'silent';
+  }
+  const configured = (rawEnv.FLOWMENU_LOG_LEVEL ?? rawEnv.LOG_LEVEL ?? '').trim().toLowerCase();
+  if (
+    configured === 'silent' ||
+    configured === 'error' ||
+    configured === 'warn' ||
+    configured === 'info' ||
+    configured === 'debug'
+  ) {
+    return configured;
+  }
+  // Por omissão, emitir apenas avisos e erros (evita inundação de logs em pedidos 2xx/3xx).
+  return 'warn';
+}
+
+export function shouldLogAtLevel(
+  target: Exclude<ServerLogLevel, 'silent' | 'debug'>,
+  rawEnv: Record<string, string | undefined> = process.env,
+): boolean {
+  const active = resolveServerLogLevel(rawEnv);
+  return LOG_LEVEL_PRIORITY[active] >= LOG_LEVEL_PRIORITY[target];
+}
 
 export function resolveRequestId(rawHeader: string | string[] | undefined): string {
   const candidate = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
@@ -13,17 +51,45 @@ export function resolveRequestId(rawHeader: string | string[] | undefined): stri
 }
 
 export function sanitizeLogMessage(raw: unknown): string {
-  const message = raw instanceof Error ? raw.message : typeof raw === 'string' ? raw : 'UNKNOWN_ERROR';
+  const message =
+    raw instanceof Error ? raw.message : typeof raw === 'string' ? raw : 'UNKNOWN_ERROR';
+
   return message
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[\x00-\x1f\x7f]/g, '')
     .replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, 'postgresql://[REDACTED]')
-    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+    .replace(/(?:mysql|mariadb|mongodb(?:\+srv)?|redis(?:s)?):\/\/[^\s'"]+/gi, 'db://[REDACTED]')
+    .replace(/(https?:\/\/)[^/\s:@]+:[^/\s@]+@/gi, '$1[CREDENTIALS_REDACTED]@')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[JWT_REDACTED]')
+    .replace(
+      /([?&](?:token|access_token|refresh_token|id_token|secret|password|pin|key|api_key|apikey|signature|sig|code)=)[^&\s'"]+/gi,
+      '$1[REDACTED]',
+    )
+    .replace(
+      /(\b(?:password|passcode|pin_hash|pinHash|pin|jwt_secret|secret|token|authorization|cookie|api_key|apiKey|client_secret|database_url|direct_url|iban)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
+      '$1[REDACTED]',
+    )
+    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[EMAIL_REDACTED]')
+    .replace(/\bAO\d{2}[A-Z0-9]{15,25}\b/gi, '[IBAN_REDACTED]')
+    .replace(/(?<!\w)\+244[\s.-]?\d{3}[\s.-]?\d{3}[\s.-]?\d{3}\b/g, '[PHONE_REDACTED]')
+    .trim()
     .slice(0, 320);
 }
 
 export function redactSensitiveData(value: unknown, depth = 0): unknown {
   if (depth > 5) return '[TRUNCATED]';
   if (value === null || value === undefined) return value;
+  if (typeof value === 'string') {
+    return sanitizeLogMessage(value);
+  }
   if (typeof value !== 'object') return value;
+  if (value instanceof Error) {
+    return {
+      name: value.name,
+      message: sanitizeLogMessage(value),
+    };
+  }
   if (Array.isArray(value)) {
     return value.slice(0, 20).map((item) => redactSensitiveData(item, depth + 1));
   }
@@ -69,11 +135,30 @@ export function buildApiLogRecord(input: {
     event: 'api_request',
     requestId: input.requestId,
     method: input.method,
-    path: input.path,
+    path: sanitizeLogMessage(input.path),
     status: input.status,
     durationMs: Math.max(0, Math.round(input.durationMs)),
     ...(input.userId ? { userId: input.userId } : {}),
   };
+}
+
+export function shouldEmitApiRequestLog(
+  entry: Pick<ApiRequestLogEntry, 'level' | 'status' | 'path'>,
+  rawEnv: Record<string, string | undefined> = process.env,
+): boolean {
+  if (!shouldLogAtLevel(entry.level, rawEnv)) {
+    return false;
+  }
+  // Evitar ruído em verificações passivas de sessão quando o visitante ainda não iniciou sessão
+  if (
+    entry.level === 'warn' &&
+    entry.status === 401 &&
+    (entry.path === '/api/auth/me' || entry.path === '/api/auth/refresh') &&
+    resolveServerLogLevel(rawEnv) !== 'debug'
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function logApiRequest(input: {
@@ -84,10 +169,10 @@ export function logApiRequest(input: {
   durationMs: number;
   userId?: string;
 }): void {
-  if (process.env.NODE_ENV === 'test') {
+  const entry = buildApiLogRecord(input);
+  if (!shouldEmitApiRequestLog(entry)) {
     return;
   }
-  const entry = buildApiLogRecord(input);
   const serialized = JSON.stringify(entry);
   if (entry.level === 'error') {
     console.error(serialized);
@@ -98,12 +183,50 @@ export function logApiRequest(input: {
   }
 }
 
+export function logServerInfo(
+  scope: string,
+  message: string,
+  meta?: Record<string, unknown>,
+): void {
+  if (!shouldLogAtLevel('info')) {
+    return;
+  }
+  const payload = {
+    timestamp: new Date().toISOString(),
+    level: 'info',
+    event: 'server_info',
+    scope,
+    message: sanitizeLogMessage(message),
+    ...(meta ? { meta: redactSensitiveData(meta) } : {}),
+  };
+  console.info(JSON.stringify(payload));
+}
+
+export function logServerWarn(
+  scope: string,
+  errorOrMessage: unknown,
+  meta?: Record<string, unknown>,
+): void {
+  if (!shouldLogAtLevel('warn')) {
+    return;
+  }
+  const payload = {
+    timestamp: new Date().toISOString(),
+    level: 'warn',
+    event: 'server_warn',
+    scope,
+    message: sanitizeLogMessage(errorOrMessage),
+    ...(meta ? { meta: redactSensitiveData(meta) } : {}),
+  };
+  console.warn(JSON.stringify(payload));
+}
+
 export function logServerError(
   scope: string,
   error: unknown,
   meta?: Record<string, unknown>,
 ): void {
-  if (process.env.NODE_ENV === 'test') {
+  if (!shouldLogAtLevel('error')) {
     return;
   }
   const code =
@@ -115,7 +238,7 @@ export function logServerError(
     level: 'error',
     event: 'server_error',
     scope,
-    ...(code ? { code } : {}),
+    ...(code ? { code: sanitizeLogMessage(code) } : {}),
     message: sanitizeLogMessage(error),
     ...(meta ? { meta: redactSensitiveData(meta) } : {}),
   };

@@ -529,61 +529,95 @@ export function OrdersPanel({
               Ainda não há clientes com carimbos acumulados. Quando marcar um pedido de um cliente com conta como &ldquo;Concluído&rdquo;, o carimbo é atribuído automaticamente.
             </p>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-[#E9EEEC] text-[#556960]">
-                    <th className="py-2 pr-4">Cliente</th>
-                    <th className="py-2 pr-4">Contacto</th>
-                    <th className="py-2 pr-4">Carimbos</th>
-                    <th className="py-2 pr-4">Resgatados</th>
-                    <th className="py-2 text-right">Acção</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#EEF2F0]">
-                  {analyticsData.loyaltyCards.map((card) => (
-                    <tr key={card.id}>
-                      <td className="py-2.5 pr-4 font-semibold text-[#0F1F18]">{card.user.name}</td>
-                      <td className="py-2.5 pr-4 text-[#556960]">
+            <>
+              <div className="md:hidden divide-y divide-[#EEF2F0]">
+                {analyticsData.loyaltyCards.map((card) => (
+                  <div key={card.id} className="py-3 flex items-center justify-between gap-3">
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="text-xs font-bold text-[#0F1F18] truncate">{card.user.name}</p>
+                      <p className="text-[11px] text-[#556960] truncate">
                         {card.user.phone || card.user.email}
-                      </td>
-                      <td className="py-2.5 pr-4 font-mono font-bold tabular-nums text-[#0B3B2B]">
-                        {card.stampsCount}/{card.progress.targetOrders}
-                      </td>
-                      <td className="py-2.5 pr-4 font-mono tabular-nums text-[#556960]">
-                        {card.redeemedCount}x
-                      </td>
-                      <td className="py-2.5 text-right">
-                        {card.progress.rewardReady ? (
-                          <button
-                            type="button"
-                            disabled={growthBusyId === card.id}
-                            onClick={() => void handleRedeemLoyalty(card.id, card.user.name)}
-                            className="px-3 py-1 text-xs font-semibold text-white bg-[#16A34A] hover:bg-[#15803D] rounded-md cursor-pointer disabled:opacity-60"
-                          >
-                            {growthBusyId === card.id ? 'A resgatar...' : 'Resgatar Prémio'}
-                          </button>
-                        ) : (
-                          <span className="text-[#556960]">
-                            Faltam {card.progress.remainingOrders}
-                          </span>
-                        )}
-                      </td>
+                      </p>
+                      <p className="text-[11px] font-mono tabular-nums text-[#0B3B2B]">
+                        {card.stampsCount}/{card.progress.targetOrders} carimbos · {card.redeemedCount}x resgates
+                      </p>
+                    </div>
+                    <div className="shrink-0">
+                      {card.progress.rewardReady ? (
+                        <button
+                          type="button"
+                          disabled={growthBusyId === card.id}
+                          onClick={() => void handleRedeemLoyalty(card.id, card.user.name)}
+                          className="min-h-[40px] px-3 py-1.5 text-xs font-semibold text-white bg-[#16A34A] hover:bg-[#15803D] rounded-xl cursor-pointer disabled:opacity-60"
+                        >
+                          {growthBusyId === card.id ? 'A resgatar...' : 'Resgatar'}
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-[#556960]">
+                          Faltam {card.progress.remainingOrders}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-[#E9EEEC] text-[#556960]">
+                      <th className="py-2 pr-4">Cliente</th>
+                      <th className="py-2 pr-4">Contacto</th>
+                      <th className="py-2 pr-4">Carimbos</th>
+                      <th className="py-2 pr-4">Resgatados</th>
+                      <th className="py-2 text-right">Acção</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-[#EEF2F0]">
+                    {analyticsData.loyaltyCards.map((card) => (
+                      <tr key={card.id}>
+                        <td className="py-2.5 pr-4 font-semibold text-[#0F1F18]">{card.user.name}</td>
+                        <td className="py-2.5 pr-4 text-[#556960]">
+                          {card.user.phone || card.user.email}
+                        </td>
+                        <td className="py-2.5 pr-4 font-mono font-bold tabular-nums text-[#0B3B2B]">
+                          {card.stampsCount}/{card.progress.targetOrders}
+                        </td>
+                        <td className="py-2.5 pr-4 font-mono tabular-nums text-[#556960]">
+                          {card.redeemedCount}x
+                        </td>
+                        <td className="py-2.5 text-right">
+                          {card.progress.rewardReady ? (
+                            <button
+                              type="button"
+                              disabled={growthBusyId === card.id}
+                              onClick={() => void handleRedeemLoyalty(card.id, card.user.name)}
+                              className="px-3 py-1 text-xs font-semibold text-white bg-[#16A34A] hover:bg-[#15803D] rounded-md cursor-pointer disabled:opacity-60"
+                            >
+                              {growthBusyId === card.id ? 'A resgatar...' : 'Resgatar Prémio'}
+                            </button>
+                          ) : (
+                            <span className="text-[#556960]">
+                              Faltam {card.progress.remainingOrders}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </section>
       )}
 
       {viewMode === 'list' && (
-        <div className="flex flex-wrap items-center gap-1 p-1 bg-[#E7ECEA] rounded-lg w-fit max-w-full overflow-x-auto">
+        <div className="flex flex-nowrap sm:flex-wrap items-center gap-1 p-1 bg-[#E7ECEA] rounded-xl w-full sm:w-fit max-w-full overflow-x-auto scrollbar-none">
           <button
             type="button"
             onClick={() => onStatusFilterChange('')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+            className={`min-h-[38px] sm:min-h-0 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               statusFilter === ''
                 ? 'bg-white text-[#0B3B2B] shadow-xs'
                 : 'text-[#475850] hover:text-[#0F1F18]'
@@ -596,7 +630,7 @@ export function OrdersPanel({
               key={st}
               type="button"
               onClick={() => onStatusFilterChange(st)}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+              className={`min-h-[38px] sm:min-h-0 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 statusFilter === st
                   ? 'bg-white text-[#0B3B2B] shadow-xs'
                   : 'text-[#475850] hover:text-[#0F1F18]'

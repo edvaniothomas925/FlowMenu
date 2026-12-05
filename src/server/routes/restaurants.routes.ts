@@ -221,7 +221,7 @@ export function createRestaurantsRouter(): Router {
         }),
       });
     } catch (error: unknown) {
-      console.error('[FlowMenu Restaurants List] Erro:', error instanceof Error ? error.message : 'ERROR');
+      logServerError('restaurants_list', error);
       res.status(503).json({
         error: 'DATABASE_ERROR',
         message: 'Não foi possível listar os estabelecimentos.',
@@ -370,7 +370,7 @@ export function createRestaurantsRouter(): Router {
 
       res.status(201).json({ restaurant: created });
     } catch (error: unknown) {
-      console.error('[FlowMenu Create Restaurant] Erro:', error instanceof Error ? error.message : 'ERROR');
+      logServerError('restaurants_create', error);
       res.status(503).json({
         error: 'DATABASE_ERROR',
         message: 'Erro ao criar estabelecimento no PostgreSQL.',

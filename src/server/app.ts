@@ -16,7 +16,6 @@ import { createPublicRouter } from './routes/public.routes.ts';
 import { createRestaurantsRouter } from './routes/restaurants.routes.ts';
 import { createThemesRouter } from './routes/themes.routes.ts';
 import { createUploadsRouter } from './routes/uploads.routes.ts';
-import type { AuthenticatedRequest } from './middleware/auth.ts';
 import { logApiRequest, logServerError, resolveRequestId } from './security/logger.ts';
 import { createRateLimiter } from './security/rateLimit.ts';
 
@@ -57,14 +56,12 @@ export function createApiApp(): Express {
       const startedAt = performance.now();
       res.on('finish', () => {
         const durationMs = performance.now() - startedAt;
-        const authUserId = (req as AuthenticatedRequest).auth?.userId;
         logApiRequest({
           requestId,
           method: req.method,
           path: req.path,
           status: res.statusCode,
           durationMs,
-          userId: authUserId,
         });
       });
     }

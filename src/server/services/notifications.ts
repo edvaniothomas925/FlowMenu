@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { PrismaClient, RestaurantRole } from '@prisma/client';
 import { emitUserNotification } from '../events/orderAlerts.ts';
+import { logServerWarn } from '../security/logger.ts';
 import type {
   NotificationAudience,
   NotificationCategory,
@@ -143,10 +144,7 @@ export async function dispatchSystemNotifications(
       await ensureNotificationSchemaOnce(input.prisma);
       await insertBatch();
     } catch (err: unknown) {
-      console.warn(
-        '[FlowMenu Notifications] Falha ao enviar notificação do sistema:',
-        err instanceof Error ? err.message : 'ERROR',
-      );
+      logServerWarn('notifications_dispatch', err);
     }
   }
 }
@@ -200,10 +198,7 @@ export async function notifyRestaurantMembers(input: {
       referenceId: input.referenceId ?? null,
     });
   } catch (err: unknown) {
-    console.warn(
-      '[FlowMenu Notifications] Falha ao localizar equipa do restaurante:',
-      err instanceof Error ? err.message : 'ERROR',
-    );
+    logServerWarn('notifications_restaurant_members', err);
   }
 }
 
@@ -241,10 +236,7 @@ export async function notifySuperAdmins(input: {
       referenceId: input.referenceId ?? null,
     });
   } catch (err: unknown) {
-    console.warn(
-      '[FlowMenu Notifications] Falha ao notificar Super Admins:',
-      err instanceof Error ? err.message : 'ERROR',
-    );
+    logServerWarn('notifications_super_admins', err);
   }
 }
 
