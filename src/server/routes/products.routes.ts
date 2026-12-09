@@ -8,6 +8,7 @@ import {
   requireResourcePlanContext,
   requireRestaurantPlanContext,
 } from '../middleware/planGate.ts';
+import { logServerError } from '../security/logger.ts';
 import { buildPlanUpgradeErrorBody } from '../services/subscriptionEnforcement.ts';
 import { parseProductOptionGroups } from '../../shared/productOptions.ts';
 import {
@@ -195,7 +196,8 @@ export function createProductsRouter(): Router {
         res.status(200).json({
           products: products.map(serializeProduct),
         });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('products_list', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao carregar produtos.',
@@ -294,7 +296,8 @@ export function createProductsRouter(): Router {
         });
 
         res.status(201).json({ product: serializeProduct(product) });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('products_create', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao criar produto no PostgreSQL.',
@@ -465,7 +468,8 @@ export function createProductsRouter(): Router {
         });
 
         res.status(200).json({ product: serializeProduct(product) });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('products_update', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao actualizar produto.',
@@ -494,7 +498,8 @@ export function createProductsRouter(): Router {
         const prisma = getPrismaClient();
         await prisma.product.delete({ where: { id: existing.id } });
         res.status(200).json({ deleted: true });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('products_delete', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao eliminar produto.',

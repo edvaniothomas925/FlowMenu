@@ -7,6 +7,7 @@ import {
   requireResourcePlanContext,
   requireRestaurantPlanContext,
 } from '../middleware/planGate.ts';
+import { logServerError } from '../security/logger.ts';
 import {
   createCategorySchema,
   updateCategorySchema,
@@ -91,7 +92,8 @@ export function createCategoriesRouter(): Router {
         });
 
         res.status(200).json({ categories });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('categories_list', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao carregar categorias.',
@@ -173,7 +175,8 @@ export function createCategoriesRouter(): Router {
         });
 
         res.status(201).json({ category });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('categories_create', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao criar categoria no PostgreSQL.',
@@ -226,7 +229,8 @@ export function createCategoriesRouter(): Router {
         });
 
         res.status(200).json({ category });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('categories_update', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao actualizar categoria.',
@@ -256,7 +260,8 @@ export function createCategoriesRouter(): Router {
         const prisma = getPrismaClient();
         await prisma.category.delete({ where: { id: existing.id } });
         res.status(200).json({ deleted: true });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('categories_delete', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao eliminar categoria.',

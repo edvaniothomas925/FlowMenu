@@ -6,6 +6,7 @@ export interface DatabaseProbe {
   latencyMs: number | null;
   schemaReady: boolean;
   tableCount: number;
+  expectedTableCount?: number;
   message: string;
 }
 

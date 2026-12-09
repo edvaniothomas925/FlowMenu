@@ -95,7 +95,11 @@ export function isAllowedOpenerOrigin(options: {
   candidateOrigin: string | undefined;
   requestOrigin: string | null;
   allowedOrigins: readonly string[];
+  allowDevOrigins?: boolean;
 }): string | null {
+  const allowDev =
+    options.allowDevOrigins ??
+    (process.env.NODE_ENV !== 'production' || process.env.ALLOW_DEV_ORIGINS === 'true');
   const raw = options.candidateOrigin?.trim();
   const fallback = options.requestOrigin || options.allowedOrigins[0] || null;
   if (!raw) {
@@ -114,12 +118,15 @@ export function isAllowedOpenerOrigin(options: {
   }
 
   const normalized = parsed.origin;
+  if (normalized === options.requestOrigin || options.allowedOrigins.includes(normalized)) {
+    return normalized;
+  }
+
   if (
-    normalized === options.requestOrigin ||
-    options.allowedOrigins.includes(normalized) ||
-    parsed.hostname === 'localhost' ||
-    parsed.hostname === '127.0.0.1' ||
-    (parsed.protocol === 'https:' && isAiStudioPreviewHostname(parsed.hostname))
+    allowDev &&
+    (parsed.hostname === 'localhost' ||
+      parsed.hostname === '127.0.0.1' ||
+      (parsed.protocol === 'https:' && isAiStudioPreviewHostname(parsed.hostname)))
   ) {
     return normalized;
   }
@@ -386,11 +393,16 @@ function escapeJsonForInlineScript(value: unknown): string {
 export function renderGoogleFragmentBridgeHtml(options: {
   fallbackOrigin: string;
   allowedOrigins: readonly string[];
+  allowDevOrigins?: boolean;
 }): { html: string; cspHeader: string } {
+  const allowDev =
+    options.allowDevOrigins ??
+    (process.env.NODE_ENV !== 'production' || process.env.ALLOW_DEV_ORIGINS === 'true');
   const scriptNonce = randomBytes(16).toString('base64');
   const styleNonce = randomBytes(16).toString('base64');
   const serializedFallback = escapeJsonForInlineScript(options.fallbackOrigin);
   const serializedAllowed = escapeJsonForInlineScript(options.allowedOrigins);
+  const serializedAllowDev = allowDev ? 'true' : 'false';
 
   const html = `<!doctype html>
 <html lang="pt">
@@ -443,6 +455,7 @@ export function renderGoogleFragmentBridgeHtml(options: {
     (function () {
       var fallbackOrigin = ${serializedFallback};
       var allowedOrigins = ${serializedAllowed};
+      var allowDevOrigins = ${serializedAllowDev};
       var hashRaw = window.location.hash ? window.location.hash.slice(1) : '';
       var searchRaw = window.location.search ? window.location.search.slice(1) : '';
       var hashParams = new URLSearchParams(hashRaw);
@@ -465,12 +478,15 @@ export function renderGoogleFragmentBridgeHtml(options: {
             var decoded = JSON.parse(atob(encodedPayload + '='.repeat(pad)));
             if (decoded && typeof decoded.openerOrigin === 'string') {
               var u = new URL(decoded.openerOrigin);
-              if (
-                u.origin === window.location.origin ||
-                allowedOrigins.indexOf(u.origin) !== -1 ||
+              var isDevOrigin = allowDevOrigins && (
                 u.hostname === 'localhost' ||
                 u.hostname === '127.0.0.1' ||
                 (u.protocol === 'https:' && /^ais-(?:dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i.test(u.hostname))
+              );
+              if (
+                u.origin === window.location.origin ||
+                allowedOrigins.indexOf(u.origin) !== -1 ||
+                isDevOrigin
               ) {
                 candidate = u.origin;
               }

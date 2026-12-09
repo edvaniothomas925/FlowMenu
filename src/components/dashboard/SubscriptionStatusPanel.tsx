@@ -63,6 +63,7 @@ interface SubscriptionStatusPanelProps {
   billingStatus?: SubscriptionEvaluationResult;
   preferredPlan?: PlanTierId | null;
   billingInfo?: PilotBillingInfo | null;
+  canAdmin?: boolean;
   loading: boolean;
   onNotify?: (type: 'success' | 'error', text: string) => void;
 }
@@ -90,6 +91,7 @@ export function SubscriptionStatusPanel({
   billingStatus,
   preferredPlan,
   billingInfo,
+  canAdmin = true,
   loading,
   onNotify,
 }: SubscriptionStatusPanelProps) {
@@ -126,7 +128,7 @@ export function SubscriptionStatusPanel({
   }, [preferredPlan, subscription?.plan, subscription?.billingCycle]);
 
   const loadRequests = useCallback(async () => {
-    if (!token || !restaurantId) return;
+    if (!token || !restaurantId || !canAdmin) return;
     setLoadingRequests(true);
     try {
       const res = await fetchRestaurantRenewalRequests(token, restaurantId);
@@ -136,7 +138,7 @@ export function SubscriptionStatusPanel({
     } finally {
       setLoadingRequests(false);
     }
-  }, [token, restaurantId]);
+  }, [token, restaurantId, canAdmin]);
 
   useEffect(() => {
     void loadRequests();
@@ -403,7 +405,13 @@ export function SubscriptionStatusPanel({
           </p>
         )}
 
-        {/* FlowBusiness Angola Payment Coordinates */}
+        {/* FlowBusiness Angola Payment Coordinates & Proof Form (RESTAURANT_ADMIN / SUPER_ADMIN only) */}
+        {!canAdmin ? (
+          <div className="rounded-xl border border-[#DDE4E0] bg-[#F8FAF9] p-4 text-xs text-[#556960]">
+            A gestão financeira, coordenadas de pagamento e submissão de comprovativos são reservadas ao administrador do estabelecimento.
+          </div>
+        ) : (
+        <>
         <div className="bg-[#F8FAF9] border border-[#E9EEEC] rounded-xl p-4 sm:p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -747,6 +755,8 @@ export function SubscriptionStatusPanel({
               </table>
             </div>
           </div>
+        )}
+        </>
         )}
 
         {subscription && Array.isArray(subscription.payments) && subscription.payments.length > 0 && (

@@ -85,7 +85,9 @@ export default defineConfig(({command}) => {
                 ]
               : []),
             {
-              urlPattern: /\/api\/public\/menus(?:\/[^/?]+)?(?:\?.*)?$/,
+              urlPattern: ({ request, url }) =>
+                /\/api\/public\/menus(?:\/[^/?]+)?(?:\?.*)?$/.test(url.pathname) &&
+                !request.headers.has('authorization'),
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'flowmenu-public-menus',
@@ -97,6 +99,20 @@ export default defineConfig(({command}) => {
                 cacheableResponse: {
                   statuses: [0, 200],
                 },
+                plugins: [
+                  {
+                    cacheWillUpdate: async ({ request, response }) => {
+                      if (!response || request.headers.has('authorization')) {
+                        return null;
+                      }
+                      const cacheControl = (response.headers.get('cache-control') || '').toLowerCase();
+                      if (cacheControl.includes('no-store') || cacheControl.includes('private')) {
+                        return null;
+                      }
+                      return response;
+                    },
+                  },
+                ],
               },
             },
             {

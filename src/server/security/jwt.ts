@@ -158,6 +158,9 @@ export async function revokeTokenPersisted(
   try {
     await insertRow();
   } catch {
+    if (process.env.NODE_ENV === 'production') {
+      return;
+    }
     try {
       await prisma.$executeRawUnsafe(`
         CREATE TABLE IF NOT EXISTS "revoked_tokens" (
@@ -242,22 +245,26 @@ export async function consumeOneTimeNoncePersisted(
   try {
     firstUse = await tryAtomicConsume();
   } catch {
-    try {
-      await prisma.$executeRawUnsafe(`
-        CREATE TABLE IF NOT EXISTS "revoked_tokens" (
-          "jti" TEXT NOT NULL,
-          "expires_at" TIMESTAMP(3) NOT NULL,
-          "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-          CONSTRAINT "revoked_tokens_pkey" PRIMARY KEY ("jti")
-        )
-      `);
-      firstUse = await tryAtomicConsume();
-    } catch {
-      if (isTokenRevoked(key, nowSeconds)) {
-        return false;
+    if (process.env.NODE_ENV !== 'production') {
+      try {
+        await prisma.$executeRawUnsafe(`
+          CREATE TABLE IF NOT EXISTS "revoked_tokens" (
+            "jti" TEXT NOT NULL,
+            "expires_at" TIMESTAMP(3) NOT NULL,
+            "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            CONSTRAINT "revoked_tokens_pkey" PRIMARY KEY ("jti")
+          )
+        `);
+        firstUse = await tryAtomicConsume();
+      } catch {
+        if (isTokenRevoked(key, nowSeconds)) {
+          return false;
+        }
+        revokeTokenId(key, expSeconds);
+        return true;
       }
-      revokeTokenId(key, expSeconds);
-      return true;
+    } else {
+      return false;
     }
   }
 

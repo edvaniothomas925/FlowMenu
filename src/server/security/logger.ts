@@ -11,7 +11,7 @@ const LOG_LEVEL_PRIORITY: Record<ServerLogLevel, number> = {
 };
 
 const SENSITIVE_KEY_PATTERN =
-  /(password|passcode|pinhash|pin_hash|^pin$|token|authorization|cookie|secret|apikey|api_key|database_url|databaseurl|direct_url|directurl|iban|proofurl|proof_url|email|phone|whatsapp|multicaixa|address|referencepoint|reference_point|jwt|session|jti|credential|privatekey|private_key|clientsecret|client_secret|nif|bi|otp|verificationcode|verification_code|signature|salt|hash|^ip$)/i;
+  /(password|passcode|pinhash|pin_hash|^pin$|token|authorization|cookie|secret|apikey|api_key|database_url|databaseurl|direct_url|directurl|iban|proofurl|proof_url|email|phone|whatsapp|multicaixa|address|referencepoint|reference_point|jwt|session|jti|credential|privatekey|private_key|clientsecret|client_secret|nif|bi|otp|verificationcode|verification_code|signature|salt|hash|^ip$|reseturl|reset_url|redirecturi|redirect_uri|tokenhash|token_hash|passwordhash|password_hash|useragent|user_agent|remoteaddress|remote_address|headers|set-cookie|setcookie|x-forwarded-for|customername|customer_name|deliveryaddress|delivery_address|actoremail|actor_email|targetemail|target_email|contactname|contact_name|contactphone|contact_phone|idtoken|id_token|access_token|refresh_token|stack|sql|query)/i;
 
 export function resolveServerLogLevel(
   rawEnv: Record<string, string | undefined> = process.env,
@@ -57,14 +57,26 @@ export function sanitizeLogMessage(raw: unknown): string {
   return message
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/[\x00-\x1f\x7f]/g, '')
+    .replace(
+      /Invalid\s+`?prisma\.[^`]+`?\s+invocation\s+in\s+[^\s]+[\s\S]*?(?=(?:Code:\s*`?[A-Z0-9]+`?|The\s+(?:column|table|relation)|Unique constraint|Foreign key constraint|$))/gi,
+      'Prisma invocation failed · ',
+    )
+    .replace(/\bat\s+[^\s(]+\s+\([^)]+\)/g, '')
+    .replace(/(?:\/(?:app|Users|home|var|srv|opt|etc|tmp|usr)\/[^\s:'")]+|[A-Za-z]:\\[^\s:'")]+)/g, '[PATH_REDACTED]')
     .replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, 'postgresql://[REDACTED]')
     .replace(/(?:mysql|mariadb|mongodb(?:\+srv)?|redis(?:s)?):\/\/[^\s'"]+/gi, 'db://[REDACTED]')
+    .replace(/cloudinary:\/\/[^\s'"]+/gi, 'cloudinary://[REDACTED]')
     .replace(/(https?:\/\/)[^/\s:@]+:[^/\s@]+@/gi, '$1[CREDENTIALS_REDACTED]@')
     .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [REDACTED]')
     .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[JWT_REDACTED]')
+    .replace(/\b(?:AIza[0-9A-Za-z_-]{20,}|re_[0-9A-Za-z_-]{16,}|sk-[0-9A-Za-z_-]{16,}|ghp_[0-9A-Za-z]{20,}|AKIA[0-9A-Z]{16})\b/g, '[KEY_REDACTED]')
     .replace(
       /([?&](?:token|access_token|refresh_token|id_token|secret|password|pin|key|api_key|apikey|signature|sig|code)=)[^&\s'"]+/gi,
       '$1[REDACTED]',
+    )
+    .replace(
+      /("(?:password|passcode|pin_hash|pinHash|pin|jwt_secret|secret|token|refreshToken|accessToken|idToken|authorization|cookie|api_key|apiKey|client_secret|database_url|direct_url|iban|email|phone|whatsapp|address)"\s*:\s*)"[^"]*"/gi,
+      '$1"[REDACTED]"',
     )
     .replace(
       /(\b(?:password|passcode|pin_hash|pinHash|pin|jwt_secret|secret|token|authorization|cookie|api_key|apiKey|client_secret|database_url|direct_url|iban)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
@@ -73,8 +85,10 @@ export function sanitizeLogMessage(raw: unknown): string {
     .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[EMAIL_REDACTED]')
     .replace(/\bAO\d{2}[A-Z0-9]{15,25}\b/gi, '[IBAN_REDACTED]')
     .replace(/(?<!\w)\+244[\s.-]?\d{3}[\s.-]?\d{3}[\s.-]?\d{3}\b/g, '[PHONE_REDACTED]')
+    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '[IP_REDACTED]')
+    .replace(/\s{2,}/g, ' ')
     .trim()
-    .slice(0, 320);
+    .slice(0, 220);
 }
 
 export function redactSensitiveData(value: unknown, depth = 0): unknown {

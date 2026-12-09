@@ -139,6 +139,7 @@ export function CustomerOrdersPage() {
     markNotificationsRead,
     refreshNotifications,
     updateOfflineSnapshot,
+    updateAccessToken,
     refreshMe,
     logout,
   } = useAuth();
@@ -167,6 +168,7 @@ export function CustomerOrdersPage() {
   const [profileName, setProfileName] = useState('');
   const [profilePhone, setProfilePhone] = useState('');
   const [profilePin, setProfilePin] = useState('');
+  const [profileCurrentCredential, setProfileCurrentCredential] = useState('');
   const [defaultFulfillment, setDefaultFulfillment] = useState<FulfillmentType>('ENTREGA');
   const [defaultPaymentMethod, setDefaultPaymentMethod] = useState<string>('');
   const [defaultOrderNotes, setDefaultOrderNotes] = useState('');
@@ -204,6 +206,7 @@ export function CustomerOrdersPage() {
     setProfile(p);
     setProfileName(p.name);
     setProfilePhone(p.phone ?? '');
+    setProfileCurrentCredential('');
     setDefaultFulfillment(p.defaultFulfillment ?? 'ENTREGA');
     setDefaultPaymentMethod(p.defaultPaymentMethod ?? '');
     setDefaultOrderNotes(p.defaultOrderNotes ?? '');
@@ -422,6 +425,9 @@ export function CustomerOrdersPage() {
       name: profileName,
       phone: profilePhone.trim() || null,
       pin: profilePin.trim() || '',
+      ...(profile?.hasPin && profilePin.trim() && profileCurrentCredential.trim()
+        ? { currentCredential: profileCurrentCredential.trim() }
+        : {}),
       defaultFulfillment,
       defaultPaymentMethod: defaultPaymentMethod
         ? (defaultPaymentMethod as CustomerPreferredPaymentMethod)
@@ -434,20 +440,38 @@ export function CustomerOrdersPage() {
       return;
     }
 
+    if (profile?.hasPin && parsed.data.pin && !profileCurrentCredential.trim()) {
+      setProfileError('Introduza o PIN actual ou a palavra-passe para alterar o PIN.');
+      return;
+    }
+
     setProfileSaving(true);
     try {
       const res = await patchCustomerProfile(token, {
         name: parsed.data.name,
         phone: parsed.data.phone ?? null,
-        ...(parsed.data.pin ? { pin: parsed.data.pin } : {}),
+        ...(parsed.data.pin
+          ? {
+              pin: parsed.data.pin,
+              ...(profileCurrentCredential.trim()
+                ? { currentCredential: profileCurrentCredential.trim() }
+                : {}),
+            }
+          : {}),
         defaultFulfillment: parsed.data.defaultFulfillment,
         defaultPaymentMethod: parsed.data.defaultPaymentMethod ?? null,
         defaultOrderNotes: parsed.data.defaultOrderNotes ?? null,
       });
+      if (res.token) {
+        updateAccessToken(res.token);
+      }
       hydrateProfileFields(res.profile);
       setProfilePin('');
+      setProfileCurrentCredential('');
       setProfileFeedback('Preferências e dados guardados na sua conta.');
-      void refreshMe();
+      if (!res.token) {
+        void refreshMe();
+      }
     } catch (err: unknown) {
       setProfileError(err instanceof ApiError ? err.message : 'Erro ao guardar o perfil.');
     } finally {
@@ -1769,6 +1793,26 @@ export function CustomerOrdersPage() {
                     className="w-full px-3 py-2 text-sm font-mono border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
                   />
                 </div>
+
+                {profile?.hasPin && profilePin.trim().length > 0 && (
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="customer-current-credential"
+                      className="block text-xs font-semibold text-[#2A3B33]"
+                    >
+                      PIN actual ou palavra-passe *
+                    </label>
+                    <input
+                      id="customer-current-credential"
+                      type="password"
+                      required
+                      value={profileCurrentCredential}
+                      onChange={(e) => setProfileCurrentCredential(e.target.value)}
+                      placeholder="Confirme a sua credencial actual"
+                      className="w-full px-3 py-2 text-sm border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
+                    />
+                  </div>
+                )}
 
                 <div className="space-y-1">
                   <label

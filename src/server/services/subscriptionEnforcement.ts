@@ -26,7 +26,7 @@ export function buildPlanUpgradeErrorBody(
   };
 }
 
-const GLOBAL_SYNC_INTERVAL_MS = 15_000;
+const GLOBAL_SYNC_INTERVAL_MS = 60_000;
 let lastGlobalSyncAt = 0;
 
 export async function syncExpiredSubscriptions(

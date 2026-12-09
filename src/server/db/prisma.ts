@@ -20,6 +20,22 @@ const EXPECTED_TABLES = [
   'payments',
   'themes',
   'restaurant_settings',
+  'user_sessions',
+  'system_configs',
+  'revoked_tokens',
+  'order_notifications',
+  'system_notifications',
+  'table_calls',
+  'loyalty_cards',
+  'reviews',
+  'favorite_restaurants',
+  'favorite_products',
+  'customer_addresses',
+  'renewal_requests',
+  'rate_limit_buckets',
+  'audit_logs',
+  'commercial_diagnostic_leads',
+  'password_reset_tokens',
 ] as const;
 
 const TRANSIENT_CONNECTION_PATTERNS = [
@@ -76,6 +92,30 @@ export function enhancePostgresUrlForPool(rawUrl: string): string {
   }
 }
 
+export function summarizePrismaEventMessage(
+  rawMessage: string,
+  nodeEnv: string = process.env.NODE_ENV ?? 'development',
+): string {
+  const codeMatch = rawMessage.match(/Code:\s*`?([A-Z0-9]{4,8})`?/i) ?? rawMessage.match(/\b(P\d{4})\b/);
+  const sqlStateOrCode = codeMatch?.[1] ?? null;
+
+  if (nodeEnv === 'production') {
+    return sqlStateOrCode ? `DATABASE_QUERY_ERROR (${sqlStateOrCode})` : 'DATABASE_QUERY_ERROR';
+  }
+
+  const cleaned = rawMessage
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/Invalid\s+`?prisma\.[^`]+`?\s+invocation\s+in\s+[^\s]+[\s\S]*?(?=(?:Code:|Message:|The\s+(?:column|table|relation)|Unique constraint|Foreign key constraint|$))/gi, '')
+    .replace(/(?:\/(?:app|Users|home|var|srv|opt|etc|tmp|usr)\/[^\s:'")]+|[A-Za-z]:\\[^\s:'")]+)/g, '[PATH_REDACTED]')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  if (sqlStateOrCode && !cleaned.includes(sqlStateOrCode)) {
+    return `DATABASE_QUERY_ERROR (${sqlStateOrCode}): ${cleaned}`.slice(0, 180);
+  }
+  return (cleaned || 'DATABASE_QUERY_ERROR').slice(0, 180);
+}
+
 function buildResilientPrismaClient(): PrismaClient {
   const env = parseServerEnv(process.env);
   const datasourceUrl = env.databaseUrl ? enhancePostgresUrlForPool(env.databaseUrl) : undefined;
@@ -93,12 +133,12 @@ function buildResilientPrismaClient(): PrismaClient {
       void baseClient.$connect().catch(() => {});
       return;
     }
-    logServerError('db_prisma_error', event.message);
+    logServerError('db_prisma_error', summarizePrismaEventMessage(event.message, env.nodeEnv));
   });
 
   baseClient.$on('warn', (event) => {
     if (!isTransientConnectionClosedError(event.message)) {
-      logServerWarn('db_prisma_warn', event.message);
+      logServerWarn('db_prisma_warn', summarizePrismaEventMessage(event.message, env.nodeEnv));
     }
   });
 
@@ -140,6 +180,7 @@ export async function probeDatabaseConnection(): Promise<DatabaseProbe> {
       latencyMs: null,
       schemaReady: false,
       tableCount: 0,
+      expectedTableCount: EXPECTED_TABLES.length,
       message: env.databaseValidationMessage ?? 'DATABASE_URL não configurada.',
     };
   }
@@ -172,6 +213,7 @@ export async function probeDatabaseConnection(): Promise<DatabaseProbe> {
     const matchedCount = EXPECTED_TABLES.filter((table) => existingTables.has(table)).length;
     const latencyMs = Math.round(performance.now() - startedAt);
     const schemaReady = matchedCount === EXPECTED_TABLES.length;
+    const isProduction = env.nodeEnv === 'production';
 
     return {
       configured: true,
@@ -179,9 +221,12 @@ export async function probeDatabaseConnection(): Promise<DatabaseProbe> {
       latencyMs,
       schemaReady,
       tableCount: matchedCount,
+      expectedTableCount: EXPECTED_TABLES.length,
       message: schemaReady
-        ? 'Ligação PostgreSQL activa e todos os 12 modelos Prisma verificados.'
-        : `Ligação PostgreSQL activa (${matchedCount}/${EXPECTED_TABLES.length} tabelas aplicadas). Execute npm run db:push.`,
+        ? `Ligação PostgreSQL activa e todos os ${EXPECTED_TABLES.length} modelos verificados.`
+        : isProduction
+          ? `Ligação PostgreSQL activa (${matchedCount}/${EXPECTED_TABLES.length} tabelas aplicadas). Migração de base de dados pendente.`
+          : `Ligação PostgreSQL activa (${matchedCount}/${EXPECTED_TABLES.length} tabelas aplicadas). Execute npm run db:migrate.`,
     };
   } catch (error: unknown) {
     const latencyMs = Math.round(performance.now() - startedAt);
@@ -198,7 +243,11 @@ export async function probeDatabaseConnection(): Promise<DatabaseProbe> {
       latencyMs,
       schemaReady: false,
       tableCount: 0,
-      message: 'Não foi possível estabelecer ligação ao servidor PostgreSQL. Verifique DATABASE_URL, SSL e conectividade de rede.',
+      expectedTableCount: EXPECTED_TABLES.length,
+      message:
+        env.nodeEnv === 'production'
+          ? 'Ligação ao servidor PostgreSQL temporariamente indisponível.'
+          : 'Não foi possível estabelecer ligação ao servidor PostgreSQL. Verifique DATABASE_URL, SSL e conectividade de rede.',
     };
   }
 }

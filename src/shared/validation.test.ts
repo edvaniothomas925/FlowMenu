@@ -454,3 +454,93 @@ test('demoLoginSchema and demoAccounts catalog strictly accept START/PRO/PREMIUM
   assert.equal(DEMO_QUICK_ACCESS_ACCOUNTS.length, 4);
 });
 
+test('forgotPasswordSchema, resetPasswordSchema, diagnosticLeadSchema, and optionsJson caps validate bounds', async () => {
+  const {
+    createProductSchema,
+    customerProfileUpdateSchema,
+    diagnosticLeadSchema,
+    forgotPasswordSchema,
+    resetPasswordSchema,
+  } = await import('./validation.ts');
+
+  assert.equal(forgotPasswordSchema.safeParse({ email: 'USER@FLOWMENU.AO' }).success, true);
+  assert.equal(forgotPasswordSchema.safeParse({ email: 'invalido' }).success, false);
+
+  assert.equal(
+    resetPasswordSchema.safeParse({
+      token: 'a'.repeat(64),
+      password: 'NovaPassword123',
+    }).success,
+    true,
+  );
+  assert.equal(
+    resetPasswordSchema.safeParse({
+      token: 'curto',
+      password: 'NovaPassword123',
+    }).success,
+    false,
+  );
+  assert.equal(
+    resetPasswordSchema.safeParse({
+      token: 'a'.repeat(64),
+      password: '123',
+    }).success,
+    false,
+  );
+
+  assert.equal(
+    customerProfileUpdateSchema.safeParse({
+      name: 'Maria João',
+      pin: '5678',
+      currentCredential: '1234',
+      defaultFulfillment: 'ENTREGA',
+    }).success,
+    true,
+  );
+
+  assert.equal(
+    diagnosticLeadSchema.safeParse({
+      businessType: 'Restaurante',
+      orderChannel: 'WhatsApp',
+      dailyOrdersBucket: '31 a 60',
+      hasDigitalMenu: 'Menu físico',
+      painPoints: ['pedidos', 'respostas'],
+      recommendedPlan: 'PRO',
+      contactName: 'Carlos',
+      contactPhone: '+244 923 000 000',
+    }).success,
+    true,
+  );
+  assert.equal(
+    diagnosticLeadSchema.safeParse({
+      businessType: 'Restaurante',
+      orderChannel: 'WhatsApp',
+      dailyOrdersBucket: '31 a 60',
+      hasDigitalMenu: 'Menu físico',
+      painPoints: ['pedidos'],
+      recommendedPlan: 'ENTERPRISE',
+    }).success,
+    false,
+  );
+
+  const validUuid = '11111111-1111-4111-8111-111111111111';
+  const tooManyGroups = Array.from({ length: 13 }, (_, idx) => ({
+    id: `grp-${idx}`,
+    name: `Grupo ${idx}`,
+    required: false,
+    maxSelect: 1,
+    choices: [{ id: `ch-${idx}`, name: 'Normal', priceDeltaKz: 0 }],
+  }));
+  assert.equal(
+    createProductSchema.safeParse({
+      restaurantId: validUuid,
+      categoryId: validUuid,
+      name: 'Prato Teste',
+      priceKz: 3000,
+      optionsJson: tooManyGroups,
+    }).success,
+    false,
+  );
+});
+
+

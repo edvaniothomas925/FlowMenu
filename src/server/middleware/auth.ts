@@ -109,7 +109,35 @@ export async function requireAuth(
     }
 
     await ensureAuthSchemaOnce(prisma);
-    if (await isTokenRevokedPersisted(decoded.jti, prisma)) {
+    const [isRevoked, user] = await Promise.all([
+      isTokenRevokedPersisted(decoded.jti, prisma),
+      prisma.user.findUnique({
+        where: { id: decoded.sub },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          phone: true,
+          authProvider: true,
+          pinHash: true,
+          onboardingCompleted: true,
+          globalRole: true,
+          isActive: true,
+          sessionsRevokedAt: true,
+          memberships: {
+            select: {
+              id: true,
+              restaurantId: true,
+              role: true,
+              canManageOrders: true,
+              canManageAvailability: true,
+            },
+          },
+        },
+      }),
+    ]);
+
+    if (isRevoked) {
       res.status(401).json({
         error: 'INVALID_TOKEN',
         message: 'Sessão inválida ou expirada. Inicie sessão novamente.',
@@ -117,34 +145,21 @@ export async function requireAuth(
       return;
     }
 
-    const user = await prisma.user.findUnique({
-      where: { id: decoded.sub },
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        phone: true,
-        authProvider: true,
-        pinHash: true,
-        onboardingCompleted: true,
-        globalRole: true,
-        isActive: true,
-        memberships: {
-          select: {
-            id: true,
-            restaurantId: true,
-            role: true,
-            canManageOrders: true,
-            canManageAvailability: true,
-          },
-        },
-      },
-    });
-
     if (!user || !user.isActive) {
       res.status(401).json({
         error: 'ACCOUNT_DISABLED',
         message: 'Conta de utilizador inexistente ou desactivada.',
+      });
+      return;
+    }
+
+    if (
+      user.sessionsRevokedAt &&
+      decoded.iat < Math.floor(user.sessionsRevokedAt.getTime() / 1000)
+    ) {
+      res.status(401).json({
+        error: 'INVALID_TOKEN',
+        message: 'Sessão terminada ou expirada. Inicie sessão novamente.',
       });
       return;
     }

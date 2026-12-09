@@ -170,6 +170,7 @@ export const customerProfileUpdateSchema = z.object({
   name: z.string().trim().min(2, 'O nome deve ter pelo menos 2 caracteres.').max(120),
   phone: z.string().trim().max(30, 'O telefone é demasiado longo.').nullable().optional(),
   pin: pinSchema.optional().or(z.literal('')),
+  currentCredential: z.string().trim().min(1).max(128).optional().or(z.literal('')),
   defaultFulfillment: z.enum(['MESA', 'RETIRADA', 'ENTREGA']).default('ENTREGA'),
   defaultPaymentMethod: z
     .enum(['MULTICAIXA_EXPRESS', 'TPA', 'TRANSFERENCIA', 'NUMERARIO'])
@@ -181,6 +182,29 @@ export const customerProfileUpdateSchema = z.object({
     .max(240, 'A nota padrão não pode exceder 240 caracteres.')
     .nullable()
     .optional(),
+});
+
+export const forgotPasswordSchema = z.object({
+  email: emailSchema,
+});
+
+export const resetPasswordSchema = z.object({
+  token: z.string().trim().min(32, 'Token de recuperação inválido.').max(256),
+  password: passwordSchema,
+});
+
+export const diagnosticLeadSchema = z.object({
+  businessType: z.string().trim().min(1, 'Seleccione o tipo de estabelecimento.').max(80),
+  orderChannel: z.string().trim().min(1, 'Seleccione o canal principal de pedidos.').max(80),
+  dailyOrdersBucket: z.string().trim().min(1, 'Seleccione o volume diário de pedidos.').max(60),
+  hasDigitalMenu: z.string().trim().min(1, 'Indique se já possui menu digital.').max(60),
+  painPoints: z.array(z.string().trim().min(1).max(80)).max(10).default([]),
+  recommendedPlan: z.enum(['START', 'PRO', 'PREMIUM']),
+  contactName: z.string().trim().max(120).nullable().optional(),
+  contactPhone: z.string().trim().max(40).nullable().optional(),
+  restaurantName: z.string().trim().max(120).nullable().optional(),
+  city: z.string().trim().max(80).nullable().optional(),
+  sourcePage: z.string().trim().max(120).nullable().optional(),
 });
 
 export const customerAddressSchema = z.object({

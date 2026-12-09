@@ -33,6 +33,8 @@ export interface ServerEnvConfig {
   databaseValidationMessage: string | null;
   googleClientId: string | null;
   googleAuthConfigured: boolean;
+  demoAccountsEnabled: boolean;
+  allowDevOrigins: boolean;
 }
 
 export function deriveJwtSecretFromEnv(rawSecret: string | undefined): string | null {
@@ -44,11 +46,33 @@ export function deriveJwtSecretFromEnv(rawSecret: string | undefined): string | 
     return configured;
   }
   // Deterministically stretch shorter user-supplied secrets to a 256-bit key
-  // so every serverless container derives the exact same signing key.
+  // in non-production environments so local dev/test containers share a stable key.
   return createHmac('sha256', 'flowmenu-jwt-kdf-v1').update(configured).digest('hex');
 }
 
+function assertProductionJwtSecretStrength(rawSecret: string | undefined): string | null {
+  const configured = rawSecret?.trim();
+  if (!configured) {
+    return null;
+  }
+  if (configured.length < 32) {
+    throw new Error(
+      'JWT_SECRET em produção deve ter pelo menos 32 caracteres aleatórios de elevada entropia.',
+    );
+  }
+  return configured;
+}
+
 export function getJwtSecret(): string {
+  const isProduction = process.env.NODE_ENV === 'production';
+  if (isProduction) {
+    const prodSecret = assertProductionJwtSecretStrength(process.env.JWT_SECRET);
+    if (prodSecret) {
+      return prodSecret;
+    }
+    throw new Error('JWT_SECRET obrigatório em produção.');
+  }
+
   const fromEnv = deriveJwtSecretFromEnv(process.env.JWT_SECRET);
   if (fromEnv) {
     return fromEnv;
@@ -80,8 +104,11 @@ async function loadOrProvisionDbJwtSecret(prisma: PrismaClient): Promise<string>
 
   try {
     return await tryReadOrInsert();
-  } catch {
-    // Auto-heal if system_configs table was not yet pushed on a remote serverless deployment.
+  } catch (err) {
+    if (process.env.NODE_ENV === 'production') {
+      throw err;
+    }
+    // Auto-heal in non-production if system_configs table was not yet pushed.
     await prisma.$executeRawUnsafe(`
       CREATE TABLE IF NOT EXISTS "system_configs" (
         "key" TEXT NOT NULL,
@@ -95,17 +122,29 @@ async function loadOrProvisionDbJwtSecret(prisma: PrismaClient): Promise<string>
 }
 
 export async function resolveJwtSecret(prisma?: PrismaClient): Promise<string> {
-  const fromEnv = deriveJwtSecretFromEnv(process.env.JWT_SECRET);
-  if (fromEnv) {
-    return fromEnv;
+  const env = parseServerEnv(process.env);
+  if (env.nodeEnv === 'production') {
+    const prodSecret = assertProductionJwtSecretStrength(process.env.JWT_SECRET);
+    if (prodSecret) {
+      return prodSecret;
+    }
+  } else {
+    const fromEnv = deriveJwtSecretFromEnv(process.env.JWT_SECRET);
+    if (fromEnv) {
+      return fromEnv;
+    }
   }
 
   if (globalThis._flowmenuJwtSecret) {
     return globalThis._flowmenuJwtSecret;
   }
 
-  const env = parseServerEnv(process.env);
   if (!prisma || !env.databaseConfigured) {
+    if (env.nodeEnv === 'production') {
+      throw new Error(
+        'JWT_SECRET não configurado e base de dados indisponível para chave persistente em produção.',
+      );
+    }
     return getJwtSecret();
   }
 
@@ -118,6 +157,9 @@ export async function resolveJwtSecret(prisma?: PrismaClient): Promise<string> {
       .catch((error: unknown) => {
         globalThis._flowmenuJwtSecretPromise = undefined;
         logServerWarn('jwt_secret_resolve', error);
+        if (env.nodeEnv === 'production') {
+          throw error;
+        }
         return getJwtSecret();
       });
   }
@@ -169,6 +211,23 @@ export function parseServerEnv(rawEnv: Record<string, string | undefined>): Serv
     cleanOptionalEnvValue(rawEnv.VITE_GOOGLE_CLIENT_ID);
   const googleAuthConfigured = Boolean(googleClientId);
 
+  const vercelEnv = (rawEnv.VERCEL_ENV ?? '').trim().toLowerCase();
+  const explicitDemoFlag = (rawEnv.ENABLE_DEMO_ACCOUNTS ?? '').trim().toLowerCase();
+  const demoAccountsEnabled =
+    explicitDemoFlag === 'true'
+      ? true
+      : explicitDemoFlag === 'false'
+        ? false
+        : nodeEnv !== 'production' || vercelEnv === 'preview';
+
+  const explicitDevOrigins = (rawEnv.ALLOW_DEV_ORIGINS ?? '').trim().toLowerCase();
+  const allowDevOrigins =
+    explicitDevOrigins === 'true'
+      ? true
+      : explicitDevOrigins === 'false'
+        ? false
+        : nodeEnv === 'development' || vercelEnv === 'preview';
+
   if (!rawDbUrl) {
     return {
       nodeEnv,
@@ -181,6 +240,8 @@ export function parseServerEnv(rawEnv: Record<string, string | undefined>): Serv
       databaseValidationMessage: 'DATABASE_URL não configurada no ambiente do servidor.',
       googleClientId,
       googleAuthConfigured,
+      demoAccountsEnabled,
+      allowDevOrigins,
     };
   }
 
@@ -197,6 +258,8 @@ export function parseServerEnv(rawEnv: Record<string, string | undefined>): Serv
       databaseValidationMessage: dbCheck.error.issues[0]?.message ?? 'DATABASE_URL inválida.',
       googleClientId,
       googleAuthConfigured,
+      demoAccountsEnabled,
+      allowDevOrigins,
     };
   }
 
@@ -211,6 +274,8 @@ export function parseServerEnv(rawEnv: Record<string, string | undefined>): Serv
     databaseValidationMessage: null,
     googleClientId,
     googleAuthConfigured,
+    demoAccountsEnabled,
+    allowDevOrigins,
   };
 }
 

@@ -5,6 +5,7 @@ import {
   buildSessionCookieHeader,
   generateRefreshToken,
   hashSessionToken,
+  isAllowedCorsOrigin,
   isAllowedSessionOrigin,
   parseCookieHeader,
   SESSION_COOKIE_NAME,
@@ -111,6 +112,49 @@ test('isAllowedSessionOrigin allows configured, localhost, and run.app origins w
       originOrReferer: 'https://evil-attacker.example.com',
       requestOrigin: 'https://flowmenu-ao.vercel.app',
       allowedOrigins: ['https://flowmenu-ao.vercel.app'],
+    }),
+    false,
+  );
+});
+
+test('isAllowedCorsOrigin enforces strict dev/preview origin patterns even when allowDevOrigins is true', () => {
+  assert.equal(
+    isAllowedCorsOrigin({
+      origin: undefined,
+      allowedOrigins: ['https://flowmenu.ao'],
+      allowDevOrigins: true,
+    }),
+    true,
+  );
+  assert.equal(
+    isAllowedCorsOrigin({
+      origin: 'http://localhost:3000',
+      allowedOrigins: ['https://flowmenu.ao'],
+      allowDevOrigins: true,
+    }),
+    true,
+  );
+  assert.equal(
+    isAllowedCorsOrigin({
+      origin: 'https://ais-pre-flowmenu.europe-west2.run.app',
+      allowedOrigins: ['https://flowmenu.ao'],
+      allowDevOrigins: true,
+    }),
+    true,
+  );
+  assert.equal(
+    isAllowedCorsOrigin({
+      origin: 'https://evil-cors-site.example.com',
+      allowedOrigins: ['https://flowmenu.ao'],
+      allowDevOrigins: true,
+    }),
+    false,
+  );
+  assert.equal(
+    isAllowedCorsOrigin({
+      origin: 'https://evil-attacker.run.app',
+      allowedOrigins: ['https://flowmenu.ao'],
+      allowDevOrigins: true,
     }),
     false,
   );

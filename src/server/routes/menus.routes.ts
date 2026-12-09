@@ -7,6 +7,7 @@ import {
   requireResourcePlanContext,
   requireRestaurantPlanContext,
 } from '../middleware/planGate.ts';
+import { logServerError } from '../security/logger.ts';
 import { updateMenuSchema } from '../../shared/validation.ts';
 
 type UpdateMenuPayload = ReturnType<typeof updateMenuSchema.parse>;
@@ -63,7 +64,8 @@ export function createMenusRouter(): Router {
           },
         });
         res.status(200).json({ menus });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('menus_list', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao carregar cardápios.',
@@ -121,7 +123,8 @@ export function createMenusRouter(): Router {
         });
 
         res.status(200).json({ menu });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('menus_update', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao actualizar estado de publicação do cardápio.',

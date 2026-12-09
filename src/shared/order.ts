@@ -24,6 +24,28 @@ export const ORDER_STATUS_META: Record<
   CANCELLED: { label: 'Cancelado', className: 'text-[#DC2626]' },
 };
 
+export const ALLOWED_ORDER_STATUS_TRANSITIONS: Record<
+  OrderStatusValue,
+  readonly OrderStatusValue[]
+> = {
+  PENDING: ['CONFIRMED', 'PREPARING', 'READY', 'CANCELLED'],
+  CONFIRMED: ['PREPARING', 'READY', 'COMPLETED', 'CANCELLED'],
+  PREPARING: ['READY', 'COMPLETED', 'CANCELLED'],
+  READY: ['COMPLETED', 'CANCELLED'],
+  COMPLETED: [],
+  CANCELLED: [],
+};
+
+export function isAllowedOrderStatusTransition(
+  from: OrderStatusValue,
+  to: OrderStatusValue,
+): boolean {
+  if (from === to) {
+    return true;
+  }
+  return ALLOWED_ORDER_STATUS_TRANSITIONS[from].includes(to);
+}
+
 export type FulfillmentType = 'ENTREGA' | 'RETIRADA' | 'MESA';
 
 export const FULFILLMENT_LABELS: Record<FulfillmentType, string> = {

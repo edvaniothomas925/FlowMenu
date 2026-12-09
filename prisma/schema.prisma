@@ -6,8 +6,9 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
 enum GlobalRole {
@@ -103,6 +104,8 @@ model User {
   defaultOrderNotes    String?              @map("default_order_notes")
   globalRole           GlobalRole           @default(USER) @map("global_role")
   isActive             Boolean              @default(true) @map("is_active")
+  sessionsRevokedAt    DateTime?            @map("sessions_revoked_at")
+  emailVerifiedAt      DateTime?            @map("email_verified_at")
   createdAt            DateTime             @default(now()) @map("created_at")
   updatedAt            DateTime             @updatedAt @map("updated_at")
 
@@ -117,6 +120,8 @@ model User {
   favoriteProducts    FavoriteProduct[]
   savedAddresses      CustomerAddress[]
   sessions            UserSession[]
+  auditLogs           AuditLog[]
+  passwordResetTokens PasswordResetToken[]
 
   @@map("users")
 }
@@ -337,10 +342,11 @@ model Payment {
   subscriptionId String   @map("subscription_id") @db.Uuid
   amountKz       Decimal  @map("amount_kz") @db.Decimal(12, 2)
   method         String   @default("TRANSFERENCIA")
-  reference      String?
-  notes          String?
-  paidAt         DateTime @default(now()) @map("paid_at")
-  createdAt      DateTime @default(now()) @map("created_at")
+  reference        String?
+  notes            String?
+  recordedByUserId String?  @map("recorded_by_user_id") @db.Uuid
+  paidAt           DateTime @default(now()) @map("paid_at")
+  createdAt        DateTime @default(now()) @map("created_at")
 
   restaurant   Restaurant   @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
   subscription Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
@@ -512,9 +518,10 @@ model RenewalRequest {
   reference      String
   proofUrl       String?              @map("proof_url")
   notes          String?
-  status         RenewalRequestStatus @default(PENDING)
-  reviewedAt     DateTime?            @map("reviewed_at")
-  createdAt      DateTime             @default(now()) @map("created_at")
+  status           RenewalRequestStatus @default(PENDING)
+  reviewedByUserId String?              @map("reviewed_by_user_id") @db.Uuid
+  reviewedAt       DateTime?            @map("reviewed_at")
+  createdAt        DateTime             @default(now()) @map("created_at")
 
   restaurant   Restaurant    @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
   subscription Subscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
@@ -574,4 +581,69 @@ model UserSession {
 
   @@index([userId, expiresAt])
   @@map("user_sessions")
+}
+
+model RateLimitBucket {
+  key          String    @id
+  count        Int       @default(1)
+  resetAt      DateTime  @map("reset_at")
+  blockedUntil DateTime? @map("blocked_until")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  @@index([resetAt])
+  @@map("rate_limit_buckets")
+}
+
+model AuditLog {
+  id           String   @id @default(uuid()) @db.Uuid
+  actorUserId  String?  @map("actor_user_id") @db.Uuid
+  actorEmail   String?  @map("actor_email")
+  action       String
+  entityType   String   @map("entity_type")
+  entityId     String?  @map("entity_id")
+  restaurantId String?  @map("restaurant_id") @db.Uuid
+  metadata     Json?
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  actorUser User? @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([actorUserId, createdAt])
+  @@index([restaurantId, createdAt])
+  @@map("audit_logs")
+}
+
+model CommercialDiagnosticLead {
+  id                String   @id @default(uuid()) @db.Uuid
+  businessType      String   @map("business_type")
+  orderChannel      String   @map("order_channel")
+  dailyOrdersBucket String   @map("daily_orders_bucket")
+  hasDigitalMenu    String   @map("has_digital_menu")
+  painPointsJson    Json     @map("pain_points_json")
+  recommendedPlan   PlanTier @map("recommended_plan")
+  contactName       String?  @map("contact_name")
+  contactPhone      String?  @map("contact_phone")
+  restaurantName    String?  @map("restaurant_name")
+  city              String?
+  sourcePage        String?  @map("source_page")
+  status            String   @default("NEW")
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@index([recommendedPlan, createdAt])
+  @@map("commercial_diagnostic_leads")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@map("password_reset_tokens")
 }

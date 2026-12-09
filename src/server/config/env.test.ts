@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { PrismaClient } from '@prisma/client';
 import {
   deriveJwtSecretFromEnv,
+  getJwtSecret,
   getPilotBillingInfo,
   parseServerEnv,
   resolveJwtSecret,
@@ -185,5 +186,40 @@ test('parseServerEnv enables Google auth with GOOGLE_CLIENT_ID only (no secret r
   assert.equal(withViteFallback.googleAuthConfigured, true);
   assert.equal(withViteFallback.googleClientId, '9876543210-xyz.apps.googleusercontent.com');
 });
+
+test('getJwtSecret enforces >= 32 char secret in production and disables demo accounts by default on prod', () => {
+  const prevNodeEnv = process.env.NODE_ENV;
+  const prevJwtSecret = process.env.JWT_SECRET;
+
+  try {
+    process.env.NODE_ENV = 'production';
+    process.env.JWT_SECRET = 'short-secret';
+    assert.throws(() => getJwtSecret(), /32 caracteres/);
+
+    delete process.env.JWT_SECRET;
+    assert.throws(() => getJwtSecret(), /obrigatório em produção/);
+
+    process.env.JWT_SECRET = 'a'.repeat(32);
+    assert.equal(getJwtSecret(), 'a'.repeat(32));
+  } finally {
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+    if (prevJwtSecret === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = prevJwtSecret;
+  }
+
+  const prodEnv = parseServerEnv({
+    NODE_ENV: 'production',
+    VERCEL_ENV: 'production',
+  });
+  assert.equal(prodEnv.demoAccountsEnabled, false);
+
+  const previewEnv = parseServerEnv({
+    NODE_ENV: 'production',
+    VERCEL_ENV: 'preview',
+  });
+  assert.equal(previewEnv.demoAccountsEnabled, true);
+});
+
 
 

@@ -267,3 +267,174 @@ test('API rejects forged Bearer tokens, CSRF session refresh attempts from untru
     else process.env.APP_URL = prevAppUrl;
   }
 });
+
+test('API hides architecture & demo-login in production and guards forgot/reset password, diagnostic leads, and admin audit routes', async () => {
+  const prevDbUrl = process.env.DATABASE_URL;
+  const prevDirectUrl = process.env.DIRECT_URL;
+  const prevVercelEnv = process.env.VERCEL_ENV;
+  const prevDemoEnabled = process.env.ENABLE_DEMO_ACCOUNTS;
+  const prevNodeEnv = process.env.NODE_ENV;
+
+  try {
+    // 1) In production without ENABLE_DEMO_ACCOUNTS=true, demo-login -> 403 and meta/architecture -> 404
+    process.env.NODE_ENV = 'production';
+    process.env.VERCEL_ENV = 'production';
+    delete process.env.ENABLE_DEMO_ACCOUNTS;
+    process.env.DATABASE_URL = 'postgresql://audit:audit@127.0.0.1:5432/flowmenu_test';
+
+    const prodApp = createApiApp();
+    const prodServer = http.createServer(prodApp);
+    await new Promise<void>((resolve) => prodServer.listen(0, '127.0.0.1', resolve));
+    try {
+      const addr = prodServer.address();
+      assert.ok(addr && typeof addr === 'object');
+      const prodBase = `http://127.0.0.1:${addr.port}`;
+
+      const demoRes = await fetch(`${prodBase}/api/auth/demo-login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountKey: 'PRO' }),
+      });
+      assert.equal(demoRes.status, 403);
+
+      const archRes = await fetch(`${prodBase}/api/meta/architecture`);
+      assert.equal(archRes.status, 404);
+    } finally {
+      await new Promise<void>((resolve) => prodServer.close(() => resolve()));
+    }
+
+    // 2) Validation & auth checks in test mode
+    process.env.DATABASE_URL = 'postgresql://audit:audit@127.0.0.1:5432/flowmenu_test';
+    await withTestApiServer(async (baseUrl) => {
+      const forgotBad = await fetch(`${baseUrl}/api/auth/forgot-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'not-an-email' }),
+      });
+      assert.equal(forgotBad.status, 400);
+
+      const resetBad = await fetch(`${baseUrl}/api/auth/reset-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: 'short', password: 'Password123' }),
+      });
+      assert.equal(resetBad.status, 400);
+
+      const leadBad = await fetch(`${baseUrl}/api/public/diagnostic-leads`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ businessType: '', recommendedPlan: 'INVALID' }),
+      });
+      assert.equal(leadBad.status, 400);
+
+      const auditUnauth = await fetch(`${baseUrl}/api/admin/audit-logs`);
+      assert.equal(auditUnauth.status, 401);
+
+      const leadsUnauth = await fetch(`${baseUrl}/api/admin/diagnostic-leads`);
+      assert.equal(leadsUnauth.status, 401);
+    });
+
+    // 3) 503 DATABASE_UNCONFIGURED on forgot-password & diagnostic-leads when DB is absent
+    delete process.env.DATABASE_URL;
+    delete process.env.DIRECT_URL;
+    await withTestApiServer(async (baseUrl) => {
+      const forgotNoDb = await fetch(`${baseUrl}/api/auth/forgot-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'gestor@flowmenu.ao' }),
+      });
+      assert.equal(forgotNoDb.status, 503);
+
+      const leadNoDb = await fetch(`${baseUrl}/api/public/diagnostic-leads`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          businessType: 'Restaurante',
+          orderChannel: 'WhatsApp',
+          dailyOrdersBucket: '31 a 60',
+          hasDigitalMenu: 'Menu físico',
+          painPoints: ['pedidos'],
+          recommendedPlan: 'PRO',
+        }),
+      });
+      assert.equal(leadNoDb.status, 503);
+    });
+  } finally {
+    if (prevDbUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = prevDbUrl;
+
+    if (prevDirectUrl === undefined) delete process.env.DIRECT_URL;
+    else process.env.DIRECT_URL = prevDirectUrl;
+
+    if (prevVercelEnv === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = prevVercelEnv;
+
+    if (prevDemoEnabled === undefined) delete process.env.ENABLE_DEMO_ACCOUNTS;
+    else process.env.ENABLE_DEMO_ACCOUNTS = prevDemoEnabled;
+
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+  }
+});
+
+test('API enforces strict CORS origin allowlist even when ALLOW_DEV_ORIGINS=true in development/preview', async () => {
+  const prevNodeEnv = process.env.NODE_ENV;
+  const prevAllowDev = process.env.ALLOW_DEV_ORIGINS;
+  const prevDbUrl = process.env.DATABASE_URL;
+
+  try {
+    process.env.NODE_ENV = 'development';
+    process.env.ALLOW_DEV_ORIGINS = 'true';
+    process.env.DATABASE_URL = 'postgresql://audit:audit@127.0.0.1:5432/flowmenu_test';
+
+    const devApp = createApiApp();
+    const devServer = http.createServer(devApp);
+    await new Promise<void>((resolve) => devServer.listen(0, '127.0.0.1', resolve));
+
+    try {
+      const addr = devServer.address();
+      assert.ok(addr && typeof addr === 'object');
+      const devBase = `http://127.0.0.1:${addr.port}`;
+
+      const evilOriginRes = await fetch(`${devBase}/api/health`, {
+        headers: { Origin: 'https://evil-cors-site.example.com' },
+      });
+      assert.equal(evilOriginRes.status, 403);
+      const evilBody = (await evilOriginRes.json()) as Record<string, unknown>;
+      assert.equal(evilBody.error, 'CORS_FORBIDDEN');
+
+      const fakeRunAppRes = await fetch(`${devBase}/api/health`, {
+        headers: { Origin: 'https://evil-attacker.run.app' },
+      });
+      assert.equal(fakeRunAppRes.status, 403);
+
+      const allowedLocalRes = await fetch(`${devBase}/api/health`, {
+        headers: { Origin: 'http://localhost:3000' },
+      });
+      assert.equal(allowedLocalRes.status, 200);
+      assert.equal(allowedLocalRes.headers.get('access-control-allow-origin'), 'http://localhost:3000');
+
+      const allowedAisPreviewRes = await fetch(`${devBase}/api/health`, {
+        headers: { Origin: 'https://ais-pre-flowmenu.europe-west2.run.app' },
+      });
+      assert.equal(allowedAisPreviewRes.status, 200);
+      assert.equal(
+        allowedAisPreviewRes.headers.get('access-control-allow-origin'),
+        'https://ais-pre-flowmenu.europe-west2.run.app',
+      );
+    } finally {
+      await new Promise<void>((resolve) => devServer.close(() => resolve()));
+    }
+  } finally {
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+
+    if (prevAllowDev === undefined) delete process.env.ALLOW_DEV_ORIGINS;
+    else process.env.ALLOW_DEV_ORIGINS = prevAllowDev;
+
+    if (prevDbUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = prevDbUrl;
+  }
+});
+
+

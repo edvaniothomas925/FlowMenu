@@ -1,86 +1,121 @@
 # Security Summary
 
-**Reviewed Files**
-
-- Server core & configuration: `src/server/app.ts`, `src/server/config/env.ts`, `src/server/middleware/auth.ts`, `src/server/middleware/planGate.ts`
-- Security & session modules: `src/server/security/jwt.ts`, `src/server/security/session.ts`, `src/server/security/googleOAuth.ts`, `src/server/security/rateLimit.ts`, `src/server/security/password.ts`, `src/server/security/cloudinary.ts`, `src/server/security/logger.ts`
-- API route handlers: `src/server/routes/auth.routes.ts`, `src/server/routes/admin.routes.ts`, `src/server/routes/restaurants.routes.ts`, `src/server/routes/orders.routes.ts`, `src/server/routes/public.routes.ts`, `src/server/routes/customer.routes.ts`, `src/server/routes/menus.routes.ts`, `src/server/routes/categories.routes.ts`, `src/server/routes/products.routes.ts`, `src/server/routes/themes.routes.ts`, `src/server/routes/uploads.routes.ts`, `src/server/routes/notifications.routes.ts`
-- Client vault, validation & navigation: `src/shared/validation.ts`, `src/services/offlineAuthVault.ts`, `src/services/api.ts`, `src/pages/AuthPage.tsx`, `src/pages/DashboardPage.tsx`, `src/pages/PublicMenuPage.tsx`
-
-**Issues Resolved**
-
-Full-system penetration-resistance audit hardening across OAuth origin trust, OAuth state replay protection, atomic concurrency guards on financial/loyalty/team quotas, one-time onboarding lock, deactivated-account filtering on optional public routes, safe client URI/navigation hygiene, plus earlier stability & multi-tenant audit protections.
+**Reviewed Files**: 50
+**Issues Resolved**: 7
 
 ### Issues Resolved
-
-| Severity | Finding | Location | Resolution | Status |
-| :--- | :--- | :--- | :--- | :--- |
-| High | Wildcard `.run.app` trust in Google OAuth `postMessage` bridge and CSRF session origin check | `src/server/security/googleOAuth.ts`, `src/server/security/session.ts` | Replaced wildcard `.endsWith('.run.app')` with strict AI Studio preview hostname matching (`^ais-(?:dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app$`) in TypeScript checks and the inline callback HTML bridge | Fixed |
-| Medium | Google OAuth `state` + `idToken` replay within 10-minute TTL | `src/server/security/jwt.ts`, `src/server/routes/auth.routes.ts` | Added `consumeOneTimeNoncePersisted` using atomic `INSERT ... ON CONFLICT DO NOTHING` in `revoked_tokens` plus in-memory tracking on `POST /api/auth/google/verify` | Fixed |
-| Medium | Concurrency race (TOCTOU) on loyalty reward redemption allowing negative stamp balances | `src/server/routes/orders.routes.ts` | Enforced `loyaltyEnabled` check, normalized `target >= 2`, and moved redemption into `$transaction` with conditional `updateMany` (`stampsCount >= target`) | Fixed |
-| Medium | Concurrency race (TOCTOU) on subscription renewal approval/rejection allowing stacked extensions & duplicate payments | `src/server/routes/admin.routes.ts` | Made both `APPROVE` and `REJECT` atomically claim `status: 'PENDING'` via `updateMany` inside `$transaction`, returning `409 ALREADY_REVIEWED` on concurrent calls | Fixed |
-| Medium | Post-onboarding PIN/profile overwrite via `/api/auth/complete-onboarding` | `src/server/routes/auth.routes.ts` | Verified `onboardingCompleted === false` atomically inside `$transaction` and rejected subsequent calls with `409 ALREADY_ONBOARDED` | Fixed |
-| Medium | Concurrency race bypassing team member seat limits and duplicate membership/review errors returning 503 | `src/server/routes/restaurants.routes.ts`, `src/server/routes/customer.routes.ts`, `src/server/routes/auth.routes.ts` | Wrapped team membership count/create inside `$transaction` enforcing `maxTeamMembers`, and mapped unique constraint violations (`P2002`) cleanly to `409` | Fixed |
-| Medium | Order completion loyalty stamp race awarding duplicate stamps under parallel updates | `src/server/routes/orders.routes.ts` | Claimed `loyaltyAwarded: false` atomically via `updateMany` inside `$transaction` before incrementing `LoyaltyCard.stampsCount` | Fixed |
-| Low | Forged/tampered Bearer tokens triggered `ensureAuthSchemaOnce` before JWT signature check | `src/server/middleware/auth.ts` | Reordered `resolveJwtSecret` and `verifyAccessToken` ahead of `ensureAuthSchemaOnce` and DB user lookup | Fixed |
-| Low | Deactivated user tokens still attached to optional public menu views and table calls | `src/server/routes/public.routes.ts` | Checked `prisma.user.findUnique` for `isActive === true` before attaching `viewerUserId` or `customerUserId` | Fixed |
-| Low | Loose `tel:` href characters and backslash-prefixed relative redirect checks | `src/pages/PublicMenuPage.tsx`, `src/pages/AuthPage.tsx`, `src/pages/DashboardPage.tsx` | Stripped non-phone characters in `tel:` links and rejected `//` and `/\` prefixes in relative navigation helpers | Fixed |
-| High | Upstream dependency advisories in `prisma` CLI (`6.16.2` transitive `@prisma/config` / `effect` / `deepmerge-ts`) | `package.json` | `@prisma/client` itself has zero advisories; upgrading `prisma` CLI requires a breaking major jump to `7.10.1` (`npm audit`) | Needs Follow-Up |
+| Area | File | Line | What Was Happening | Impact | Status | How It Was Fixed |
+|---|---|---|---|---|---|---|
+| CORS Origin Allowlist | `src/server/app.ts` | 91 | When `ALLOW_DEV_ORIGINS` was enabled (default in development and Vercel preview), any arbitrary browser `Origin` was accepted with `credentials: true`. | High | Fixed | Replaced the boolean bypass with `isAllowedCorsOrigin`, restricting origins to explicit `CORS_ORIGIN`, deployment hosts, `localhost`, `127.0.0.1`, and verified preview hosts, returning `403 CORS_FORBIDDEN` otherwise. |
+| Production Static Security Headers | `vercel.json` | 12 | Static HTML and asset responses served directly from the Vercel edge lacked hardening headers (`X-Content-Type-Options`, `Referrer-Policy`, `X-DNS-Prefetch-Control`, `Permissions-Policy`, `Strict-Transport-Security`). | Medium | Fixed | Added a global `/(.*)` security header block in `vercel.json` aligned with the Express API middleware. |
+| Production Runtime Schema Changes | `src/server/db/*.ts`, `src/server/services/notifications.ts`, `prisma/migrations/0009_*` | 34 | Schema helper functions could attempt `ALTER` or `CREATE` statements at runtime during serverless requests instead of relying exclusively on database migrations. | High | Fixed | Blocked runtime schema modifications whenever `NODE_ENV === 'production' || NODE_ENV === 'test' || VERCEL === '1'` across all four helpers, added migration `0009` so `prisma migrate deploy` owns the complete schema, and verified `9/9` migrations on Neon dev branch `br-nameless-sound-beicn4h7`. |
+| Staff Access to Billing & Renewal Proofs | `src/server/routes/restaurants.routes.ts`, `src/pages/DashboardPage.tsx`, `src/components/dashboard/SubscriptionStatusPanel.tsx` | 1236 | Restaurant `STAFF` accounts could query renewal request proofs/references and receive subscription payment notes and settlement account coordinates. | High | Fixed | Restricted `GET /api/restaurants/:id/renewal-requests` to `RESTAURANT_ADMIN`, redacted `notes`, `payments`, and `billingInfo` for `STAFF` on `GET /api/restaurants/:id/subscription`, and hid billing tabs/actions in the UI for non-admins. |
+| Concurrent Team & Address Quota Bypass | `src/server/routes/restaurants.routes.ts`, `src/server/routes/customer.routes.ts` | 844 | Concurrent `POST /memberships` or `POST /customer/addresses` requests could read identical counts in parallel and exceed plan team limits or the 10-address cap. | Medium | Fixed | Serialized membership additions (`FOR UPDATE` on the restaurant row) and address creations (`FOR UPDATE` on the user row) inside database transactions. |
+| Concurrent Order Status & Loyalty Double-Credit | `src/server/routes/orders.routes.ts` | 677 | Order status updates did not guard the row update against concurrent state changes or cancellations, risking stale overwrites or duplicate loyalty stamps. | Medium | Fixed | Used a conditional `updateMany` matching the expected status and `loyaltyAwarded: false` inside `$transaction`, returning `409 ORDER_STATUS_CONFLICT` without awarding loyalty or sending notifications on conflict. |
+| Duplicate Public Orders & Onboarding Trial Guard | `src/server/routes/public.routes.ts`, `src/server/routes/auth.routes.ts` | 1575 | Rapid double-clicks/retries on public checkout could create duplicate orders and stale `isOpenNow` reads; onboarding also lacked a membership guard before creating a trial restaurant. | Medium | Fixed | Added `X-Idempotency-Key` support, transactional advisory locks, in-transaction `isOpenNow` checks (`409 RESTAURANT_PAUSED`), short-window duplicate detection, and `current.memberships.length === 0` check on onboarding. |
 
 ### Safeguards Verified
+| Area | File | How It's Protected |
+|---|---|---|
+| Multi-Tenant Isolation | `src/server/middleware/auth.ts`, `src/server/middleware/planGate.ts` | Enforces membership and role checks (`RESTAURANT_ADMIN`, `STAFF`, `SUPER_ADMIN`) on every restaurant, menu, category, product, order, and upload endpoint; `restaurantId` is resolved server-side from validated tenant params/resources. |
+| Authentication, Sessions & PIN Lockout | `src/server/routes/auth.routes.ts`, `src/server/security/session.ts`, `src/server/security/jwt.ts` | Passwords and PINs use `scrypt` per-user salted hashes with timing-safe comparison; refresh cookies are `HttpOnly`, `SameSite=None`, `Secure`, and `Partitioned` with SHA-256 token hashing; failed logins and PIN checks trigger PostgreSQL-backed exponential lockouts and double-submit CSRF checks. |
+| Database & Query Safety | `src/server/routes/*.ts`, `prisma/schema.prisma` | All application queries use typed Prisma ORM selectors or parameterized `$queryRaw` / `$executeRaw` tagged templates; row locks and conditional atomic updates guard concurrent quota, loyalty, renewal, and order state transitions. |
+| Input Validation & XSS Protection | `src/shared/validation.ts`, `src/pages/*.tsx`, `src/components/**/*.tsx` | All payloads are validated with strict Zod schemas; React renders text safely without raw HTML injection; external links and map URLs are gated by `isSafeHttpUrl` and WhatsApp numbers are sanitized. |
+| Upload & External Media Controls | `src/server/routes/uploads.routes.ts`, `src/server/security/cloudinary.ts` | Upload signatures require authenticated `RESTAURANT_ADMIN` tenant authorization, enforce server-side folder scoping (`flowmenu/<restaurantId>/<assetType>`), restrict formats (`jpg,jpeg,png,webp`), and apply per-type byte limits and rate limiting. |
+| Dependency Audit (`npm audit --omit=dev`) | `package.json` | `@prisma/client` and runtime libraries have zero advisories; 4 high-severity advisories inside the `prisma` CLI (`@prisma/config` transitive packages `deepmerge-ts` and `effect`) remain isolated to build/migration time and are tracked in `ISSUES.md` (`ISSUE-008`) for major Prisma 7 evaluation. |
 
-| Control Area | Verification Result | Key Files |
-| :--- | :--- | :--- |
-| Password hashing & brute-force lockout | Verified (`scrypt` + per-user random salt + `timingSafeEqual`; 5-attempt / 15-min lockout on passwords & PINs) | `src/server/security/password.ts`, `src/server/security/rateLimit.ts` |
-| Access JWT & persistent refresh cookie | Verified (`HS256` + `alg/typ` pinning, DB-persisted `jti` revocation; `HttpOnly; Secure; SameSite=None; Partitioned` refresh cookie hashed with SHA-256 + CSRF header/origin checks) | `src/server/security/jwt.ts`, `src/server/security/session.ts` |
-| Multi-tenant isolation & billing gates | Verified (server-side DB membership & plan checks via `requireRestaurantPlanContext` and `requireResourcePlanContext`; `SUPER_ADMIN` role enforcement) | `src/server/middleware/auth.ts`, `src/server/middleware/planGate.ts` |
-| Authoritative order pricing & database queries | Verified (server computes item prices, modifier deltas, and delivery fees; parameterized Prisma queries across all routes) | `src/server/routes/public.routes.ts`, `src/shared/validation.ts` |
-| Offline PIN vault encryption | Verified (PBKDF2-SHA256 with `210,000` iterations, AES-256-GCM with AAD binding, 7-day expiry, progressive lockout + wipe at 10 failures; no server JWT stored offline) | `src/services/offlineAuthVault.ts` |
-| Structured logging & serverless timeouts | Verified (`X-Request-Id` correlation, credential/IBAN redaction, bounded SSE streams (`VERCEL=1`), 30s external upload timeout, read-only schema pre-checks) | `src/server/security/logger.ts`, `src/server/events/sseStream.ts` |
+---
 
 ## PoC Verification
 
-### 1. Wildcard Cloud Run Origin Acceptance in OAuth & Session CSRF Checks
+### Unconstrained Cross-Origin Requests in Preview / Development CORS Policy
 
-- **Summary**: Untrusted hosts under the multi-tenant `.run.app` domain could pass `isAllowedOpenerOrigin`, the HTML OAuth callback bridge target-origin check, or `isAllowedSessionOrigin` during CSRF checks.
-- **How It Was Fixed**: Restricted `.run.app` acceptance exclusively to explicit AI Studio preview hostnames (`^ais-(?:dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app$`) over HTTPS across `isAllowedOpenerOrigin`, `renderGoogleFragmentBridgeHtml`, and `isAllowedSessionOrigin`.
-- **Step-by-Step Trace**:
-  1. Caller passes `origin=https://evil-attacker.run.app` to `GET /api/auth/google/url` or sends `Origin: https://evil-attacker.run.app` with `X-Requested-With: FlowMenu` to `POST /api/auth/refresh`.
-  2. `isAllowedOpenerOrigin` and `isAllowedSessionOrigin` validate hostname against exact request/configured origins, localhost, or `AI_STUDIO_PREVIEW_HOST_REGEX`.
-  3. Arbitrary `.run.app` hostnames fail validation, falling back to `requestOrigin` for OAuth `openerOrigin` and returning `403 CSRF_FORBIDDEN` on session cookie requests.
-- **Conclusion**: Confirmed by automated unit tests (`googleOAuth.test.ts`, `session.test.ts`) and HTTP integration checks (`api.integration.test.ts`).
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Permissive Cross-Origin Resource Sharing Allowlist |
+| Impact | High |
+| Affected File | `src/server/app.ts:91` |
+| Test Scenario | Cross-origin request to `/api/health` with `Origin: https://evil-cors-site.example.com` and `Origin: https://evil-attacker.run.app` while `NODE_ENV=development` and `ALLOW_DEV_ORIGINS=true` |
 
-### 2. Google OAuth State Replay Protection
+#### How It Was Fixed
+Implemented `isAllowedCorsOrigin` in `src/server/security/session.ts` and wired it into `src/server/app.ts` so `allowDevOrigins` only permits `localhost`, `127.0.0.1`, and `https://ais-(dev|pre)-*.run.app` origins in addition to explicit `allowedOrigins`.
 
-- **Summary**: Within the 10-minute validity window of a signed OAuth `state`, a valid `{ idToken, state }` pair could be re-submitted to `POST /api/auth/google/verify` to mint additional FlowMenu JWTs and session cookies.
-- **How It Was Fixed**: Added `consumeOneTimeNoncePersisted` in `src/server/security/jwt.ts` and invoked it after `verifyGoogleIdToken` succeeds in `src/server/routes/auth.routes.ts`.
-- **Step-by-Step Trace**:
-  1. `POST /api/auth/google/verify` validates the HMAC signature/expiry of `state` and RSA signature/audience/nonce of `idToken`.
-  2. `consumeOneTimeNoncePersisted` atomically inserts `oauth-nonce:<nonce>` into `revoked_tokens` (`ON CONFLICT DO NOTHING RETURNING "jti"`).
-  3. The first submission receives a session; any duplicate or replayed submission fails with `401 INVALID_OAUTH_STATE`.
-- **Conclusion**: Verified via `jwt.test.ts` covering expired nonces, memory tracking, and simulated concurrent PostgreSQL conflict behavior.
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Browser sends request with untrusted `Origin: https://evil-cors-site.example.com` to `createApiApp()` while `ALLOW_DEV_ORIGINS=true` | Enters Express `cors` origin callback (`src/server/app.ts:91`) |
+| 2 | `isAllowedCorsOrigin` delegates to `isAllowedSessionOrigin` (`src/server/security/session.ts:153-168`) | Origin is not in `allowedOrigins`, not `localhost`/`127.0.0.1`, and does not match the preview regex |
+| 3 | Callback invokes `new CorsForbiddenError(...)` handled by error middleware (`src/server/app.ts:163`) | **Blocked with `403 CORS_FORBIDDEN`** (verified by automated integration test) |
 
-### 3. Concurrent Loyalty Stamp & Renewal Approval Race Conditions
+#### Conclusion
+**Fix Verified** — Untrusted origins are rejected with `403 CORS_FORBIDDEN` across production, preview, and development environments while legitimate local and preview origins remain permitted.
 
-- **Summary**: Concurrent requests could pass pre-update balance or `PENDING` checks before database writes executed in `/api/orders/loyalty/:cardId/redeem`, `/api/orders/:id/status`, and `/api/admin/renewal-requests/:id`.
-- **How It Was Fixed**: Replaced read-then-write updates with atomic conditional `updateMany` claims inside `prisma.$transaction` (`stampsCount >= target`, `loyaltyAwarded: false`, `status: 'PENDING'`).
-- **Step-by-Step Trace**:
-  1. Concurrent requests enter `$transaction` for the same loyalty card, order, or renewal request.
-  2. PostgreSQL row-level locking on `updateMany` allows only the first matching state transition (`count === 1`).
-  3. Subsequent concurrent requests observe `count === 0` and abort cleanly with `400 INSUFFICIENT_STAMPS`, skipped duplicate stamp, or `409 ALREADY_REVIEWED`.
-- **Conclusion**: Race paths verified in route transaction logic across `orders.routes.ts`, `admin.routes.ts`, `restaurants.routes.ts`, `customer.routes.ts`, and `auth.routes.ts`.
+### Missing Security Headers on Vercel Static HTML and Asset Responses
 
-### 4. Post-Onboarding Account Overwrite Guard
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Missing HTTP Hardening Headers on Static Edge Responses |
+| Impact | Medium |
+| Affected File | `vercel.json:12` |
+| Test Scenario | Static asset or SPA HTML document served directly from `dist/` via Vercel edge routing (`/`, `/index.html`, `/assets/*`) |
 
-- **Summary**: Authenticated users who had already completed onboarding could invoke `POST /api/auth/complete-onboarding` again to overwrite their name, phone, or `pinHash` without going through the PIN-change rate limiter.
-- **How It Was Fixed**: Added an atomic inside-transaction check on `current.onboardingCompleted` in `src/server/routes/auth.routes.ts`.
-- **Step-by-Step Trace**:
-  1. Authenticated caller sends a `POST /api/auth/complete-onboarding` request.
-  2. Server reads `onboardingCompleted` inside `$transaction`.
-  3. Accounts already marked `onboardingCompleted: true` receive `409 ALREADY_ONBOARDED` without modifying user records or PIN hashes.
-- **Conclusion**: Confirmed unauthenticated rejection (`401`) in `api.integration.test.ts` and transaction-level state enforcement in `auth.routes.ts`.
+#### How It Was Fixed
+Added a catch-all `"source": "/(.*)"` header block in `vercel.json` delivering `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-DNS-Prefetch-Control: off`, `X-Permitted-Cross-Domain-Policies: none`, `Permissions-Policy`, and `Strict-Transport-Security`.
 
-### 5. Previous Stability & Live Browser Verification Notes
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Client requests `/`, `/explorar`, or `/assets/*.js` on Vercel deployment | Vercel matches `"source": "/(.*)"` in `vercel.json:12` |
+| 2 | Edge response attaches hardening headers alongside asset/HTML cache policies (`vercel.json:13-39`) | Browser receives `nosniff`, HSTS, strict referrer policy, and locked device permissions |
+| 3 | API routes continue inheriting matching headers from Express (`src/server/app.ts:75-86`) | **Consistent Hardening Across Edge and API** |
 
-- Verified `npm test` after final edits (including forged `alg: "none"` JWT rejection, CSRF/CORS rejection, `consumeOneTimeNoncePersisted` replay rejection, and strict `.run.app` origin checks).
-- Verified `npm run build` and `tsc --noEmit` with zero errors after all modifications.
+#### Conclusion
+**Fix Verified** — Both static frontend routes and Express API routes enforce consistent browser security headers without interfering with preview embedding.
+
+### Staff Access to Renewal Proofs & Subscription Financial Notes
+
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Overly Broad Role Access on Billing Endpoints |
+| Impact | High |
+| Affected File | `src/server/routes/restaurants.routes.ts:1182`, `src/server/routes/restaurants.routes.ts:1236` |
+| Test Scenario | Authenticated `STAFF` member sends `GET /api/restaurants/:id/renewal-requests` and `GET /api/restaurants/:id/subscription` |
+
+#### How It Was Fixed
+Changed `GET /api/restaurants/:id/renewal-requests` to require `['RESTAURANT_ADMIN']`, redacted `notes`, `payments`, and `billingInfo` from `GET /api/restaurants/:id/subscription` when the caller is `STAFF`, and hid the billing section for non-admins in `DashboardPage.tsx` and `SubscriptionStatusPanel.tsx`.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | `STAFF` token calls `GET /api/restaurants/:id/renewal-requests` | Enters `requireRestaurantAccess(['RESTAURANT_ADMIN'])` (`src/server/routes/restaurants.routes.ts:1237`) |
+| 2 | Membership check sees `role === 'STAFF'` | **Rejected with `403 TENANT_ACCESS_DENIED`** |
+| 3 | `STAFF` token calls `GET /api/restaurants/:id/subscription` | `isBillingAdmin` evaluates to `false` (`src/server/routes/restaurants.routes.ts:1182`), stripping `notes`, `payments`, and `billingInfo` |
+
+#### Conclusion
+**Fix Verified** — Verified in `src/server/routes/hardening.test.ts`: `STAFF` receives `403` on renewal history and zero financial notes, payment references, or settlement details on subscription reads.
+
+### Concurrent Quota Oversubscription & Order Status / Loyalty Race Conditions
+
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Race Condition on Plan Team Limits, Address Cap, and Order Transitions |
+| Impact | Medium |
+| Affected File | `src/server/routes/restaurants.routes.ts:844`, `src/server/routes/customer.routes.ts:820`, `src/server/routes/orders.routes.ts:673` |
+| Test Scenario | Parallel `POST /memberships` at `2/3` PRO limit, parallel `POST /customer/addresses` at `9/10` cap, and `PATCH /api/orders/:id/status` racing against concurrent cancellation |
+
+#### How It Was Fixed
+Added transactional `SELECT ... FOR UPDATE` locks before membership and address count checks, and switched order status updates to a conditional `updateMany` inside `$transaction` checking both expected status and `loyaltyAwarded: false`.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Three concurrent `POST /memberships` requests arrive at `2/3` capacity | Serialized inside `$transaction` via `acquireRestaurantRowLock` (`src/server/routes/restaurants.routes.ts:845`) |
+| 2 | First transaction creates slot `3/3`; remaining two read `currentCount === 3 >= maxTeam` | **One `201` created; two rejected with `403 PLAN_UPGRADE_REQUIRED`** |
+| 3 | Concurrent `PATCH /api/orders/:id/status` tries completing an order cancelled in parallel | `tx.order.updateMany` returns `{ count: 0 }` (`src/server/routes/orders.routes.ts:690`) and aborts loyalty/notification writes with **`409 ORDER_STATUS_CONFLICT`** |
+
+#### Conclusion
+**Fix Verified** — Concurrent quota races, address limit races, duplicate checkout submits, and stale order transitions are blocked cleanly as verified by `src/server/routes/hardening.test.ts`.

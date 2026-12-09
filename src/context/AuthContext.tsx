@@ -134,6 +134,7 @@ interface AuthContextValue {
   updateOfflineSnapshot: (patch: Partial<OfflineOperationalSnapshot>) => Promise<void>;
   syncOfflineToOnline: () => Promise<'upgraded' | 'reauth_required' | 'still_offline'>;
   dismissSessionSyncNotice: () => void;
+  updateAccessToken: (newToken: string) => void;
   refreshMe: () => Promise<void>;
   refreshNotifications: () => Promise<void>;
   markNotificationsRead: (notificationId?: string) => Promise<void>;
@@ -688,6 +689,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setSessionSyncNotice(null);
   }, []);
 
+  const updateAccessToken = useCallback((newToken: string) => {
+    manualSessionOverrideRef.current = true;
+    setToken(newToken);
+  }, []);
+
   const refreshMe = useCallback(async () => {
     if (!token) return;
     const res = await fetchMe(token);
@@ -753,6 +759,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         updateOfflineSnapshot,
         syncOfflineToOnline,
         dismissSessionSyncNotice,
+        updateAccessToken,
         refreshMe,
         refreshNotifications,
         markNotificationsRead,

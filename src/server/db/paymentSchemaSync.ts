@@ -25,6 +25,13 @@ async function arePaymentColumnsAlreadyPresent(prisma: PrismaClient): Promise<bo
 }
 
 export async function ensureRestaurantPaymentColumnsOnce(prisma: PrismaClient): Promise<void> {
+  if (
+    process.env.NODE_ENV === 'production' ||
+    process.env.NODE_ENV === 'test' ||
+    process.env.VERCEL === '1'
+  ) {
+    return;
+  }
   if (!globalThis._flowmenuPaymentColsPromise) {
     globalThis._flowmenuPaymentColsPromise = (async () => {
       try {

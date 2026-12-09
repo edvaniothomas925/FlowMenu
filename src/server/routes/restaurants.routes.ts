@@ -1,5 +1,6 @@
 import { Router } from 'express';
-import type { Response } from 'express';
+import type { RequestHandler, Response } from 'express';
+import type { PrismaClient } from '@prisma/client';
 import { getPrismaClient } from '../db/prisma.ts';
 import {
   requireAuth,
@@ -13,23 +14,29 @@ import {
 } from '../middleware/planGate.ts';
 import { getPilotBillingInfo } from '../config/env.ts';
 import { logServerError } from '../security/logger.ts';
-import { createRateLimiter } from '../security/rateLimit.ts';
+import { createDistributedRateLimiter } from '../security/rateLimit.ts';
+import { recordAuditLog } from '../services/auditLog.ts';
+import {
+  createRestaurantWithQuotaGuard,
+  resolveUserAccountRestaurantQuota,
+} from '../services/restaurantQuota.ts';
 import {
   buildPlanUpgradeErrorBody,
   syncExpiredSubscriptions,
 } from '../services/subscriptionEnforcement.ts';
 import {
   computeBillingCyclePricing,
-  FREE_TRIAL_DAYS,
   getBillingCycleSpec,
   getCommercialPlanSpec,
   PLAN_LABELS,
 } from '../../shared/health.ts';
+import type { BillingCycleId, PlanTierId, SubscriptionStatusId } from '../../shared/health.ts';
 import {
   buildRenewalSubmittedNotificationCopy,
   buildTeamAddedNotificationCopy,
 } from '../../shared/notifications.ts';
 import { getPlanEntitlements, resolveEffectivePlan } from '../../shared/planFeatures.ts';
+import { evaluateAccountRestaurantQuota } from '../../shared/restaurantQuota.ts';
 import { evaluateSubscriptionAccess } from '../../shared/subscription.ts';
 import {
   dispatchSystemNotifications,
@@ -48,25 +55,66 @@ import {
   updateRestaurantStatusSchema,
   uuidParamSchema,
 } from '../../shared/validation.ts';
+import type { RestaurantStatus } from '../../types/auth.ts';
 
-const createRestaurantLimiter = createRateLimiter({
+const createRestaurantLimiter = createDistributedRateLimiter({
   windowMs: 15 * 60 * 1000,
   maxRequests: 15,
   keyPrefix: 'create_restaurant',
   message: 'Demasiados pedidos de criação de estabelecimento. Aguarde alguns minutos.',
 });
 
-const renewalRequestLimiter = createRateLimiter({
+const renewalRequestLimiter = createDistributedRateLimiter({
   windowMs: 15 * 60 * 1000,
   maxRequests: 12,
   keyPrefix: 'renewal_request',
   message: 'Demasiados envios de comprovativo em pouco tempo. Aguarde alguns minutos.',
 });
 
-export function createRestaurantsRouter(): Router {
-  const router = Router();
+function isPrismaUniqueConstraintError(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    (err as { code?: unknown }).code === 'P2002'
+  );
+}
 
-  router.use(requireAuth);
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+async function acquireRestaurantRowLock(tx: unknown, restaurantId: string): Promise<void> {
+  if (!UUID_PATTERN.test(restaurantId)) return;
+  const maybeRaw = tx as {
+    $queryRaw?: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>;
+  };
+  if (typeof maybeRaw.$queryRaw === 'function') {
+    await maybeRaw.$queryRaw`
+      SELECT id FROM "restaurants" WHERE id = ${restaurantId}::uuid FOR UPDATE
+    `;
+  }
+}
+
+export interface RestaurantsRouterDeps {
+  getPrisma?: () => PrismaClient;
+  authMiddleware?: RequestHandler;
+  syncExpired?: typeof syncExpiredSubscriptions;
+  ensurePaymentCols?: typeof ensureRestaurantPaymentColumnsOnce;
+  now?: () => Date;
+  disableCreateLimiter?: boolean;
+}
+
+export function createRestaurantsRouter(deps: RestaurantsRouterDeps = {}): Router {
+  const router = Router();
+  const resolvePrisma = deps.getPrisma ?? getPrismaClient;
+  const authGuard = deps.authMiddleware ?? requireAuth;
+  const runSyncExpired = deps.syncExpired ?? syncExpiredSubscriptions;
+  const runEnsurePaymentCols = deps.ensurePaymentCols ?? ensureRestaurantPaymentColumnsOnce;
+  const getNow = deps.now ?? (() => new Date());
+  const createLimiter: RequestHandler = deps.disableCreateLimiter
+    ? (_req, _res, next) => next()
+    : createRestaurantLimiter;
+
+  router.use(authGuard);
 
   router.get('/', async (req: AuthenticatedRequest, res: Response) => {
     const auth = req.auth!;
@@ -74,9 +122,9 @@ export function createRestaurantsRouter(): Router {
     const statusParam = typeof req.query.status === 'string' ? req.query.status.trim() : '';
 
     try {
-      const prisma = getPrismaClient();
-      await ensureRestaurantPaymentColumnsOnce(prisma);
-      await syncExpiredSubscriptions(prisma);
+      const prisma = resolvePrisma();
+      await runEnsurePaymentCols(prisma);
+      await runSyncExpired(prisma);
       const whereClause: Record<string, unknown> = {};
 
       if (auth.globalRole !== 'SUPER_ADMIN') {
@@ -181,9 +229,50 @@ export function createRestaurantsRouter(): Router {
         },
       });
 
-      const now = new Date();
+      const now = getNow();
+      const isUnfilteredUserList =
+        auth.globalRole !== 'SUPER_ADMIN' && !search && !statusParam;
+
+      const accountQuota =
+        auth.globalRole === 'SUPER_ADMIN'
+          ? evaluateAccountRestaurantQuota({
+              globalRole: 'SUPER_ADMIN',
+              ownedRestaurants: [],
+              now,
+            })
+          : isUnfilteredUserList
+            ? evaluateAccountRestaurantQuota({
+                globalRole: auth.globalRole,
+                ownedRestaurants: restaurants
+                  .filter((item) => item.memberships[0]?.role === 'RESTAURANT_ADMIN')
+                  .map((item) => {
+                    const latestSub = item.subscriptions[0];
+                    return {
+                      restaurantId: item.id,
+                      restaurantStatus: item.status as RestaurantStatus,
+                      subscription: latestSub
+                        ? {
+                            id: latestSub.id,
+                            plan: latestSub.plan as PlanTierId,
+                            status: latestSub.status as SubscriptionStatusId,
+                            billingCycle: latestSub.billingCycle as BillingCycleId,
+                            monthlyFeeKz: Number(latestSub.monthlyFeeKz),
+                            startsAt: latestSub.startsAt,
+                            expiresAt: latestSub.expiresAt,
+                          }
+                        : null,
+                    };
+                  }),
+                now,
+              })
+            : await resolveUserAccountRestaurantQuota(prisma, {
+                userId: auth.userId,
+                globalRole: auth.globalRole,
+                now,
+              });
 
       res.status(200).json({
+        accountQuota,
         restaurants: restaurants.map((item) => {
           const latestSub = item.subscriptions[0]
             ? {
@@ -229,7 +318,7 @@ export function createRestaurantsRouter(): Router {
     }
   });
 
-  router.post('/', createRestaurantLimiter, async (req: AuthenticatedRequest, res: Response) => {
+  router.post('/', createLimiter, async (req: AuthenticatedRequest, res: Response) => {
     const auth = req.auth!;
     const parsed = createRestaurantSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -244,132 +333,47 @@ export function createRestaurantsRouter(): Router {
     const requestedSlug = data.slug || slugifyRestaurantName(data.name) || 'restaurante';
 
     try {
-      const prisma = getPrismaClient();
+      const prisma = resolvePrisma();
+      await runSyncExpired(prisma);
 
-      if (auth.globalRole !== 'SUPER_ADMIN') {
-        const ownedCount = await prisma.membership.count({
-          where: { userId: auth.userId, role: 'RESTAURANT_ADMIN' },
-        });
-        if (ownedCount >= 10) {
-          res.status(403).json({
-            error: 'TENANT_LIMIT_REACHED',
-            message:
-              'Atingiu o limite máximo de 10 estabelecimentos por conta. Contacte a FlowBusiness para contas multi-rede.',
-          });
-          return;
-        }
-      }
-
-      let targetOwnerId = auth.userId;
-      if (data.ownerEmail) {
-        if (auth.globalRole !== 'SUPER_ADMIN') {
-          res.status(403).json({
-            error: 'FORBIDDEN',
-            message: 'Apenas o Super Admin da FlowBusiness pode criar restaurantes para outro utilizador.',
-          });
-          return;
-        }
-        const targetUser = await prisma.user.findUnique({
-          where: { email: data.ownerEmail },
-          select: { id: true, isActive: true },
-        });
-        if (!targetUser || !targetUser.isActive) {
-          res.status(404).json({
-            error: 'OWNER_NOT_FOUND',
-            message: 'O utilizador indicado como administrador deve registar uma conta primeiro.',
-          });
-          return;
-        }
-        targetOwnerId = targetUser.id;
-      }
-
-      const existingSlug = await prisma.restaurant.findUnique({
-        where: { slug: requestedSlug },
-        select: { id: true },
+      const outcome = await createRestaurantWithQuotaGuard({
+        prisma,
+        auth: {
+          userId: auth.userId,
+          globalRole: auth.globalRole,
+        },
+        data: {
+          name: data.name,
+          slug: requestedSlug,
+          description: data.description,
+          whatsappNumber: data.whatsappNumber,
+          phone: data.phone,
+          address: data.address,
+          neighborhood: data.neighborhood,
+          city: data.city,
+          openingHours: data.openingHours,
+          ownerEmail: data.ownerEmail,
+        },
+        now: getNow(),
       });
-      if (existingSlug) {
+
+      if (!outcome.ok) {
+        res.status(outcome.status).json(outcome.body);
+        return;
+      }
+
+      res.status(201).json({
+        restaurant: outcome.restaurant,
+        accountQuota: outcome.accountQuota,
+      });
+    } catch (error: unknown) {
+      if (isPrismaUniqueConstraintError(error)) {
         res.status(409).json({
           error: 'SLUG_TAKEN',
           message: 'Já existe um restaurante com este identificador público (slug). Escolha outro.',
         });
         return;
       }
-
-      const proPlanSpec = getCommercialPlanSpec('PRO');
-      const trialNow = new Date();
-      const trialExpiresAt = new Date(
-        trialNow.getTime() + FREE_TRIAL_DAYS * 24 * 60 * 60 * 1000,
-      );
-      trialExpiresAt.setUTCHours(23, 59, 59, 999);
-
-      const created = await prisma.$transaction(async (tx) => {
-        const restaurant = await tx.restaurant.create({
-          data: {
-            name: data.name,
-            slug: requestedSlug,
-            description: data.description ?? null,
-            status: 'ACTIVE',
-            menus: {
-              create: {
-                title: 'Cardápio Principal',
-                isPublished: false,
-              },
-            },
-            theme: {
-              create: {},
-            },
-            settings: {
-              create: {
-                whatsappNumber: data.whatsappNumber ?? null,
-                phone: data.phone ?? null,
-                address: data.address ?? null,
-                neighborhood: data.neighborhood ?? null,
-                city: data.city ?? 'Luanda',
-                openingHours: data.openingHours ?? null,
-              },
-            },
-            subscriptions: {
-              create: {
-                plan: 'PRO',
-                status: 'ACTIVE',
-                billingCycle: 'MONTHLY',
-                setupFeeKz: '0.00',
-                monthlyFeeKz: proPlanSpec.monthlyFeeKz.toFixed(2),
-                startsAt: trialNow,
-                expiresAt: trialExpiresAt,
-                notes: `Teste piloto gratuito de ${FREE_TRIAL_DAYS} dias (Plano Pro · 0 Kz implantação)`,
-              },
-            },
-          },
-          select: {
-            id: true,
-            name: true,
-            slug: true,
-            description: true,
-            status: true,
-            createdAt: true,
-            settings: true,
-          },
-        });
-
-        const shouldAttachMembership = auth.globalRole !== 'SUPER_ADMIN' || Boolean(data.ownerEmail);
-        if (shouldAttachMembership) {
-          await tx.membership.create({
-            data: {
-              userId: targetOwnerId,
-              restaurantId: restaurant.id,
-              role: 'RESTAURANT_ADMIN',
-              canManageOrders: true,
-              canManageAvailability: true,
-            },
-          });
-        }
-
-        return restaurant;
-      });
-
-      res.status(201).json({ restaurant: created });
-    } catch (error: unknown) {
       logServerError('restaurants_create', error);
       res.status(503).json({
         error: 'DATABASE_ERROR',
@@ -450,7 +454,8 @@ export function createRestaurantsRouter(): Router {
           effectivePlan,
           entitlements,
         });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('restaurants_get_by_id', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Não foi possível carregar os dados do restaurante.',
@@ -684,7 +689,15 @@ export function createRestaurantsRouter(): Router {
               : null,
           },
         });
-      } catch {
+      } catch (error: unknown) {
+        if (isPrismaUniqueConstraintError(error)) {
+          res.status(409).json({
+            error: 'SLUG_TAKEN',
+            message: 'Este slug público já está em uso por outro restaurante.',
+          });
+          return;
+        }
+        logServerError('restaurants_update', error);
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao actualizar estabelecimento.',
@@ -712,6 +725,15 @@ export function createRestaurantsRouter(): Router {
         where: { id: idCheck.data },
         data: { status: parsed.data.status },
         select: { id: true, name: true, slug: true, status: true },
+      });
+      await recordAuditLog(prisma, {
+        actorUserId: req.auth!.userId,
+        actorEmail: req.auth!.email,
+        action: 'RESTAURANT_STATUS_UPDATED',
+        entityType: 'RESTAURANT',
+        entityId: updated.id,
+        restaurantId: updated.id,
+        metadata: { status: updated.status },
       });
       res.status(200).json({ restaurant: updated });
     } catch (error: unknown) {
@@ -764,7 +786,8 @@ export function createRestaurantsRouter(): Router {
         });
 
         res.status(200).json({ memberships });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('restaurants_memberships_list', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Não foi possível carregar os membros do restaurante.',
@@ -779,8 +802,9 @@ export function createRestaurantsRouter(): Router {
       source: 'params',
       allowedRoles: ['RESTAURANT_ADMIN'],
       requireActiveBilling: true,
+      deps: { getPrisma: resolvePrisma },
     }),
-    requirePlanTeamQuota(),
+    requirePlanTeamQuota({ getPrisma: resolvePrisma }),
     async (req: AuthenticatedRequest, res: Response) => {
       const restaurantId = String(req.params.id);
       const parsed = addMembershipSchema.safeParse(req.body);
@@ -793,7 +817,7 @@ export function createRestaurantsRouter(): Router {
       }
 
       try {
-        const prisma = getPrismaClient();
+        const prisma = resolvePrisma();
         const targetUser = await prisma.user.findUnique({
           where: { email: parsed.data.email },
           select: { id: true, name: true, email: true, isActive: true },
@@ -819,6 +843,7 @@ export function createRestaurantsRouter(): Router {
         const maxTeam = billing?.entitlements.maxTeamMembers ?? null;
 
         const outcome = await prisma.$transaction(async (tx) => {
+          await acquireRestaurantRowLock(tx, restaurantId);
           const existing = await tx.membership.findUnique({
             where: {
               userId_restaurantId: {
@@ -1023,7 +1048,8 @@ export function createRestaurantsRouter(): Router {
         });
 
         res.status(200).json({ membership: updated });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('restaurants_membership_update', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao actualizar permissões do membro.',
@@ -1054,7 +1080,7 @@ export function createRestaurantsRouter(): Router {
             id: membershipCheck.data,
             restaurantId,
           },
-          select: { id: true, role: true },
+          select: { id: true, userId: true, role: true },
         });
 
         if (!existing) {
@@ -1075,9 +1101,35 @@ export function createRestaurantsRouter(): Router {
           }
         }
 
-        await prisma.membership.delete({ where: { id: existing.id } });
+        const now = new Date();
+        await prisma.$transaction(async (tx) => {
+          await tx.membership.delete({ where: { id: existing.id } });
+          await tx.user.update({
+            where: { id: existing.userId },
+            data: { sessionsRevokedAt: now },
+          });
+          await tx.userSession.updateMany({
+            where: { userId: existing.userId, revokedAt: null },
+            data: { revokedAt: now },
+          });
+        });
+
+        await recordAuditLog(prisma, {
+          actorUserId: req.auth!.userId,
+          actorEmail: req.auth!.email,
+          action: 'MEMBERSHIP_REMOVED',
+          entityType: 'MEMBERSHIP',
+          entityId: existing.id,
+          restaurantId,
+          metadata: {
+            targetUserId: existing.userId,
+            role: existing.role,
+          },
+        });
+
         res.status(200).json({ deleted: true });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('membership_delete', error);
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao remover membro do restaurante.',
@@ -1092,8 +1144,8 @@ export function createRestaurantsRouter(): Router {
     async (req: AuthenticatedRequest, res: Response) => {
       const restaurantId = String(req.params.id);
       try {
-        const prisma = getPrismaClient();
-        await syncExpiredSubscriptions(prisma, { restaurantId, force: true });
+        const prisma = resolvePrisma();
+        await runSyncExpired(prisma, { restaurantId, force: true });
         const [restaurantRecord, subscription] = await Promise.all([
           prisma.restaurant.findUnique({
             where: { id: restaurantId },
@@ -1128,15 +1180,22 @@ export function createRestaurantsRouter(): Router {
           }),
         ]);
 
+        const isBillingAdmin =
+          req.auth?.globalRole === 'SUPER_ADMIN' ||
+          req.restaurantMembership?.role === 'RESTAURANT_ADMIN';
+
         const serializedSub = subscription
           ? {
               ...subscription,
+              notes: isBillingAdmin ? subscription.notes : null,
               setupFeeKz: Number(subscription.setupFeeKz),
               monthlyFeeKz: Number(subscription.monthlyFeeKz),
-              payments: subscription.payments.map((p) => ({
-                ...p,
-                amountKz: Number(p.amountKz),
-              })),
+              payments: isBillingAdmin
+                ? subscription.payments.map((p) => ({
+                    ...p,
+                    amountKz: Number(p.amountKz),
+                  }))
+                : [],
             }
           : null;
 
@@ -1146,7 +1205,16 @@ export function createRestaurantsRouter(): Router {
         });
         const effectivePlan = resolveEffectivePlan(serializedSub);
         const entitlements = getPlanEntitlements(effectivePlan);
-        const billingInfo = getPilotBillingInfo(process.env);
+        const billingInfo = isBillingAdmin
+          ? getPilotBillingInfo(process.env)
+          : {
+              configured: false,
+              bankName: null,
+              iban: null,
+              accountHolder: null,
+              multicaixaPhone: null,
+              supportWhatsapp: null,
+            };
 
         res.status(200).json({
           subscription: serializedSub,
@@ -1155,7 +1223,8 @@ export function createRestaurantsRouter(): Router {
           entitlements,
           billingInfo,
         });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('restaurants_subscription_get', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Não foi possível carregar os dados do plano comercial.',
@@ -1166,11 +1235,11 @@ export function createRestaurantsRouter(): Router {
 
   router.get(
     '/:id/renewal-requests',
-    requireRestaurantAccess(['RESTAURANT_ADMIN', 'STAFF']),
+    requireRestaurantAccess(['RESTAURANT_ADMIN']),
     async (req: AuthenticatedRequest, res: Response) => {
       const restaurantId = String(req.params.id);
       try {
-        const prisma = getPrismaClient();
+        const prisma = resolvePrisma();
         const requests = await prisma.renewalRequest.findMany({
           where: { restaurantId },
           orderBy: { createdAt: 'desc' },
@@ -1196,7 +1265,10 @@ export function createRestaurantsRouter(): Router {
             amountKz: Number(item.amountKz),
           })),
         });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('restaurants_renewal_requests_list', error, {
+          requestId: res.locals.requestId,
+        });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Não foi possível carregar o histórico de pedidos de renovação.',
@@ -1310,7 +1382,10 @@ export function createRestaurantsRouter(): Router {
             amountKz: Number(created.amountKz),
           },
         });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('restaurants_renewal_request_create', error, {
+          requestId: res.locals.requestId,
+        });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao submeter pedido de renovação.',
@@ -1440,7 +1515,8 @@ export function createRestaurantsRouter(): Router {
         });
 
         res.status(201).json(result);
-      } catch {
+      } catch (error: unknown) {
+        logServerError('restaurants_apply_template', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Não foi possível importar o modelo de cardápio.',

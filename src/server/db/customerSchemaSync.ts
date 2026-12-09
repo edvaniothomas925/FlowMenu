@@ -32,6 +32,13 @@ async function isCustomerSchemaAlreadySynced(prisma: PrismaClient): Promise<bool
 }
 
 export async function ensureCustomerExperienceSchemaOnce(prisma: PrismaClient): Promise<void> {
+  if (
+    process.env.NODE_ENV === 'production' ||
+    process.env.NODE_ENV === 'test' ||
+    process.env.VERCEL === '1'
+  ) {
+    return;
+  }
   if (!globalThis._flowmenuCustomerSchemaPromise) {
     globalThis._flowmenuCustomerSchemaPromise = (async () => {
       try {

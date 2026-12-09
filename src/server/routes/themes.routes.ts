@@ -7,6 +7,7 @@ import {
   requirePlanFeature,
   requireRestaurantPlanContext,
 } from '../middleware/planGate.ts';
+import { logServerError } from '../security/logger.ts';
 import { buildPlanUpgradeErrorBody } from '../services/subscriptionEnforcement.ts';
 import { DEFAULT_THEME_VALUES } from '../../shared/planFeatures.ts';
 import { updateThemeSchema } from '../../shared/validation.ts';
@@ -44,7 +45,8 @@ export function createThemesRouter(): Router {
         });
 
         res.status(200).json({ theme });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('themes_get', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao carregar tema do restaurante.',
@@ -135,7 +137,8 @@ export function createThemesRouter(): Router {
         });
 
         res.status(200).json({ theme });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('themes_update', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao guardar tema do restaurante.',

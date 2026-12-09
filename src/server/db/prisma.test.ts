@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   enhancePostgresUrlForPool,
   isTransientConnectionClosedError,
+  summarizePrismaEventMessage,
 } from './prisma';
 
 test('isTransientConnectionClosedError detects Neon idle socket closure and Prisma P1017', () => {
@@ -44,4 +45,17 @@ test('enhancePostgresUrlForPool appends connect_timeout and pool_timeout without
   const parsedPreserved = new URL(preserved);
   assert.equal(parsedPreserved.searchParams.get('connect_timeout'), '30');
   assert.equal(parsedPreserved.searchParams.get('pool_timeout'), '20');
+});
+
+test('summarizePrismaEventMessage strips paths and source snippets and emits code-only summary in production', () => {
+  const raw =
+    'Invalid `prisma.userSession.findUnique()` invocation in /app/applet/src/server/routes/auth.routes.ts:804:48 801 await ensureAuthSchemaOnce(prisma); Raw query failed. Code: `42P01`. Message: `relation "rate_limit_buckets" does not exist`';
+
+  const prodSummary = summarizePrismaEventMessage(raw, 'production');
+  assert.equal(prodSummary, 'DATABASE_QUERY_ERROR (42P01)');
+
+  const devSummary = summarizePrismaEventMessage(raw, 'development');
+  assert.ok(!devSummary.includes('/app/applet'));
+  assert.ok(!devSummary.includes('ensureAuthSchemaOnce'));
+  assert.ok(devSummary.includes('42P01'));
 });

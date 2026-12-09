@@ -207,3 +207,33 @@ export interface RenewalRequestRecord {
     status: RestaurantStatus;
   };
 }
+
+export interface AdminAuditLogRecord {
+  id: string;
+  actorUserId: string | null;
+  actorEmail: string | null;
+  action: string;
+  entityType: string;
+  entityId: string | null;
+  restaurantId: string | null;
+  metadata: unknown;
+  createdAt: string;
+}
+
+export interface CommercialDiagnosticLeadRecord {
+  id: string;
+  businessType: string;
+  orderChannel: string;
+  dailyOrdersBucket: string;
+  hasDigitalMenu: string;
+  painPointsJson: string[];
+  recommendedPlan: PlanTierId;
+  contactName: string | null;
+  contactPhone: string | null;
+  restaurantName: string | null;
+  city: string | null;
+  sourcePage: string | null;
+  status: string;
+  createdAt: string;
+}
+

@@ -21,6 +21,8 @@ import {
   ApiError,
   fetchBootstrapStatus,
   fetchGoogleAuthUrl,
+  postForgotPassword,
+  postResetPassword,
   postVerifyGoogleIdToken,
 } from '../services/api.ts';
 import { OFFLINE_PIN_REGEX } from '../services/offlineAuthVault.ts';
@@ -34,12 +36,14 @@ import { FREE_TRIAL_DAYS } from '../shared/health.ts';
 import {
   bootstrapSuperAdminSchema,
   completeGoogleOnboardingSchema,
+  forgotPasswordSchema,
   loginSchema,
   registerSchema,
+  resetPasswordSchema,
 } from '../shared/validation.ts';
 import type { AuthUser, BootstrapStatusResponse } from '../types/auth.ts';
 
-type AuthTab = 'login' | 'register' | 'bootstrap';
+type AuthTab = 'login' | 'register' | 'bootstrap' | 'forgot' | 'reset';
 type AccountType = 'customer' | 'restaurant';
 
 function resolveRedirectTarget(
@@ -101,7 +105,16 @@ export function AuthPage() {
     logout,
   } = useAuth();
 
-  const initialTab: AuthTab = searchParams.get('modo') === 'registar' ? 'register' : 'login';
+  const modoParam = searchParams.get('modo');
+  const urlResetToken = searchParams.get('token') ?? '';
+  const initialTab: AuthTab =
+    modoParam === 'registar'
+      ? 'register'
+      : modoParam === 'recuperar'
+        ? urlResetToken
+          ? 'reset'
+          : 'forgot'
+        : 'login';
   const initialAccountType: AccountType =
     searchParams.get('tipo') === 'cliente' ? 'customer' : 'restaurant';
   const offlineParam = searchParams.get('offline') === '1';
@@ -118,6 +131,7 @@ export function AuthPage() {
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [restaurantName, setRestaurantName] = useState('');
+  const [resetToken, setResetToken] = useState(urlResetToken);
 
   // Offline PIN unlock state
   const [preferOfflineUnlock, setPreferOfflineUnlock] = useState(
@@ -142,6 +156,7 @@ export function AuthPage() {
   const [googleBusy, setGoogleBusy] = useState(false);
   const [demoBusyKey, setDemoBusyKey] = useState<DemoAccountKey | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   const popupRef = useRef<Window | null>(null);
   const googleVerifyingRef = useRef(false);
@@ -300,6 +315,7 @@ export function AuthPage() {
   function switchTab(next: AuthTab): void {
     setActiveTab(next);
     setErrorMessage(null);
+    setSuccessMessage(null);
   }
 
   async function handleGoogleLogin(): Promise<void> {
@@ -358,6 +374,57 @@ export function AuthPage() {
   async function handleSubmit(event: FormEvent): Promise<void> {
     event.preventDefault();
     setErrorMessage(null);
+    setSuccessMessage(null);
+
+    if (activeTab === 'forgot') {
+      const parsed = forgotPasswordSchema.safeParse({ email });
+      if (!parsed.success) {
+        setErrorMessage(parsed.error.issues[0]?.message ?? 'Introduza um email válido.');
+        return;
+      }
+      setSubmitting(true);
+      try {
+        const res = await postForgotPassword(parsed.data.email);
+        setSuccessMessage(res.message);
+      } catch (err: unknown) {
+        setErrorMessage(
+          err instanceof ApiError
+            ? err.message
+            : 'Não foi possível enviar o pedido de recuperação.',
+        );
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    if (activeTab === 'reset') {
+      const parsed = resetPasswordSchema.safeParse({
+        token: resetToken.trim(),
+        password,
+      });
+      if (!parsed.success) {
+        setErrorMessage(parsed.error.issues[0]?.message ?? 'Dados de recuperação inválidos.');
+        return;
+      }
+      setSubmitting(true);
+      try {
+        const res = await postResetPassword(parsed.data);
+        setPassword('');
+        setResetToken('');
+        setActiveTab('login');
+        setSuccessMessage(res.message);
+      } catch (err: unknown) {
+        setErrorMessage(
+          err instanceof ApiError
+            ? err.message
+            : 'Não foi possível actualizar a palavra-passe.',
+        );
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
 
     if (activeTab === 'login') {
       const parsed = loginSchema.safeParse({ email, password, rememberMe });
@@ -870,14 +937,14 @@ export function AuthPage() {
         ) : (
           <div
             className={
-              activeTab === 'login'
+              activeTab === 'login' && bootstrapStatus?.demoAccountsEnabled
                 ? 'w-full max-w-4xl grid grid-cols-1 lg:grid-cols-12 gap-6 items-start'
                 : 'w-full max-w-md'
             }
           >
             <div
               className={`${
-                activeTab === 'login' ? 'lg:col-span-6' : 'w-full'
+                activeTab === 'login' && bootstrapStatus?.demoAccountsEnabled ? 'lg:col-span-6' : 'w-full'
               } bg-white border border-[#DDE4E0] rounded-xl p-6 sm:p-8 space-y-6`}
             >
             <div className="space-y-1">
@@ -889,7 +956,11 @@ export function AuthPage() {
                     ? accountType === 'customer'
                       ? 'Criar Conta de Cliente'
                       : 'Criar Conta de Restaurante'
-                    : 'Configurar Super Admin'}
+                    : activeTab === 'forgot'
+                      ? 'Recuperar Palavra-passe'
+                      : activeTab === 'reset'
+                        ? 'Definir Nova Palavra-passe'
+                        : 'Configurar Super Admin'}
               </h1>
             </div>
 
@@ -950,38 +1021,40 @@ export function AuthPage() {
               </div>
             )}
 
-            <div
-              role="tablist"
-              aria-label="Modo de autenticação"
-              className="grid grid-cols-2 gap-1 p-1 bg-[#E7ECEA] rounded-lg"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'login'}
-                onClick={() => switchTab('login')}
-                className={`min-h-[42px] sm:min-h-0 py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
-                  activeTab === 'login'
-                    ? 'bg-white text-[#0B3B2B] shadow-xs'
-                    : 'text-[#475850] hover:text-[#0F1F18]'
-                }`}
+            {(activeTab === 'login' || activeTab === 'register') && (
+              <div
+                role="tablist"
+                aria-label="Modo de autenticação"
+                className="grid grid-cols-2 gap-1 p-1 bg-[#E7ECEA] rounded-lg"
               >
-                Entrar
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'register'}
-                onClick={() => switchTab('register')}
-                className={`min-h-[42px] sm:min-h-0 py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
-                  activeTab === 'register'
-                    ? 'bg-white text-[#0B3B2B] shadow-xs'
-                    : 'text-[#475850] hover:text-[#0F1F18]'
-                }`}
-              >
-                Criar Conta
-              </button>
-            </div>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'login'}
+                  onClick={() => switchTab('login')}
+                  className={`min-h-[42px] sm:min-h-0 py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                    activeTab === 'login'
+                      ? 'bg-white text-[#0B3B2B] shadow-xs'
+                      : 'text-[#475850] hover:text-[#0F1F18]'
+                  }`}
+                >
+                  Entrar
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'register'}
+                  onClick={() => switchTab('register')}
+                  className={`min-h-[42px] sm:min-h-0 py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                    activeTab === 'register'
+                      ? 'bg-white text-[#0B3B2B] shadow-xs'
+                      : 'text-[#475850] hover:text-[#0F1F18]'
+                  }`}
+                >
+                  Criar Conta
+                </button>
+              </div>
+            )}
 
             {activeTab === 'register' && (
               <div className="grid grid-cols-2 gap-2">
@@ -1029,6 +1102,15 @@ export function AuthPage() {
               </div>
             )}
 
+            {successMessage && (
+              <div
+                role="status"
+                className="p-3.5 rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] text-xs font-medium text-[#166534]"
+              >
+                {successMessage}
+              </div>
+            )}
+
             {errorMessage && (
               <div
                 role="alert"
@@ -1038,7 +1120,7 @@ export function AuthPage() {
               </div>
             )}
 
-            {activeTab !== 'bootstrap' && (
+            {activeTab !== 'bootstrap' && activeTab !== 'forgot' && activeTab !== 'reset' && (
               <div className="space-y-3">
                 <button
                   type="button"
@@ -1061,7 +1143,7 @@ export function AuthPage() {
             )}
 
             <form onSubmit={(e) => void handleSubmit(e)} noValidate className="space-y-4">
-              {activeTab !== 'login' && (
+              {(activeTab === 'register' || activeTab === 'bootstrap') && (
                 <div className="space-y-1.5">
                   <label htmlFor="auth-name" className="block text-xs font-semibold text-[#2A3B33]">
                     Nome completo
@@ -1079,21 +1161,40 @@ export function AuthPage() {
                 </div>
               )}
 
-              <div className="space-y-1.5">
-                <label htmlFor="auth-email" className="block text-xs font-semibold text-[#2A3B33]">
-                  Endereço de email
-                </label>
-                <input
-                  id="auth-email"
-                  type="email"
-                  autoComplete="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder={accountType === 'customer' ? 'cliente@email.ao' : 'nome@restaurante.ao'}
-                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
-                />
-              </div>
+              {activeTab === 'reset' && (
+                <div className="space-y-1.5">
+                  <label htmlFor="auth-reset-token" className="block text-xs font-semibold text-[#2A3B33]">
+                    Código de recuperação
+                  </label>
+                  <input
+                    id="auth-reset-token"
+                    type="text"
+                    required
+                    value={resetToken}
+                    onChange={(e) => setResetToken(e.target.value)}
+                    placeholder="Cole o código recebido por email"
+                    className="w-full px-3.5 py-2.5 text-sm font-mono bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
+                  />
+                </div>
+              )}
+
+              {activeTab !== 'reset' && (
+                <div className="space-y-1.5">
+                  <label htmlFor="auth-email" className="block text-xs font-semibold text-[#2A3B33]">
+                    Endereço de email
+                  </label>
+                  <input
+                    id="auth-email"
+                    type="email"
+                    autoComplete="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder={accountType === 'customer' ? 'cliente@email.ao' : 'nome@restaurante.ao'}
+                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
+                  />
+                </div>
+              )}
 
               {activeTab === 'register' && (
                 <div className="space-y-1.5">
@@ -1112,31 +1213,45 @@ export function AuthPage() {
                 </div>
               )}
 
-              <div className="space-y-1.5">
-                <label htmlFor="auth-password" className="block text-xs font-semibold text-[#2A3B33]">
-                  Palavra-passe
-                </label>
-                <div className="relative">
-                  <input
-                    id="auth-password"
-                    type={showPassword ? 'text' : 'password'}
-                    autoComplete={activeTab === 'login' ? 'current-password' : 'new-password'}
-                    required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder={activeTab === 'login' ? '••••••••' : 'Mínimo 8 caracteres'}
-                    className="w-full min-h-[44px] pl-3.5 pr-12 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label={showPassword ? 'Ocultar palavra-passe' : 'Mostrar palavra-passe'}
-                    className="absolute right-0.5 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-[#556960] hover:text-[#0F1F18] cursor-pointer"
-                  >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
+              {activeTab !== 'forgot' && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="auth-password" className="block text-xs font-semibold text-[#2A3B33]">
+                      {activeTab === 'reset' ? 'Nova palavra-passe' : 'Palavra-passe'}
+                    </label>
+                    {activeTab === 'login' && (
+                      <button
+                        type="button"
+                        onClick={() => switchTab('forgot')}
+                        data-testid="forgot-password-link"
+                        className="text-xs font-semibold text-[#0B3B2B] hover:underline cursor-pointer"
+                      >
+                        Esqueceu-se da palavra-passe?
+                      </button>
+                    )}
+                  </div>
+                  <div className="relative">
+                    <input
+                      id="auth-password"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete={activeTab === 'login' ? 'current-password' : 'new-password'}
+                      required
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder={activeTab === 'login' ? '••••••••' : 'Mínimo 8 caracteres'}
+                      className="w-full min-h-[44px] pl-3.5 pr-12 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'Ocultar palavra-passe' : 'Mostrar palavra-passe'}
+                      className="absolute right-0.5 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-[#556960] hover:text-[#0F1F18] cursor-pointer"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
 
               {activeTab === 'register' && accountType === 'restaurant' && (
                 <div className="space-y-1.5">
@@ -1158,7 +1273,7 @@ export function AuthPage() {
                 </div>
               )}
 
-              {activeTab !== 'bootstrap' && (
+              {(activeTab === 'login' || activeTab === 'register') && (
                 <label className="flex items-start gap-2.5 text-xs text-[#2A3B33] cursor-pointer select-none">
                   <input
                     id="auth-remember-me"
@@ -1187,12 +1302,37 @@ export function AuthPage() {
                     ? 'Iniciar Sessão'
                     : activeTab === 'register'
                       ? 'Criar Conta'
-                      : 'Criar Super Admin'}
+                      : activeTab === 'forgot'
+                        ? 'Enviar instruções'
+                        : activeTab === 'reset'
+                          ? 'Actualizar palavra-passe'
+                          : 'Criar Super Admin'}
               </button>
+
+              {(activeTab === 'forgot' || activeTab === 'reset') && (
+                <div className="flex items-center justify-between pt-1 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => switchTab('login')}
+                    className="font-semibold text-[#475850] hover:text-[#0B3B2B] cursor-pointer"
+                  >
+                    Voltar para entrar
+                  </button>
+                  {activeTab === 'forgot' && (
+                    <button
+                      type="button"
+                      onClick={() => switchTab('reset')}
+                      className="font-semibold text-[#0B3B2B] hover:underline cursor-pointer"
+                    >
+                      Já tenho um código
+                    </button>
+                  )}
+                </div>
+              )}
             </form>
             </div>
 
-            {activeTab === 'login' && (
+            {activeTab === 'login' && Boolean(bootstrapStatus?.demoAccountsEnabled) && (
               <section
                 aria-labelledby="demo-quick-access-heading"
                 data-testid="demo-quick-access-panel"

@@ -105,9 +105,14 @@ export function isAllowedSessionOrigin(options: {
   originOrReferer: string | undefined;
   requestOrigin: string | null;
   allowedOrigins: readonly string[];
+  allowDevOrigins?: boolean;
 }): boolean {
+  const allowDev =
+    options.allowDevOrigins ??
+    (process.env.NODE_ENV !== 'production' || process.env.ALLOW_DEV_ORIGINS === 'true');
+
   if (!options.originOrReferer) {
-    return true;
+    return !options.allowDevOrigins && process.env.NODE_ENV === 'production' ? false : true;
   }
 
   let parsedOrigin: string;
@@ -125,25 +130,48 @@ export function isAllowedSessionOrigin(options: {
     return true;
   }
 
-  try {
-    const url = new URL(parsedOrigin);
-    if (url.hostname === 'localhost' || url.hostname === '127.0.0.1') {
-      return true;
+  if (allowDev) {
+    try {
+      const url = new URL(parsedOrigin);
+      if (url.hostname === 'localhost' || url.hostname === '127.0.0.1') {
+        return true;
+      }
+      if (
+        url.protocol === 'https:' &&
+        /^ais-(?:dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i.test(url.hostname)
+      ) {
+        return true;
+      }
+    } catch {
+      return false;
     }
-    if (
-      url.protocol === 'https:' &&
-      /^ais-(?:dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i.test(url.hostname)
-    ) {
-      return true;
-    }
-  } catch {
-    return false;
   }
 
   return false;
 }
 
-export function verifyCookieCsrf(req: Request, allowedOrigins: readonly string[]): boolean {
+export function isAllowedCorsOrigin(options: {
+  origin: string | undefined;
+  allowedOrigins: readonly string[];
+  allowDevOrigins?: boolean;
+}): boolean {
+  if (!options.origin) {
+    return true;
+  }
+
+  return isAllowedSessionOrigin({
+    originOrReferer: options.origin,
+    requestOrigin: null,
+    allowedOrigins: options.allowedOrigins,
+    allowDevOrigins: options.allowDevOrigins,
+  });
+}
+
+export function verifyCookieCsrf(
+  req: Request,
+  allowedOrigins: readonly string[],
+  allowDevOrigins?: boolean,
+): boolean {
   const requestedWith = req.headers['x-requested-with'];
   if (requestedWith !== 'FlowMenu') {
     return false;
@@ -156,10 +184,19 @@ export function verifyCookieCsrf(req: Request, allowedOrigins: readonly string[]
         ? req.headers.referer
         : undefined;
 
+  if (!originOrReferer && process.env.NODE_ENV === 'production') {
+    const fetchSite = String(req.headers['sec-fetch-site'] ?? '').trim().toLowerCase();
+    if (fetchSite !== 'same-origin') {
+      return false;
+    }
+    return true;
+  }
+
   return isAllowedSessionOrigin({
     originOrReferer,
     requestOrigin: resolveRequestOrigin(req),
     allowedOrigins,
+    allowDevOrigins,
   });
 }
 

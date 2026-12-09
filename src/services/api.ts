@@ -1,4 +1,5 @@
 import type {
+  AccountRestaurantQuotaSummary,
   AuthResponse,
   AuthUser,
   BootstrapStatusResponse,
@@ -45,12 +46,14 @@ import type {
   HealthApiResponse,
 } from '../types/system.ts';
 import type {
+  AdminAuditLogRecord,
   AdminMenuRecord,
   AdminOrderRecord,
   AdminOverviewResponse,
   AdminPaymentRecord,
   AdminSubscriptionRecord,
   AdminUserRecord,
+  CommercialDiagnosticLeadRecord,
   RenewalRequestRecord,
   RenewalRequestStatus,
   RestaurantSubscriptionSummary,
@@ -65,11 +68,18 @@ import type {
 export class ApiError extends Error {
   public readonly status: number;
   public readonly code: string;
+  public readonly requiredPlan?: PlanTierId | null;
 
-  constructor(message: string, status: number, code = 'API_ERROR') {
+  constructor(
+    message: string,
+    status: number,
+    code = 'API_ERROR',
+    requiredPlan?: PlanTierId | null,
+  ) {
     super(message);
     this.status = status;
     this.code = code;
+    this.requiredPlan = requiredPlan;
   }
 }
 
@@ -123,7 +133,7 @@ async function requestJson<T>(
     });
 
     const data = (await response.json().catch(() => null)) as
-      | (T & { error?: string; message?: string })
+      | (T & { error?: string; message?: string; requiredPlan?: PlanTierId | null })
       | null;
 
     if (!response.ok && !(options.allow503Body && response.status === 503)) {
@@ -135,6 +145,7 @@ async function requestJson<T>(
         data?.message ?? `Pedido falhou com estado HTTP ${response.status}`,
         response.status,
         code,
+        data?.requiredPlan ?? null,
       );
     }
 
@@ -293,18 +304,38 @@ export function fetchMe(token: string): Promise<{ user: AuthUser }> {
   return requestJson<{ user: AuthUser }>('/api/auth/me', { token });
 }
 
+export function postForgotPassword(email: string): Promise<{
+  requested: boolean;
+  message: string;
+}> {
+  return requestJson<{ requested: boolean; message: string }>('/api/auth/forgot-password', {
+    method: 'POST',
+    body: { email },
+  });
+}
+
+export function postResetPassword(payload: {
+  token: string;
+  password: string;
+}): Promise<{ reset: boolean; message: string }> {
+  return requestJson<{ reset: boolean; message: string }>('/api/auth/reset-password', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
 export function fetchRestaurants(
   token: string,
   filters?: { search?: string; status?: RestaurantStatus | '' },
-): Promise<{ restaurants: RestaurantSummary[] }> {
+): Promise<{ restaurants: RestaurantSummary[]; accountQuota?: AccountRestaurantQuotaSummary }> {
   const params = new URLSearchParams();
   if (filters?.search?.trim()) params.set('search', filters.search.trim());
   if (filters?.status) params.set('status', filters.status);
   const query = params.toString();
-  return requestJson<{ restaurants: RestaurantSummary[] }>(
-    query ? `/api/restaurants?${query}` : '/api/restaurants',
-    { token },
-  );
+  return requestJson<{
+    restaurants: RestaurantSummary[];
+    accountQuota?: AccountRestaurantQuotaSummary;
+  }>(query ? `/api/restaurants?${query}` : '/api/restaurants', { token });
 }
 
 export function postCreateRestaurant(
@@ -321,8 +352,11 @@ export function postCreateRestaurant(
     openingHours?: string;
     ownerEmail?: string;
   },
-): Promise<{ restaurant: RestaurantSummary }> {
-  return requestJson<{ restaurant: RestaurantSummary }>('/api/restaurants', {
+): Promise<{ restaurant: RestaurantSummary; accountQuota?: AccountRestaurantQuotaSummary }> {
+  return requestJson<{
+    restaurant: RestaurantSummary;
+    accountQuota?: AccountRestaurantQuotaSummary;
+  }>('/api/restaurants', {
     method: 'POST',
     token,
     body: payload,
@@ -614,17 +648,46 @@ export async function uploadImageToCloudinary(
   assetType: 'product' | 'logo' | 'cover' | 'proof',
   file: File,
 ): Promise<string> {
+  const allowedMimes = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+  if (file.type && !allowedMimes.has(file.type.toLowerCase())) {
+    throw new ApiError(
+      'Formato de imagem não suportado. Utilize JPG, PNG ou WebP.',
+      400,
+      'INVALID_IMAGE_TYPE',
+    );
+  }
+
+  const fallbackMaxBytes = assetType === 'proof' ? 5 * 1024 * 1024 : 2 * 1024 * 1024;
+  if (file.size > fallbackMaxBytes) {
+    throw new ApiError(
+      `A imagem excede o limite máximo de ${Math.round(fallbackMaxBytes / (1024 * 1024))} MB.`,
+      400,
+      'IMAGE_TOO_LARGE',
+    );
+  }
+
   const sig = await requestJson<CloudinarySignatureResponse>('/api/uploads/signature', {
     method: 'POST',
     token,
     body: { restaurantId, assetType },
   });
 
+  if (sig.maxFileSizeBytes && file.size > sig.maxFileSizeBytes) {
+    throw new ApiError(
+      `A imagem excede o limite máximo de ${Math.round(sig.maxFileSizeBytes / (1024 * 1024))} MB.`,
+      400,
+      'IMAGE_TOO_LARGE',
+    );
+  }
+
   const formData = new FormData();
   formData.append('file', file);
   formData.append('api_key', sig.apiKey);
   formData.append('timestamp', String(sig.timestamp));
   formData.append('folder', sig.folder);
+  if (sig.allowedFormats) {
+    formData.append('allowed_formats', sig.allowedFormats);
+  }
   formData.append('signature', sig.signature);
 
   const uploadController = new AbortController();
@@ -847,10 +910,33 @@ export function postPublicOrder(
     redeemLoyaltyReward?: boolean;
     items: Array<{ productId: string; quantity: number; selectedOptionIds?: string[] }>;
   },
+  options?: { idempotencyKey?: string },
 ): Promise<CreatePublicOrderResponse> {
   return requestJson<CreatePublicOrderResponse>(`/api/public/orders/${encodeURIComponent(slug)}`, {
     method: 'POST',
     token: token ?? undefined,
+    body: payload,
+    extraHeaders: options?.idempotencyKey
+      ? { 'X-Idempotency-Key': options.idempotencyKey }
+      : undefined,
+  });
+}
+
+export function postPublicDiagnosticLead(payload: {
+  businessType: string;
+  orderChannel: string;
+  dailyOrdersBucket: string;
+  hasDigitalMenu: string;
+  painPoints: string[];
+  recommendedPlan: PlanTierId;
+  contactName?: string | null;
+  contactPhone?: string | null;
+  restaurantName?: string | null;
+  city?: string | null;
+  sourcePage?: string | null;
+}): Promise<{ leadId: string }> {
+  return requestJson<{ leadId: string }>('/api/public/diagnostic-leads', {
+    method: 'POST',
     body: payload,
   });
 }
@@ -988,14 +1074,16 @@ export function patchCustomerProfile(
     name: string;
     phone?: string | null;
     pin?: string;
+    currentCredential?: string;
     defaultFulfillment: FulfillmentType;
     defaultPaymentMethod?: string | null;
     defaultOrderNotes?: string | null;
   },
-): Promise<{ profile: CustomerProfileRecord }> {
+): Promise<{ profile: CustomerProfileRecord; token?: string }> {
   return requestJson('/api/customer/profile', {
     method: 'PATCH',
     token,
+    withCredentials: true,
     body: payload,
   });
 }
@@ -1480,3 +1568,18 @@ export function fetchAdminOrders(
   const qs = status ? `?status=${encodeURIComponent(status)}` : '';
   return requestJson<{ orders: AdminOrderRecord[] }>(`/api/admin/orders${qs}`, { token });
 }
+
+export function fetchAdminAuditLogs(
+  token: string,
+): Promise<{ auditLogs: AdminAuditLogRecord[] }> {
+  return requestJson<{ auditLogs: AdminAuditLogRecord[] }>('/api/admin/audit-logs', { token });
+}
+
+export function fetchAdminDiagnosticLeads(
+  token: string,
+): Promise<{ leads: CommercialDiagnosticLeadRecord[] }> {
+  return requestJson<{ leads: CommercialDiagnosticLeadRecord[] }>('/api/admin/diagnostic-leads', {
+    token,
+  });
+}
+

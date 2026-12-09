@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
@@ -217,6 +217,11 @@ export function PublicMenuPage() {
   const [orderResult, setOrderResult] = useState<CreatePublicOrderResponse | null>(null);
   const [copiedMessage, setCopiedMessage] = useState(false);
   const [failedHeaderImageUrls, setFailedHeaderImageUrls] = useState<Set<string>>(new Set());
+  const orderAttemptKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    orderAttemptKeyRef.current = null;
+  }, [cart, fulfillmentType, tableLabel, deliveryAddress, redeemLoyaltyReward]);
 
   useEffect(() => {
     if (mesaParam) {
@@ -941,8 +946,19 @@ export function PublicMenuPage() {
     }
 
     setSubmittingOrder(true);
+    if (!orderAttemptKeyRef.current) {
+      orderAttemptKeyRef.current =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `fm-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+    }
+    const idempotencyKey = orderAttemptKeyRef.current;
+
     try {
-      const res = await postPublicOrder(token ?? null, menuData.restaurant.slug, parsed.data);
+      const res = await postPublicOrder(token ?? null, menuData.restaurant.slug, parsed.data, {
+        idempotencyKey,
+      });
+      orderAttemptKeyRef.current = null;
       setOrderResult(res);
       setCart({});
       setRedeemLoyaltyReward(false);

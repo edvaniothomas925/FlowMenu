@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -7,10 +8,12 @@ import {
   CheckCircle2,
   ChevronRight,
   MessageCircle,
+  PhoneCall,
   RotateCcw,
   Sparkles,
   Store,
 } from 'lucide-react';
+import { ApiError, fetchSystemHealth, postPublicDiagnosticLead } from '../services/api.ts';
 import { COMMERCIAL_PLANS, formatKz } from '../shared/health.ts';
 import type { PlanTierId } from '../shared/health.ts';
 
@@ -157,6 +160,16 @@ export function ConversionExperience() {
   const [answers, setAnswers] = useState<Answers>(INITIAL_ANSWERS);
   const [showResult, setShowResult] = useState(false);
 
+  const [contactName, setContactName] = useState('');
+  const [contactPhone, setContactPhone] = useState('');
+  const [restaurantName, setRestaurantName] = useState('');
+  const [city, setCity] = useState('Luanda');
+  const [leadSending, setLeadSending] = useState(false);
+  const [leadSent, setLeadSent] = useState(false);
+  const [leadError, setLeadError] = useState<string | null>(null);
+  const persistedSignatureRef = useRef<string | null>(null);
+  const dbReadyRef = useRef<boolean | null>(null);
+
   useEffect(() => {
     try {
       const saved = window.sessionStorage.getItem(STORAGE_KEY);
@@ -191,6 +204,40 @@ export function ConversionExperience() {
   const plan = COMMERCIAL_PLANS.find((item) => item.id === recommendedPlan) ?? COMMERCIAL_PLANS[1];
   const progress = showResult ? 100 : started ? Math.round(((step + 1) / 5) * 100) : 0;
 
+  useEffect(() => {
+    if (!showResult) return;
+    let cancelled = false;
+    const payload = {
+      businessType: answers.business ?? 'Não indicado',
+      orderChannel: answers.channel ?? 'Não indicado',
+      dailyOrdersBucket: answers.volume ?? 'Não indicado',
+      hasDigitalMenu: answers.menu ?? 'Não indicado',
+      painPoints: answers.challenges,
+      recommendedPlan,
+      sourcePage: '/',
+    };
+    const signature = JSON.stringify(payload);
+    if (persistedSignatureRef.current === signature) return;
+
+    (async () => {
+      try {
+        if (dbReadyRef.current === null) {
+          const health = await fetchSystemHealth();
+          dbReadyRef.current = Boolean(health.database?.configured && health.database?.schemaReady);
+        }
+        if (cancelled || !dbReadyRef.current) return;
+        persistedSignatureRef.current = signature;
+        await postPublicDiagnosticLead(payload);
+      } catch {
+        // Non-blocking anonymous lead capture
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [showResult, answers, recommendedPlan]);
+
   function selectAnswer(key: 'business' | 'channel' | 'volume' | 'menu', value: string) {
     setAnswers((current) => ({ ...current, [key]: value }));
     setShowResult(false);
@@ -211,7 +258,52 @@ export function ConversionExperience() {
     setStep(0);
     setAnswers(INITIAL_ANSWERS);
     setShowResult(false);
+    setLeadSent(false);
+    setLeadError(null);
+    persistedSignatureRef.current = null;
     window.sessionStorage.removeItem(STORAGE_KEY);
+  }
+
+  async function handleContactSubmit(event: FormEvent) {
+    event.preventDefault();
+    setLeadError(null);
+    if (!contactName.trim() || !contactPhone.trim()) {
+      setLeadError('Indique o seu nome e número de telefone ou WhatsApp.');
+      return;
+    }
+    setLeadSending(true);
+    try {
+      if (dbReadyRef.current === null) {
+        const health = await fetchSystemHealth();
+        dbReadyRef.current = Boolean(health.database?.configured && health.database?.schemaReady);
+      }
+      if (!dbReadyRef.current) {
+        setLeadError('O registo automático de pedidos ainda não está disponível neste ambiente. Utilize o botão do WhatsApp acima para falar directamente connosco.');
+        return;
+      }
+      await postPublicDiagnosticLead({
+        businessType: answers.business ?? 'Não indicado',
+        orderChannel: answers.channel ?? 'Não indicado',
+        dailyOrdersBucket: answers.volume ?? 'Não indicado',
+        hasDigitalMenu: answers.menu ?? 'Não indicado',
+        painPoints: answers.challenges,
+        recommendedPlan,
+        contactName: contactName.trim(),
+        contactPhone: contactPhone.trim(),
+        restaurantName: restaurantName.trim() || null,
+        city: city.trim() || null,
+        sourcePage: '/',
+      });
+      setLeadSent(true);
+    } catch (err: unknown) {
+      setLeadError(
+        err instanceof ApiError
+          ? err.message
+          : 'Não foi possível registar o seu pedido de contacto agora.',
+      );
+    } finally {
+      setLeadSending(false);
+    }
   }
 
   const selectedChallenges = answers.challenges;
@@ -452,7 +544,7 @@ export function ConversionExperience() {
                       <p className="text-xs font-bold uppercase tracking-wider text-[#15803D]">Experimenta antes de decidir</p>
                       <h3 className="mt-1 text-xl sm:text-2xl font-extrabold">Explora exemplos de estabelecimentos</h3>
                     </div>
-                    <button type="button" onClick={() => { setShowResult(false); setStep(0); }} className="text-xs font-semibold text-[#0B3B2B] hover:underline">Alterar respostas</button>
+                    <button type="button" onClick={() => { setShowResult(false); setStep(0); }} className="text-xs font-semibold text-[#0B3B2B] hover:underline cursor-pointer">Alterar respostas</button>
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                     {DEMOS.map((demo) => {
@@ -463,9 +555,9 @@ export function ConversionExperience() {
                           <h4 className="mt-2 font-extrabold text-[#0F1F18]">{demo.name}</h4>
                           <p className="mt-1 text-xs text-[#556960]">{demo.type} · {demoPlan ? formatKz(demoPlan.monthlyFeeKz) + '/mês' : ''}</p>
                           <p className="mt-3 text-xs leading-relaxed text-[#475850]">{demo.description}</p>
-                          <a href={`/menu/${demo.slug}`} className="mt-4 inline-flex items-center gap-2 text-xs font-bold text-[#0B3B2B] hover:underline">
+                          <Link to={`/menu/${demo.slug}`} className="mt-4 inline-flex items-center gap-2 text-xs font-bold text-[#0B3B2B] hover:underline">
                             Explorar demonstração <ArrowRight className="w-3.5 h-3.5" />
-                          </a>
+                          </Link>
                         </article>
                       );
                     })}
@@ -475,13 +567,93 @@ export function ConversionExperience() {
                       <p className="text-sm font-bold">Queres experimentar como cliente?</p>
                       <p className="text-xs text-[#556960] mt-1">Abre um menu demonstrativo e explora os produtos e a experiência de consulta.</p>
                     </div>
-                    <a href="/menu/cafe-baia-marginal" className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#0B3B2B] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#104E3A] whitespace-nowrap">
+                    <Link to="/menu/cafe-baia-marginal" className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#0B3B2B] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#104E3A] whitespace-nowrap">
                       Explorar como cliente <ArrowRight className="w-3.5 h-3.5" />
-                    </a>
+                    </Link>
                   </div>
                 </div>
+
+                <div className="rounded-2xl bg-white p-5 sm:p-7 text-[#0F1F18]">
+                  <div className="flex items-start gap-3 mb-4">
+                    <div className="w-10 h-10 rounded-xl bg-[#F0FDF4] text-[#0B3B2B] flex items-center justify-center shrink-0">
+                      <PhoneCall className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="text-lg font-extrabold">Quer que a FlowBusiness entre em contacto?</h3>
+                      <p className="text-xs text-[#556960] mt-0.5">
+                        Deixe os seus dados opcionais para receber apoio personalizado na activação do plano {plan.name}.
+                      </p>
+                    </div>
+                  </div>
+
+                  {leadSent ? (
+                    <div
+                      role="status"
+                      data-testid="diagnostic-lead-confirmed"
+                      className="rounded-xl border border-[#BBF7D0] bg-[#F0FDF4] p-4 text-xs font-semibold text-[#166534] flex items-center gap-2"
+                    >
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>Pedido registado com sucesso. A nossa equipa comercial irá contactá-lo em breve.</span>
+                    </div>
+                  ) : (
+                    <form onSubmit={(e) => void handleContactSubmit(e)} className="space-y-3">
+                      {leadError && (
+                        <div
+                          role="alert"
+                          className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs font-medium text-[#991B1B]"
+                        >
+                          {leadError}
+                        </div>
+                      )}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <input
+                          type="text"
+                          value={contactName}
+                          onChange={(e) => setContactName(e.target.value)}
+                          placeholder="Seu nome *"
+                          aria-label="Seu nome"
+                          className="w-full px-3.5 py-2.5 text-sm border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
+                        />
+                        <input
+                          type="tel"
+                          value={contactPhone}
+                          onChange={(e) => setContactPhone(e.target.value)}
+                          placeholder="Telefone / WhatsApp * (ex.: +244 923 000 000)"
+                          aria-label="Telefone ou WhatsApp"
+                          className="w-full px-3.5 py-2.5 text-sm border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
+                        />
+                        <input
+                          type="text"
+                          value={restaurantName}
+                          onChange={(e) => setRestaurantName(e.target.value)}
+                          placeholder="Nome do estabelecimento (opcional)"
+                          aria-label="Nome do estabelecimento"
+                          className="w-full px-3.5 py-2.5 text-sm border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
+                        />
+                        <input
+                          type="text"
+                          value={city}
+                          onChange={(e) => setCity(e.target.value)}
+                          placeholder="Cidade (ex.: Luanda)"
+                          aria-label="Cidade"
+                          className="w-full px-3.5 py-2.5 text-sm border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={leadSending}
+                        data-testid="diagnostic-lead-submit"
+                        className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#0B3B2B] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#104E3A] disabled:opacity-60 cursor-pointer"
+                      >
+                        {leadSending ? 'A enviar pedido...' : 'Solicitar contacto da equipa'}
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    </form>
+                  )}
+                </div>
+
                 <div className="text-center">
-                  <button type="button" onClick={reset} className="inline-flex items-center gap-2 text-sm font-semibold text-[#C8E5D8] hover:text-white">
+                  <button type="button" onClick={reset} className="inline-flex items-center gap-2 text-sm font-semibold text-[#C8E5D8] hover:text-white cursor-pointer">
                     <RotateCcw className="w-4 h-4" /> Fazer diagnóstico novamente
                   </button>
                 </div>

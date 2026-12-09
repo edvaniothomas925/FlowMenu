@@ -3,6 +3,8 @@ import cors from 'cors';
 import express from 'express';
 import type { Express, NextFunction, Request, Response } from 'express';
 import { parseServerEnv } from './config/env.ts';
+import { ensureAuthSchemaOnce } from './db/authSchemaSync.ts';
+import { getPrismaClient } from './db/prisma.ts';
 import { createAdminRouter } from './routes/admin.routes.ts';
 import { createAuthRouter } from './routes/auth.routes.ts';
 import { createCategoriesRouter } from './routes/categories.routes.ts';
@@ -17,13 +19,23 @@ import { createRestaurantsRouter } from './routes/restaurants.routes.ts';
 import { createThemesRouter } from './routes/themes.routes.ts';
 import { createUploadsRouter } from './routes/uploads.routes.ts';
 import { logApiRequest, logServerError, resolveRequestId } from './security/logger.ts';
-import { createRateLimiter } from './security/rateLimit.ts';
+import { createDistributedRateLimiter } from './security/rateLimit.ts';
+import { isAllowedCorsOrigin } from './security/session.ts';
 
 class CorsForbiddenError extends Error {}
 
 export function createApiApp(): Express {
   const app = express();
   const env = parseServerEnv(process.env);
+
+  if (
+    env.databaseConfigured &&
+    env.nodeEnv !== 'production' &&
+    env.nodeEnv !== 'test' &&
+    process.env.VERCEL !== '1'
+  ) {
+    void ensureAuthSchemaOnce(getPrismaClient()).catch(() => {});
+  }
 
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -84,24 +96,32 @@ export function createApiApp(): Express {
   app.use(
     cors({
       origin: (origin, callback) => {
-        if (!origin) {
-          callback(null, true);
-          return;
-        }
-        if (allowedOrigins.includes(origin) || env.nodeEnv === 'development') {
+        if (
+          isAllowedCorsOrigin({
+            origin,
+            allowedOrigins,
+            allowDevOrigins: env.allowDevOrigins,
+          })
+        ) {
           callback(null, true);
           return;
         }
         callback(new CorsForbiddenError('Origem não autorizada pela política CORS.'));
       },
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Request-Id'],
+      allowedHeaders: [
+        'Content-Type',
+        'Authorization',
+        'X-Requested-With',
+        'X-Request-Id',
+        'X-Idempotency-Key',
+      ],
       credentials: true,
       maxAge: 600,
     }),
   );
 
-  const globalApiLimiter = createRateLimiter({
+  const globalApiLimiter = createDistributedRateLimiter({
     windowMs: 60 * 1000,
     maxRequests: 240,
     keyPrefix: 'global_api',

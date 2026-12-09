@@ -18,7 +18,7 @@ export function createHealthRouter(): Router {
       apiReady: true,
       timestamp: new Date().toISOString(),
       runtime: {
-        nodeVersion: process.version,
+        nodeVersion: env.nodeEnv === 'production' ? 'protected' : process.version,
         environment: env.nodeEnv,
       },
       database,
@@ -44,6 +44,15 @@ export function createHealthRouter(): Router {
   });
 
   router.get('/meta/architecture', (_req: Request, res: Response) => {
+    const env = parseServerEnv(process.env);
+    if (env.nodeEnv === 'production') {
+      res.status(404).json({
+        error: 'NOT_FOUND',
+        message: 'Endpoint não disponível em produção.',
+      });
+      return;
+    }
+
     res.status(200).json({
       product: 'FlowMenu',
       company: 'FlowBusiness',

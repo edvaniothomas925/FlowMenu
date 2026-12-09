@@ -81,7 +81,15 @@ function main() {
     const combined = `${stdout}\n${stderr}`;
 
     // P3005 ocorre quando as tabelas já foram criadas anteriormente com prisma db push sem tabela _prisma_migrations
-    if (combined.includes('P3005') || combined.includes('database schema is not empty')) {
+    const isProductionDeploy =
+      (process.env.VERCEL_ENV || '').trim().toLowerCase() === 'production';
+    const allowPushFallback =
+      !isProductionDeploy || process.env.ALLOW_DB_PUSH_FALLBACK === 'true';
+
+    if (
+      allowPushFallback &&
+      (combined.includes('P3005') || combined.includes('database schema is not empty'))
+    ) {
       console.log(
         '[FlowMenu Vercel] Schema existente detectado (P3005); a sincronizar alterações com prisma db push --skip-generate...',
       );
@@ -91,7 +99,12 @@ function main() {
       return;
     }
 
-    console.error('[FlowMenu Vercel] Falha ao sincronizar schema Prisma:', combined || migrateError);
+    const rawFailure = combined || (migrateError instanceof Error ? migrateError.message : String(migrateError));
+    const safeFailure = rawFailure
+      .replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, 'postgresql://[REDACTED]')
+      .replace(/(?:password|secret|token)\s*[:=]\s*[^\s,;]+/gi, '[REDACTED]')
+      .slice(0, 400);
+    console.error('[FlowMenu Vercel] Falha ao sincronizar schema Prisma:', safeFailure);
     process.exit(1);
   }
 }

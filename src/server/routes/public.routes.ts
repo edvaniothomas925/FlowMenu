@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
+import type { PrismaClient } from '@prisma/client';
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { parseServerEnv, resolveJwtSecret } from '../config/env.ts';
+import { ensureAuthSchemaOnce } from '../db/authSchemaSync.ts';
 import { ensureCustomerExperienceSchemaOnce } from '../db/customerSchemaSync.ts';
 import { getPrismaClient } from '../db/prisma.ts';
 import { ensureRestaurantPaymentColumnsOnce } from '../db/paymentSchemaSync.ts';
@@ -14,7 +16,7 @@ import {
 } from '../middleware/planGate.ts';
 import { isTokenRevokedPersisted, verifyAccessToken } from '../security/jwt.ts';
 import { logServerError } from '../security/logger.ts';
-import { createRateLimiter } from '../security/rateLimit.ts';
+import { createDistributedRateLimiter } from '../security/rateLimit.ts';
 import { dispatchSystemNotifications, notifyRestaurantMembers } from '../services/notifications.ts';
 import {
   resolveLoadedRestaurantBillingAccess,
@@ -54,23 +56,128 @@ import { parseProductOptionGroups } from '../../shared/productOptions.ts';
 import {
   createPublicOrderSchema,
   createTableCallSchema,
+  diagnosticLeadSchema,
   SLUG_REGEX,
   uuidParamSchema,
 } from '../../shared/validation.ts';
 
-const publicOrderLimiter = createRateLimiter({
+const publicOrderLimiter = createDistributedRateLimiter({
   windowMs: 15 * 60 * 1000,
   maxRequests: 25,
+  keyPrefix: 'public_order',
   message: 'Demasiados pedidos enviados em pouco tempo. Aguarde alguns minutos.',
 });
 
-const publicTableCallLimiter = createRateLimiter({
+const publicTableCallLimiter = createDistributedRateLimiter({
   windowMs: 15 * 60 * 1000,
   maxRequests: 20,
+  keyPrefix: 'public_table_call',
   message: 'Demasiados pedidos de atendimento em pouco tempo. Aguarde alguns instantes.',
 });
 
-export function createPublicRouter(): Router {
+const diagnosticLeadLimiter = createDistributedRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 15,
+  keyPrefix: 'public_diagnostic_lead',
+  message: 'Demasiados envios de diagnóstico em pouco tempo. Aguarde alguns minutos.',
+});
+
+const IDEMPOTENCY_KEY_REGEX = /^[a-zA-Z0-9_-]{8,80}$/;
+const ORDER_DEDUPE_WINDOW_MS = 12 * 1000;
+const ORDER_IDEMPOTENCY_TTL_MS = 2 * 60 * 1000;
+const publicOrderIdempotencyCache = new Map<
+  string,
+  { orderId: string; fingerprint: string; expiresAt: number }
+>();
+
+function prunePublicOrderIdempotencyCache(now = Date.now()): void {
+  for (const [key, entry] of publicOrderIdempotencyCache.entries()) {
+    if (entry.expiresAt <= now) {
+      publicOrderIdempotencyCache.delete(key);
+    }
+  }
+  while (publicOrderIdempotencyCache.size >= 500) {
+    const oldestKey = publicOrderIdempotencyCache.keys().next().value;
+    if (!oldestKey) break;
+    publicOrderIdempotencyCache.delete(oldestKey);
+  }
+}
+
+function buildPublicOrderFingerprint(params: {
+  restaurantId: string;
+  customerUserId: string | null;
+  customerName: string;
+  customerPhone: string | null;
+  fulfillmentType: string;
+  tableLabel: string | null;
+  deliveryAddress: string | null;
+  notes: string | null;
+  grandTotalKz: number;
+  redeemLoyaltyReward: boolean;
+  lines: ReadonlyArray<{ productId: string; quantity: number; selectedOptionIds: readonly string[] }>;
+}): string {
+  const canonicalLines = params.lines.map((line) => ({
+    productId: line.productId,
+    quantity: line.quantity,
+    selectedOptionIds: [...line.selectedOptionIds].sort(),
+  }));
+  return crypto
+    .createHash('sha256')
+    .update(
+      JSON.stringify({
+        restaurantId: params.restaurantId,
+        customerUserId: params.customerUserId,
+        customerName: params.customerName,
+        customerPhone: params.customerPhone,
+        fulfillmentType: params.fulfillmentType,
+        tableLabel: params.tableLabel,
+        deliveryAddress: params.deliveryAddress,
+        notes: params.notes,
+        grandTotalKz: params.grandTotalKz.toFixed(2),
+        redeemLoyaltyReward: params.redeemLoyaltyReward,
+        lines: canonicalLines,
+      }),
+    )
+    .digest('hex');
+}
+
+function doesOrderMatchLines(
+  orderItems: ReadonlyArray<{
+    productId: string | null;
+    quantity: number;
+    selectedOptionIds?: unknown;
+  }>,
+  expectedLines: ReadonlyArray<{
+    productId: string;
+    quantity: number;
+    selectedOptionIds: readonly string[];
+  }>,
+): boolean {
+  if (orderItems.length !== expectedLines.length) return false;
+  for (let i = 0; i < expectedLines.length; i += 1) {
+    const expected = expectedLines[i];
+    const actual = orderItems[i];
+    if (!actual) return false;
+    if (actual.productId !== expected.productId || actual.quantity !== expected.quantity) {
+      return false;
+    }
+    const actualOpts = [...parseStoredOptionIds(actual.selectedOptionIds)].sort();
+    const expectedOpts = [...expected.selectedOptionIds].sort();
+    if (actualOpts.length !== expectedOpts.length) return false;
+    for (let j = 0; j < expectedOpts.length; j += 1) {
+      if (actualOpts[j] !== expectedOpts[j]) return false;
+    }
+  }
+  return true;
+}
+
+export interface PublicRouterDeps {
+  getPrisma?: () => PrismaClient;
+  isDatabaseConfigured?: () => boolean;
+}
+
+export function createPublicRouter(deps: PublicRouterDeps = {}): Router {
+  const getPrisma = deps.getPrisma ?? getPrismaClient;
   const router = Router();
 
   router.get('/menus', async (req: Request, res: Response) => {
@@ -109,6 +216,15 @@ export function createPublicRouter(): Router {
           : hasUserCoords || sortParam === 'distance'
             ? 'distance'
             : 'recent';
+
+    const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : Number.NaN;
+    const limit = Number.isFinite(rawLimit)
+      ? Math.max(1, Math.min(48, Math.trunc(rawLimit)))
+      : 24;
+    const rawOffset = typeof req.query.offset === 'string' ? Number(req.query.offset) : Number.NaN;
+    const offset = Number.isFinite(rawOffset)
+      ? Math.max(0, Math.min(1000, Math.trunc(rawOffset)))
+      : 0;
 
     try {
       const prisma = getPrismaClient();
@@ -168,8 +284,8 @@ export function createPublicRouter(): Router {
         }),
         prisma.restaurant.findMany({
           where: whereClause,
-          orderBy: [{ updatedAt: 'desc' }],
-          take: 48,
+          orderBy: [{ isSponsoredFeature: 'desc' }, { updatedAt: 'desc' }],
+          take: 150,
         select: {
           id: true,
           name: true,
@@ -385,26 +501,36 @@ export function createPublicRouter(): Router {
         return 0;
       });
 
+      const hasAuthHeader = Boolean(req.headers.authorization);
+      res.setHeader('Vary', 'Authorization');
       res.setHeader(
         'Cache-Control',
-        !hasUserCoords && !search
-          ? 'public, max-age=30, stale-while-revalidate=90'
-          : 'public, max-age=15, stale-while-revalidate=30',
+        hasAuthHeader
+          ? 'private, no-store'
+          : !hasUserCoords && !search
+            ? 'public, max-age=30, stale-while-revalidate=90'
+            : 'public, max-age=15, stale-while-revalidate=30',
       );
+      const pagedRestaurants = mapped.slice(offset, offset + limit);
       res.status(200).json({
         databaseConfigured: true,
         facets: {
           cities: Array.from(citySet).sort((a, b) => a.localeCompare(b, 'pt')),
           neighborhoods: Array.from(neighborhoodSet).sort((a, b) => a.localeCompare(b, 'pt')),
         },
-        restaurants: mapped.slice(0, 24),
+        restaurants: pagedRestaurants,
+        pagination: {
+          total: mapped.length,
+          limit,
+          offset,
+          hasMore: offset + pagedRestaurants.length < mapped.length,
+        },
       });
     } catch (error: unknown) {
       logServerError('public_menus_directory', error);
-      res.status(200).json({
-        restaurants: [],
-        facets: { cities: [], neighborhoods: [] },
-        databaseConfigured: true,
+      res.status(503).json({
+        error: 'DATABASE_ERROR',
+        message: 'Não foi possível carregar o directório de cardápios neste momento.',
       });
     }
   });
@@ -519,12 +645,18 @@ export function createPublicRouter(): Router {
       if (token && jwtSecret) {
         res.setHeader('Cache-Control', 'private, no-store');
         const decoded = verifyAccessToken(token, jwtSecret);
-        if (decoded && !(await isTokenRevokedPersisted(decoded.jti, prisma))) {
-          const activeUser = await prisma.user.findUnique({
-            where: { id: decoded.sub },
-            select: { id: true, isActive: true },
-          });
-          if (activeUser?.isActive) {
+        if (decoded) {
+          const [isRevoked, activeUser] = await Promise.all([
+            isTokenRevokedPersisted(decoded.jti, prisma),
+            prisma.user.findUnique({
+              where: { id: decoded.sub },
+              select: { id: true, isActive: true, sessionsRevokedAt: true },
+            }),
+          ]);
+          const tokenNotRevoked =
+            !activeUser?.sessionsRevokedAt ||
+            decoded.iat >= Math.floor(activeUser.sessionsRevokedAt.getTime() / 1000);
+          if (!isRevoked && activeUser?.isActive && tokenNotRevoked) {
             viewerUserId = activeUser.id;
           }
         }
@@ -996,12 +1128,18 @@ export function createPublicRouter(): Router {
           try {
             const jwtSecret = await resolveJwtSecret(prisma);
             const decoded = verifyAccessToken(token, jwtSecret);
-            if (decoded && !(await isTokenRevokedPersisted(decoded.jti, prisma))) {
-              const activeUser = await prisma.user.findUnique({
-                where: { id: decoded.sub },
-                select: { id: true, isActive: true },
-              });
-              if (activeUser?.isActive) {
+            if (decoded) {
+              const [isRevoked, activeUser] = await Promise.all([
+                isTokenRevokedPersisted(decoded.jti, prisma),
+                prisma.user.findUnique({
+                  where: { id: decoded.sub },
+                  select: { id: true, isActive: true, sessionsRevokedAt: true },
+                }),
+              ]);
+              const tokenNotRevoked =
+                !activeUser?.sessionsRevokedAt ||
+                decoded.iat >= Math.floor(activeUser.sessionsRevokedAt.getTime() / 1000);
+              if (!isRevoked && activeUser?.isActive && tokenNotRevoked) {
                 customerUserId = activeUser.id;
               }
             }
@@ -1048,7 +1186,8 @@ export function createPublicRouter(): Router {
         });
 
         res.status(201).json({ tableCall: call });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('public_table_call_create', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Não foi possível enviar a chamada de mesa.',
@@ -1091,7 +1230,8 @@ export function createPublicRouter(): Router {
       }
 
       res.status(200).json({ tableCall: call });
-    } catch {
+    } catch (error: unknown) {
+      logServerError('public_table_call_get', error, { requestId: res.locals.requestId });
       res.status(503).json({
         error: 'DATABASE_ERROR',
         message: 'Erro ao consultar estado da chamada.',
@@ -1164,6 +1304,10 @@ export function createPublicRouter(): Router {
       requiredFeature: 'whatsappCartOrders',
       unavailableMessage: 'Este cardápio não está disponível para receber pedidos.',
       suspendedMessage: 'Este estabelecimento encontra-se temporariamente suspenso para receber pedidos.',
+      deps: {
+        getPrisma,
+        isDatabaseConfigured: deps.isDatabaseConfigured,
+      },
     }),
     async (req: PublicSlugRequest, res: Response) => {
       const parsed = createPublicOrderSchema.safeParse(req.body);
@@ -1180,28 +1324,48 @@ export function createPublicRouter(): Router {
       const restaurant = req.publicRestaurantAccess!.restaurant;
 
       try {
-        const prisma = getPrismaClient();
+        const prisma = getPrisma();
         await ensureCustomerExperienceSchemaOnce(prisma);
 
         let authenticatedUser: { id: string; phone: string | null } | null = null;
         if (token) {
           const jwtSecret = await resolveJwtSecret(prisma);
           const decoded = verifyAccessToken(token, jwtSecret);
-          if (!decoded || (await isTokenRevokedPersisted(decoded.jti, prisma))) {
+          if (!decoded) {
             res.status(401).json({
               error: 'INVALID_TOKEN',
               message: 'A sua sessão expirou. Inicie sessão novamente ou peça sem conta.',
             });
             return;
           }
-          const userRecord = await prisma.user.findUnique({
-            where: { id: decoded.sub },
-            select: { id: true, phone: true, isActive: true },
-          });
+          const [isRevoked, userRecord] = await Promise.all([
+            isTokenRevokedPersisted(decoded.jti, prisma),
+            prisma.user.findUnique({
+              where: { id: decoded.sub },
+              select: { id: true, phone: true, isActive: true, sessionsRevokedAt: true },
+            }),
+          ]);
+          if (isRevoked) {
+            res.status(401).json({
+              error: 'INVALID_TOKEN',
+              message: 'A sua sessão expirou. Inicie sessão novamente ou peça sem conta.',
+            });
+            return;
+          }
           if (!userRecord || !userRecord.isActive) {
             res.status(401).json({
               error: 'ACCOUNT_DISABLED',
               message: 'Conta inexistente ou desactivada.',
+            });
+            return;
+          }
+          if (
+            userRecord.sessionsRevokedAt &&
+            decoded.iat < Math.floor(userRecord.sessionsRevokedAt.getTime() / 1000)
+          ) {
+            res.status(401).json({
+              error: 'INVALID_TOKEN',
+              message: 'A sua sessão expirou. Inicie sessão novamente ou peça sem conta.',
             });
             return;
           }
@@ -1348,7 +1512,126 @@ export function createPublicRouter(): Router {
       const loyaltyRewardText =
         loyaltySettings?.loyaltyRewardText?.trim() || 'Prato ou bebida de oferta';
 
+      const rawIdempotencyHeader = req.headers['x-idempotency-key'];
+      const idempotencyKey =
+        typeof rawIdempotencyHeader === 'string' &&
+        IDEMPOTENCY_KEY_REGEX.test(rawIdempotencyHeader.trim())
+          ? rawIdempotencyHeader.trim()
+          : null;
+
+      const orderFingerprint = buildPublicOrderFingerprint({
+        restaurantId: restaurant.id,
+        customerUserId: authenticatedUser?.id ?? null,
+        customerName: data.customerName,
+        customerPhone: resolvedPhone,
+        fulfillmentType: data.fulfillmentType,
+        tableLabel: resolvedTableLabel,
+        deliveryAddress: addressWithPin,
+        notes: data.notes ? data.notes : null,
+        grandTotalKz,
+        redeemLoyaltyReward: wantsLoyaltyRedemption,
+        lines: summary.lines,
+      });
+
+      const cacheKey = idempotencyKey ? `${restaurant.id}:${idempotencyKey}` : null;
+      const nowMs = Date.now();
+      prunePublicOrderIdempotencyCache(nowMs);
+      const cachedEntry = cacheKey ? publicOrderIdempotencyCache.get(cacheKey) : undefined;
+      const cachedOrderId =
+        cachedEntry && cachedEntry.expiresAt > nowMs && cachedEntry.fingerprint === orderFingerprint
+          ? cachedEntry.orderId
+          : null;
+
+      const orderSelect = {
+        id: true,
+        customerUserId: true,
+        orderNumber: true,
+        customerName: true,
+        customerPhone: true,
+        fulfillmentType: true,
+        tableLabel: true,
+        deliveryFeeKz: true,
+        deliveryAddress: true,
+        notes: true,
+        totalKz: true,
+        status: true,
+        sentViaWhatsapp: true,
+        loyaltyRewardRedeemed: true,
+        createdAt: true,
+        items: {
+          select: {
+            id: true,
+            productId: true,
+            productName: true,
+            selectedOptionsSummary: true,
+            selectedOptionIds: true,
+            unitPriceKz: true,
+            quantity: true,
+            subtotalKz: true,
+          },
+        },
+      } as const;
+
       const txOutcome = await prisma.$transaction(async (tx) => {
+        if (typeof (tx as { $executeRaw?: unknown }).$executeRaw === 'function') {
+          const lockToken = idempotencyKey
+            ? `pubord:${restaurant.id}:${idempotencyKey}`
+            : `pubord:${restaurant.id}:${orderFingerprint}`;
+          await (
+            tx as {
+              $executeRaw: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>;
+            }
+          ).$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockToken}))`;
+        }
+
+        const latestSettings = await tx.restaurantSettings.findUnique({
+          where: { restaurantId: restaurant.id },
+          select: { isOpenNow: true },
+        });
+        if (latestSettings && latestSettings.isOpenNow === false) {
+          throw new Error('RESTAURANT_PAUSED');
+        }
+
+        if (cachedOrderId) {
+          const existingByKey = await tx.order.findFirst({
+            where: {
+              id: cachedOrderId,
+              restaurantId: restaurant.id,
+            },
+            select: orderSelect,
+          });
+          if (existingByKey) {
+            return { order: existingByKey, customerNotification: null, deduplicated: true };
+          }
+        }
+
+        const recentCandidates = await tx.order.findMany({
+          where: {
+            restaurantId: restaurant.id,
+            customerUserId: authenticatedUser?.id ?? null,
+            customerName: data.customerName,
+            customerPhone: resolvedPhone,
+            fulfillmentType: data.fulfillmentType,
+            tableLabel: resolvedTableLabel,
+            deliveryAddress: addressWithPin,
+            notes: data.notes ? data.notes : null,
+            totalKz: grandTotalKz.toFixed(2),
+            loyaltyRewardRedeemed: wantsLoyaltyRedemption,
+            status: 'PENDING',
+            createdAt: { gte: new Date(Date.now() - ORDER_DEDUPE_WINDOW_MS) },
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 3,
+          select: orderSelect,
+        });
+
+        const recentDuplicate = recentCandidates.find((candidate) =>
+          doesOrderMatchLines(candidate.items, summary.lines),
+        );
+        if (recentDuplicate) {
+          return { order: recentDuplicate, customerNotification: null, deduplicated: true };
+        }
+
         if (authenticatedUser && !authenticatedUser.phone && resolvedPhone) {
           await tx.user.update({
             where: { id: authenticatedUser.id },
@@ -1405,35 +1688,7 @@ export function createPublicRouter(): Router {
               })),
             },
           },
-          select: {
-            id: true,
-            customerUserId: true,
-            orderNumber: true,
-            customerName: true,
-            customerPhone: true,
-            fulfillmentType: true,
-            tableLabel: true,
-            deliveryFeeKz: true,
-            deliveryAddress: true,
-            notes: true,
-            totalKz: true,
-            status: true,
-            sentViaWhatsapp: true,
-            loyaltyRewardRedeemed: true,
-            createdAt: true,
-            items: {
-              select: {
-                id: true,
-                productId: true,
-                productName: true,
-                selectedOptionsSummary: true,
-                selectedOptionIds: true,
-                unitPriceKz: true,
-                quantity: true,
-                subtotalKz: true,
-              },
-            },
-          },
+          select: orderSelect,
         });
 
         let customerNotification = null;
@@ -1462,85 +1717,94 @@ export function createPublicRouter(): Router {
           });
         }
 
-        return { order, customerNotification };
+        return { order, customerNotification, deduplicated: false };
       }, { maxWait: 5000, timeout: 10000 });
 
       const createdOrder = txOutcome.order;
-
-      const restaurantSlug = String(req.params.slug || '').trim().toLowerCase();
-
-      if (txOutcome.customerNotification) {
-        emitOrderAlert({
-          id: txOutcome.customerNotification.id,
-          userId: txOutcome.customerNotification.userId,
-          orderId: txOutcome.customerNotification.orderId,
-          restaurantId: txOutcome.customerNotification.restaurantId,
-          restaurantName: restaurant.name,
-          restaurantSlug,
-          orderNumber: createdOrder.orderNumber,
-          status: 'PENDING',
-          title: txOutcome.customerNotification.title,
-          message: txOutcome.customerNotification.message,
-          isRead: false,
-          createdAt: txOutcome.customerNotification.createdAt.toISOString(),
+      if (cacheKey) {
+        publicOrderIdempotencyCache.set(cacheKey, {
+          orderId: createdOrder.id,
+          fingerprint: orderFingerprint,
+          expiresAt: Date.now() + ORDER_IDEMPOTENCY_TTL_MS,
         });
       }
 
-      const restaurantOrderCopy = buildNewOrderRestaurantNotificationCopy({
-        restaurantName: restaurant.name,
-        orderNumber: createdOrder.orderNumber,
-        customerName: createdOrder.customerName,
-        fulfillmentType: data.fulfillmentType,
-        tableLabel: resolvedTableLabel,
-        totalKz: grandTotalKz,
-      });
-      await notifyRestaurantMembers({
-        prisma,
-        restaurantId: restaurant.id,
-        restaurantName: restaurant.name,
-        restaurantSlug,
-        requireOrderPermission: true,
-        category: 'NEW_ORDER',
-        title: restaurantOrderCopy.title,
-        message: restaurantOrderCopy.message,
-        actionPath: '/painel?secao=orders',
-        referenceId: createdOrder.id,
-      });
+      const restaurantSlug = String(req.params.slug || '').trim().toLowerCase();
 
-      if (createdOrder.loyaltyRewardRedeemed && authenticatedUser) {
-        const loyaltyOrderCopy = buildLoyaltyRedeemedOnOrderCopy({
+      if (!txOutcome.deduplicated) {
+        if (txOutcome.customerNotification) {
+          emitOrderAlert({
+            id: txOutcome.customerNotification.id,
+            userId: txOutcome.customerNotification.userId,
+            orderId: txOutcome.customerNotification.orderId,
+            restaurantId: txOutcome.customerNotification.restaurantId,
+            restaurantName: restaurant.name,
+            restaurantSlug,
+            orderNumber: createdOrder.orderNumber,
+            status: 'PENDING',
+            title: txOutcome.customerNotification.title,
+            message: txOutcome.customerNotification.message,
+            isRead: false,
+            createdAt: txOutcome.customerNotification.createdAt.toISOString(),
+          });
+        }
+
+        const restaurantOrderCopy = buildNewOrderRestaurantNotificationCopy({
           restaurantName: restaurant.name,
           orderNumber: createdOrder.orderNumber,
           customerName: createdOrder.customerName,
-          rewardText: loyaltyRewardText,
+          fulfillmentType: data.fulfillmentType,
+          tableLabel: resolvedTableLabel,
+          totalKz: grandTotalKz,
         });
-        await Promise.all([
-          dispatchSystemNotifications({
-            prisma,
-            userIds: [authenticatedUser.id],
-            restaurantId: restaurant.id,
+        await notifyRestaurantMembers({
+          prisma,
+          restaurantId: restaurant.id,
+          restaurantName: restaurant.name,
+          restaurantSlug,
+          requireOrderPermission: true,
+          category: 'NEW_ORDER',
+          title: restaurantOrderCopy.title,
+          message: restaurantOrderCopy.message,
+          actionPath: '/painel?secao=orders',
+          referenceId: createdOrder.id,
+        });
+
+        if (createdOrder.loyaltyRewardRedeemed && authenticatedUser) {
+          const loyaltyOrderCopy = buildLoyaltyRedeemedOnOrderCopy({
             restaurantName: restaurant.name,
-            restaurantSlug,
-            category: 'LOYALTY_REWARD',
-            audience: 'CUSTOMER',
-            title: loyaltyOrderCopy.title,
-            message: loyaltyOrderCopy.message,
-            actionPath: '/meus-pedidos',
-            referenceId: createdOrder.id,
-          }),
-          notifyRestaurantMembers({
-            prisma,
-            restaurantId: restaurant.id,
-            restaurantName: restaurant.name,
-            restaurantSlug,
-            requireOrderPermission: true,
-            category: 'LOYALTY_REWARD',
-            title: loyaltyOrderCopy.title,
-            message: loyaltyOrderCopy.message,
-            actionPath: '/painel?secao=orders',
-            referenceId: createdOrder.id,
-          }),
-        ]);
+            orderNumber: createdOrder.orderNumber,
+            customerName: createdOrder.customerName,
+            rewardText: loyaltyRewardText,
+          });
+          await Promise.all([
+            dispatchSystemNotifications({
+              prisma,
+              userIds: [authenticatedUser.id],
+              restaurantId: restaurant.id,
+              restaurantName: restaurant.name,
+              restaurantSlug,
+              category: 'LOYALTY_REWARD',
+              audience: 'CUSTOMER',
+              title: loyaltyOrderCopy.title,
+              message: loyaltyOrderCopy.message,
+              actionPath: '/meus-pedidos',
+              referenceId: createdOrder.id,
+            }),
+            notifyRestaurantMembers({
+              prisma,
+              restaurantId: restaurant.id,
+              restaurantName: restaurant.name,
+              restaurantSlug,
+              requireOrderPermission: true,
+              category: 'LOYALTY_REWARD',
+              title: loyaltyOrderCopy.title,
+              message: loyaltyOrderCopy.message,
+              actionPath: '/painel?secao=orders',
+              referenceId: createdOrder.id,
+            }),
+          ]);
+        }
       }
 
       const whatsappMessage = formatWhatsappOrderMessage({
@@ -1566,7 +1830,7 @@ export function createPublicRouter(): Router {
 
       const { customerUserId, ...orderRest } = createdOrder;
 
-      res.status(201).json({
+      res.status(txOutcome.deduplicated ? 200 : 201).json({
         order: {
           ...orderRest,
           hasCustomerAccount: Boolean(customerUserId),
@@ -1581,8 +1845,16 @@ export function createPublicRouter(): Router {
         },
         whatsappMessage,
         whatsappUrl,
+        ...(txOutcome.deduplicated ? { deduplicated: true } : {}),
       });
     } catch (err: unknown) {
+      if (err instanceof Error && err.message === 'RESTAURANT_PAUSED') {
+        res.status(409).json({
+          error: 'RESTAURANT_PAUSED',
+          message: 'Este estabelecimento encontra-se temporariamente fechado ou em pausa de pedidos.',
+        });
+        return;
+      }
       if (err instanceof Error && err.message === 'LOYALTY_NOT_READY') {
         res.status(400).json({
           error: 'LOYALTY_NOT_READY',
@@ -1590,12 +1862,70 @@ export function createPublicRouter(): Router {
         });
         return;
       }
+      logServerError('public_order_create', err, { requestId: res.locals.requestId });
       res.status(503).json({
         error: 'DATABASE_ERROR',
         message: 'Não foi possível registar o seu pedido. Tente novamente.',
       });
     }
   });
+
+  router.post(
+    '/diagnostic-leads',
+    diagnosticLeadLimiter,
+    async (req: Request, res: Response) => {
+      const env = parseServerEnv(process.env);
+      if (!env.databaseConfigured) {
+        res.status(503).json({
+          error: 'DATABASE_UNCONFIGURED',
+          message: 'Base de dados PostgreSQL por configurar no servidor.',
+        });
+        return;
+      }
+
+      const parsed = diagnosticLeadSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message: parsed.error.issues[0]?.message ?? 'Dados do diagnóstico inválidos.',
+        });
+        return;
+      }
+
+      const data = parsed.data;
+      const hasContactInfo = Boolean(data.contactPhone?.trim() || data.contactName?.trim());
+
+      try {
+        const prisma = getPrismaClient();
+        await ensureAuthSchemaOnce(prisma);
+        const created = await prisma.commercialDiagnosticLead.create({
+          data: {
+            businessType: data.businessType,
+            orderChannel: data.orderChannel,
+            dailyOrdersBucket: data.dailyOrdersBucket,
+            hasDigitalMenu: data.hasDigitalMenu,
+            painPointsJson: data.painPoints,
+            recommendedPlan: data.recommendedPlan,
+            contactName: data.contactName?.trim() || null,
+            contactPhone: data.contactPhone?.trim() || null,
+            restaurantName: data.restaurantName?.trim() || null,
+            city: data.city?.trim() || null,
+            sourcePage: data.sourcePage?.trim() || '/',
+            status: hasContactInfo ? 'CONTACT_REQUESTED' : 'NEW',
+          },
+          select: { id: true },
+        });
+
+        res.status(201).json({ leadId: created.id });
+      } catch (error: unknown) {
+        logServerError('public_diagnostic_lead_create', error);
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Não foi possível registar os dados do diagnóstico neste momento.',
+        });
+      }
+    },
+  );
 
   return router;
 }

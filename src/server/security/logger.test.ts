@@ -162,3 +162,22 @@ test('resolveServerLogLevel defaults to warn outside test and suppresses routine
     true,
   );
 });
+
+test('sanitizeLogMessage strips Prisma code snippets, server file paths, API keys, IPv4s, and JSON secrets', () => {
+  const prismaSnippet =
+    'Invalid `prisma.userSession.findUnique()` invocation in /app/applet/src/server/routes/auth.routes.ts:804:48 801 await ensureAuthSchemaOnce(prisma); The column `users.sessions_revoked_at` does not exist';
+  const cleanedPrisma = sanitizeLogMessage(prismaSnippet);
+  assert.ok(!cleanedPrisma.includes('/app/applet'));
+  assert.ok(!cleanedPrisma.includes('ensureAuthSchemaOnce'));
+  assert.ok(cleanedPrisma.includes('sessions_revoked_at'));
+
+  const mixed = sanitizeLogMessage(
+    'Failed re_1234567890abcdef1234 cloudinary://abc:def@cloud ip 198.51.100.42 {"email":"x@y.ao","password":"p1"}',
+  );
+  assert.ok(!mixed.includes('re_1234567890abcdef1234'));
+  assert.ok(!mixed.includes('cloudinary://abc:def'));
+  assert.ok(!mixed.includes('198.51.100.42'));
+  assert.ok(!mixed.includes('x@y.ao'));
+  assert.ok(!mixed.includes('p1'));
+});
+

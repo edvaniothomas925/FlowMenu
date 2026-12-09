@@ -16,7 +16,7 @@ const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-async function syncPrismaMigrations(): Promise<void> {
+async function syncPrismaMigrations(directDatabaseUrl: string | null): Promise<void> {
   const prismaCli = path.resolve(__dirname, 'node_modules/prisma/build/index.js');
   if (!fs.existsSync(prismaCli)) {
     return;
@@ -25,6 +25,9 @@ async function syncPrismaMigrations(): Promise<void> {
     await execFileAsync(process.execPath, [prismaCli, 'migrate', 'deploy'], {
       cwd: __dirname,
       timeout: 25000,
+      env: directDatabaseUrl
+        ? { ...process.env, DATABASE_URL: directDatabaseUrl }
+        : process.env,
     });
   } catch {
     logServerWarn(
@@ -83,7 +86,12 @@ async function startServer(): Promise<void> {
   httpServer.listen(env.port, '0.0.0.0', () => {
     console.log(`[FlowMenu] Servidor activo na porta ${env.port} (${env.nodeEnv})`);
     if (env.databaseConfigured) {
-      void syncPrismaMigrations().then(() => ensureDemoPlanAccounts(getPrismaClient()));
+      void syncPrismaMigrations(env.directUrl || env.databaseUrl).then(() => {
+        if (env.demoAccountsEnabled) {
+          return ensureDemoPlanAccounts(getPrismaClient());
+        }
+        return undefined;
+      });
     }
   });
 }

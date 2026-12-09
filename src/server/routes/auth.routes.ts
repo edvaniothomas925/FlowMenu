@@ -1,6 +1,7 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import type { PrismaClient } from '@prisma/client';
 import { Router } from 'express';
-import type { Request, Response } from 'express';
+import type { Request, RequestHandler, Response } from 'express';
 import { parseServerEnv, resolveJwtSecret } from '../config/env.ts';
 import { ensureAuthSchemaOnce } from '../db/authSchemaSync.ts';
 import { ensureCustomerExperienceSchemaOnce } from '../db/customerSchemaSync.ts';
@@ -27,9 +28,13 @@ import {
   signAccessToken,
   verifyAccessToken,
 } from '../security/jwt.ts';
-import { logServerError } from '../security/logger.ts';
+import { logServerError, logServerWarn } from '../security/logger.ts';
 import { hashPassword, verifyPassword } from '../security/password.ts';
-import { createBruteForceGuard, createRateLimiter, getClientIp } from '../security/rateLimit.ts';
+import {
+  createDistributedBruteForceGuard,
+  createDistributedRateLimiter,
+  getClientIp,
+} from '../security/rateLimit.ts';
 import {
   clearPersistentSessionCookie,
   createPersistedUserSession,
@@ -42,56 +47,59 @@ import {
   setPersistentSessionCookie,
   verifyCookieCsrf,
 } from '../security/session.ts';
+import { recordAuditLog } from '../services/auditLog.ts';
 import { DEMO_ACCOUNT_EMAILS } from '../../shared/demoAccounts.ts';
 import { FREE_TRIAL_DAYS, getCommercialPlanSpec } from '../../shared/health.ts';
 import {
   bootstrapSuperAdminSchema,
   completeGoogleOnboardingSchema,
   demoLoginSchema,
+  forgotPasswordSchema,
   googleIdTokenVerifySchema,
   loginSchema,
   registerSchema,
+  resetPasswordSchema,
   slugifyRestaurantName,
   verifyPinSchema,
 } from '../../shared/validation.ts';
 import type { AuthProviderType, AuthUser } from '../../types/auth.ts';
 
-const authLimiter = createRateLimiter({
+const authLimiter = createDistributedRateLimiter({
   windowMs: 15 * 60 * 1000,
   maxRequests: 35,
   keyPrefix: 'auth_oauth',
   message: 'Demasiadas tentativas de autenticação. Aguarde alguns minutos.',
 });
 
-const passwordRouteLimiter = createRateLimiter({
+const passwordRouteLimiter = createDistributedRateLimiter({
   windowMs: 15 * 60 * 1000,
   maxRequests: 25,
   keyPrefix: 'auth_login_ip',
   message: 'Demasiadas tentativas de início de sessão a partir deste dispositivo. Aguarde alguns minutos.',
 });
 
-const demoLoginLimiter = createRateLimiter({
+const demoLoginLimiter = createDistributedRateLimiter({
   windowMs: 15 * 60 * 1000,
   maxRequests: 45,
   keyPrefix: 'auth_demo_login',
   message: 'Demasiados acessos rápidos de demonstração. Aguarde alguns minutos.',
 });
 
-const registerLimiter = createRateLimiter({
+const registerLimiter = createDistributedRateLimiter({
   windowMs: 15 * 60 * 1000,
   maxRequests: 15,
   keyPrefix: 'auth_register',
   message: 'Demasiados pedidos de criação de conta num curto período. Aguarde alguns minutos.',
 });
 
-const bootstrapLimiter = createRateLimiter({
+const bootstrapLimiter = createDistributedRateLimiter({
   windowMs: 15 * 60 * 1000,
   maxRequests: 10,
   keyPrefix: 'auth_bootstrap',
   message: 'Demasiadas tentativas de activação de Super Admin. Aguarde alguns minutos.',
 });
 
-const pinSetupLimiter = createRateLimiter({
+const pinSetupLimiter = createDistributedRateLimiter({
   windowMs: 15 * 60 * 1000,
   maxRequests: 10,
   keyPrefix: 'auth_pin_setup',
@@ -102,7 +110,7 @@ const pinSetupLimiter = createRateLimiter({
   message: 'Demasiadas tentativas de configuração de conta/PIN. Aguarde alguns minutos.',
 });
 
-const pinVerifyLimiter = createRateLimiter({
+const pinVerifyLimiter = createDistributedRateLimiter({
   windowMs: 15 * 60 * 1000,
   maxRequests: 12,
   keyPrefix: 'auth_pin_verify',
@@ -113,7 +121,7 @@ const pinVerifyLimiter = createRateLimiter({
   message: 'Demasiadas tentativas de validação do PIN. Aguarde alguns minutos.',
 });
 
-const passwordBruteForceGuard = createBruteForceGuard({
+const passwordBruteForceGuard = createDistributedBruteForceGuard({
   windowMs: 15 * 60 * 1000,
   blockDurationMs: 15 * 60 * 1000,
   maxFailuresPerTarget: 5,
@@ -122,7 +130,7 @@ const passwordBruteForceGuard = createBruteForceGuard({
   lockoutMessagePrefix: 'Demasiadas tentativas falhadas de palavra-passe.',
 });
 
-const pinBruteForceGuard = createBruteForceGuard({
+const pinBruteForceGuard = createDistributedBruteForceGuard({
   windowMs: 15 * 60 * 1000,
   blockDurationMs: 15 * 60 * 1000,
   maxFailuresPerTarget: 5,
@@ -131,11 +139,18 @@ const pinBruteForceGuard = createBruteForceGuard({
   lockoutMessagePrefix: 'Demasiadas tentativas falhadas de PIN de segurança.',
 });
 
-const refreshLimiter = createRateLimiter({
+const refreshLimiter = createDistributedRateLimiter({
   windowMs: 15 * 60 * 1000,
   maxRequests: 60,
   keyPrefix: 'auth_refresh',
   message: 'Demasiados pedidos de renovação de sessão. Aguarde alguns instantes.',
+});
+
+const forgotPasswordLimiter = createDistributedRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 6,
+  keyPrefix: 'auth_forgot_pwd',
+  message: 'Demasiados pedidos de recuperação de palavra-passe. Aguarde alguns minutos.',
 });
 
 function getAllowedOriginsList(corsOrigin: string, appUrl: string): string[] {
@@ -189,7 +204,16 @@ function toAuthUserDto(record: {
   };
 }
 
-export function createAuthRouter(): Router {
+export interface AuthRouterDeps {
+  getPrisma?: () => PrismaClient;
+  authMiddleware?: RequestHandler;
+  requireDb?: RequestHandler;
+}
+
+export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
+  const getPrisma = deps.getPrisma ?? getPrismaClient;
+  const authMiddleware = deps.authMiddleware ?? requireAuth;
+  const requireDb = deps.requireDb ?? requireDatabaseConfigured;
   const router = Router();
 
   router.get('/bootstrap-status', async (_req: Request, res: Response) => {
@@ -200,6 +224,7 @@ export function createAuthRouter(): Router {
         hasSuperAdmin: false,
         canBootstrapSuperAdmin: false,
         googleAuthEnabled: env.googleAuthConfigured,
+        demoAccountsEnabled: env.demoAccountsEnabled,
       });
       return;
     }
@@ -214,6 +239,7 @@ export function createAuthRouter(): Router {
         hasSuperAdmin: count > 0,
         canBootstrapSuperAdmin: count === 0,
         googleAuthEnabled: env.googleAuthConfigured,
+        demoAccountsEnabled: env.demoAccountsEnabled,
       });
     } catch {
       res.status(200).json({
@@ -221,6 +247,7 @@ export function createAuthRouter(): Router {
         hasSuperAdmin: false,
         canBootstrapSuperAdmin: false,
         googleAuthEnabled: env.googleAuthConfigured,
+        demoAccountsEnabled: env.demoAccountsEnabled,
         schemaPending: true,
       });
     }
@@ -240,7 +267,7 @@ export function createAuthRouter(): Router {
         return;
       }
 
-      if (!passwordBruteForceGuard.check(req, res, parsed.data.email)) {
+      if (!(await passwordBruteForceGuard.check(req, res, parsed.data.email))) {
         return;
       }
 
@@ -356,7 +383,7 @@ export function createAuthRouter(): Router {
             });
             return;
           }
-          const failureStatus = passwordBruteForceGuard.recordFailure(req, parsed.data.email);
+          const failureStatus = await passwordBruteForceGuard.recordFailure(req, parsed.data.email);
           if (failureStatus.locked) {
             passwordBruteForceGuard.sendLockoutResponse(res, failureStatus.retryAfterSec);
             return;
@@ -369,7 +396,7 @@ export function createAuthRouter(): Router {
           return;
         }
 
-        passwordBruteForceGuard.recordSuccess(req, parsed.data.email);
+        await passwordBruteForceGuard.recordSuccess(req, parsed.data.email);
 
         const jwtSecret = await resolveJwtSecret(prisma);
         const token = signAccessToken(
@@ -575,7 +602,7 @@ export function createAuthRouter(): Router {
         return;
       }
 
-      if (!passwordBruteForceGuard.check(req, res, parsed.data.email)) {
+      if (!(await passwordBruteForceGuard.check(req, res, parsed.data.email))) {
         return;
       }
 
@@ -614,7 +641,7 @@ export function createAuthRouter(): Router {
           !user.passwordHash ||
           !(await verifyPassword(parsed.data.password, user.passwordHash))
         ) {
-          const failureStatus = passwordBruteForceGuard.recordFailure(req, parsed.data.email);
+          const failureStatus = await passwordBruteForceGuard.recordFailure(req, parsed.data.email);
           if (failureStatus.locked) {
             passwordBruteForceGuard.sendLockoutResponse(res, failureStatus.retryAfterSec);
             return;
@@ -635,7 +662,7 @@ export function createAuthRouter(): Router {
           return;
         }
 
-        passwordBruteForceGuard.recordSuccess(req, parsed.data.email);
+        await passwordBruteForceGuard.recordSuccess(req, parsed.data.email);
 
         const jwtSecret = await resolveJwtSecret(prisma);
         const token = signAccessToken(
@@ -667,6 +694,15 @@ export function createAuthRouter(): Router {
     demoLoginLimiter,
     requireDatabaseConfigured,
     async (req: Request, res: Response) => {
+      const env = parseServerEnv(process.env);
+      if (!env.demoAccountsEnabled) {
+        res.status(403).json({
+          error: 'DEMO_ACCOUNTS_DISABLED',
+          message: 'O acesso rápido com contas de demonstração está desactivado neste ambiente.',
+        });
+        return;
+      }
+
       const parsed = demoLoginSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({
@@ -679,7 +715,6 @@ export function createAuthRouter(): Router {
       const targetEmail = DEMO_ACCOUNT_EMAILS[parsed.data.accountKey];
 
       try {
-        const env = parseServerEnv(process.env);
         const prisma = getPrismaClient();
         await ensureAuthSchemaOnce(prisma);
         await ensureCustomerExperienceSchemaOnce(prisma);
@@ -751,7 +786,7 @@ export function createAuthRouter(): Router {
     const env = parseServerEnv(process.env);
     const allowedOrigins = getAllowedOriginsList(env.corsOrigin, env.appUrl);
 
-    if (!verifyCookieCsrf(req, allowedOrigins)) {
+    if (!verifyCookieCsrf(req, allowedOrigins, env.allowDevOrigins)) {
       res.status(403).json({
         error: 'CSRF_FORBIDDEN',
         message: 'Pedido de renovação de sessão recusado pela protecção CSRF.',
@@ -790,6 +825,7 @@ export function createAuthRouter(): Router {
               pinHash: true,
               onboardingCompleted: true,
               isActive: true,
+              sessionsRevokedAt: true,
               memberships: {
                 select: {
                   id: true,
@@ -805,12 +841,17 @@ export function createAuthRouter(): Router {
       });
 
       const now = new Date();
+      const sessionInvalidatedByRevocation = Boolean(
+        session?.user?.sessionsRevokedAt &&
+          session.createdAt <= session.user.sessionsRevokedAt,
+      );
       if (
         !session ||
         session.revokedAt !== null ||
         session.expiresAt <= now ||
         !session.user ||
-        !session.user.isActive
+        !session.user.isActive ||
+        sessionInvalidatedByRevocation
       ) {
         clearPersistentSessionCookie(req, res, env.appUrl);
         res.status(200).json({ authenticated: false, token: null, user: null });
@@ -868,7 +909,7 @@ export function createAuthRouter(): Router {
     const cookies = parseCookieHeader(req.headers.cookie);
     const rawSessionToken = cookies[SESSION_COOKIE_NAME];
     const allowedOrigins = getAllowedOriginsList(env.corsOrigin, env.appUrl);
-    if (rawSessionToken && verifyCookieCsrf(req, allowedOrigins)) {
+    if (rawSessionToken && verifyCookieCsrf(req, allowedOrigins, env.allowDevOrigins)) {
       if (prisma) {
         await revokePersistedSessionByRawToken(prisma, rawSessionToken);
       }
@@ -896,6 +937,7 @@ export function createAuthRouter(): Router {
       candidateOrigin,
       requestOrigin,
       allowedOrigins,
+      allowDevOrigins: env.allowDevOrigins,
     });
 
     if (!openerOrigin) {
@@ -943,6 +985,7 @@ export function createAuthRouter(): Router {
     const { html, cspHeader } = renderGoogleFragmentBridgeHtml({
       fallbackOrigin: requestOrigin || env.appUrl,
       allowedOrigins,
+      allowDevOrigins: env.allowDevOrigins,
     });
 
     res.setHeader('Content-Security-Policy', cspHeader);
@@ -1142,9 +1185,9 @@ export function createAuthRouter(): Router {
 
   router.post(
     '/complete-onboarding',
-    requireAuth,
+    authMiddleware,
     pinSetupLimiter,
-    requireDatabaseConfigured,
+    requireDb,
     async (req: AuthenticatedRequest, res: Response) => {
       const parsed = completeGoogleOnboardingSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -1157,7 +1200,7 @@ export function createAuthRouter(): Router {
 
       const auth = req.auth!;
       try {
-        const prisma = getPrismaClient();
+        const prisma = getPrisma();
         await ensureAuthSchemaOnce(prisma);
 
         const pinHash = await hashPassword(parsed.data.pin);
@@ -1213,7 +1256,11 @@ export function createAuthRouter(): Router {
             },
           });
 
-          if (parsed.data.accountType === 'restaurant' && restaurantName) {
+          if (
+            parsed.data.accountType === 'restaurant' &&
+            restaurantName &&
+            current.memberships.length === 0
+          ) {
             const baseSlug = slugifyRestaurantName(restaurantName) || 'restaurante';
             let candidateSlug = baseSlug;
             const slugMatch = await tx.restaurant.findUnique({
@@ -1339,7 +1386,7 @@ export function createAuthRouter(): Router {
       }
 
       const auth = req.auth!;
-      if (!pinBruteForceGuard.check(req, res, auth.userId)) {
+      if (!(await pinBruteForceGuard.check(req, res, auth.userId))) {
         return;
       }
 
@@ -1374,7 +1421,7 @@ export function createAuthRouter(): Router {
 
         const isValid = await verifyPassword(parsed.data.pin, user.pinHash);
         if (!isValid) {
-          const failureStatus = pinBruteForceGuard.recordFailure(req, auth.userId);
+          const failureStatus = await pinBruteForceGuard.recordFailure(req, auth.userId);
           if (failureStatus.locked) {
             pinBruteForceGuard.sendLockoutResponse(res, failureStatus.retryAfterSec);
             return;
@@ -1390,7 +1437,7 @@ export function createAuthRouter(): Router {
           return;
         }
 
-        pinBruteForceGuard.recordSuccess(req, auth.userId);
+        await pinBruteForceGuard.recordSuccess(req, auth.userId);
         res.status(200).json({ verified: true });
       } catch (error: unknown) {
         logServerError('auth_verify_pin', error);
@@ -1445,6 +1492,244 @@ export function createAuthRouter(): Router {
       });
     }
   });
+
+  router.post(
+    '/forgot-password',
+    forgotPasswordLimiter,
+    requireDatabaseConfigured,
+    async (req: Request, res: Response) => {
+      const parsed = forgotPasswordSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message: parsed.error.issues[0]?.message ?? 'Introduza um email válido.',
+        });
+        return;
+      }
+
+      const genericSuccessMessage =
+        'Se o email estiver associado a uma conta activa, enviámos as instruções de recuperação.';
+
+      try {
+        const env = parseServerEnv(process.env);
+        const prisma = getPrismaClient();
+        await ensureAuthSchemaOnce(prisma);
+
+        const user = await prisma.user.findUnique({
+          where: { email: parsed.data.email },
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            isActive: true,
+          },
+        });
+
+        if (user && user.isActive) {
+          const rawToken = randomBytes(32).toString('hex');
+          const tokenHash = createHash('sha256').update(rawToken).digest('hex');
+          const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
+
+          await prisma.$transaction(async (tx) => {
+            await tx.passwordResetToken.deleteMany({
+              where: {
+                userId: user.id,
+                usedAt: null,
+              },
+            });
+            await tx.passwordResetToken.create({
+              data: {
+                userId: user.id,
+                tokenHash,
+                expiresAt,
+              },
+            });
+          });
+
+          await recordAuditLog(prisma, {
+            actorUserId: user.id,
+            actorEmail: user.email,
+            action: 'PASSWORD_RESET_REQUESTED',
+            entityType: 'USER',
+            entityId: user.id,
+          });
+
+          const resendKey = process.env.RESEND_API_KEY?.trim();
+          const emailFrom = process.env.EMAIL_FROM?.trim();
+          if (resendKey && emailFrom) {
+            const resetUrl = `${env.appUrl.replace(/\/+$/, '')}/entrar?modo=recuperar&token=${encodeURIComponent(rawToken)}`;
+            const safeName = user.name
+              .replace(/&/g, '&amp;')
+              .replace(/</g, '&lt;')
+              .replace(/>/g, '&gt;')
+              .replace(/"/g, '&quot;')
+              .replace(/'/g, '&#39;');
+            try {
+              const mailRes = await fetch('https://api.resend.com/emails', {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${resendKey}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                  from: emailFrom,
+                  to: [user.email],
+                  subject: 'Recuperação de palavra-passe — FlowMenu',
+                  html: `
+                    <div style="font-family:sans-serif;max-width:520px;margin:0 auto;color:#0F172A">
+                      <h2 style="color:#0B3B2B">Recuperar acesso ao FlowMenu</h2>
+                      <p>Olá ${safeName},</p>
+                      <p>Recebemos um pedido para redefinir a palavra-passe da sua conta FlowMenu. Este link expira em 30 minutos.</p>
+                      <p style="margin:24px 0">
+                        <a href="${resetUrl}" style="background:#0B3B2B;color:#FFFFFF;padding:12px 20px;border-radius:10px;text-decoration:none;font-weight:bold">
+                          Definir nova palavra-passe
+                        </a>
+                      </p>
+                      <p style="font-size:12px;color:#64748B">Se não solicitou esta alteração, pode ignorar esta mensagem com segurança.</p>
+                    </div>
+                  `,
+                }),
+                signal: AbortSignal.timeout(8000),
+              });
+              if (!mailRes.ok) {
+                logServerWarn('forgot_password_email', new Error(`HTTP ${mailRes.status}`));
+              }
+            } catch (mailError: unknown) {
+              logServerWarn('forgot_password_email', mailError);
+            }
+          }
+        }
+
+        res.status(200).json({
+          requested: true,
+          message: genericSuccessMessage,
+        });
+      } catch (error: unknown) {
+        logServerError('auth_forgot_password', error);
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Não foi possível processar o pedido de recuperação neste momento.',
+        });
+      }
+    },
+  );
+
+  router.post(
+    '/reset-password',
+    passwordRouteLimiter,
+    requireDatabaseConfigured,
+    async (req: Request, res: Response) => {
+      const parsed = resetPasswordSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message: parsed.error.issues[0]?.message ?? 'Dados de recuperação inválidos.',
+        });
+        return;
+      }
+
+      const tokenHash = createHash('sha256').update(parsed.data.token).digest('hex');
+
+      try {
+        const prisma = getPrismaClient();
+        await ensureAuthSchemaOnce(prisma);
+
+        const now = new Date();
+        const passwordHash = await hashPassword(parsed.data.password);
+
+        const outcome = await prisma.$transaction(async (tx) => {
+          const tokenRecord = await tx.passwordResetToken.findUnique({
+            where: { tokenHash },
+            select: {
+              id: true,
+              userId: true,
+              usedAt: true,
+              expiresAt: true,
+              user: {
+                select: {
+                  id: true,
+                  email: true,
+                  authProvider: true,
+                  isActive: true,
+                },
+              },
+            },
+          });
+
+          if (
+            !tokenRecord ||
+            tokenRecord.usedAt !== null ||
+            tokenRecord.expiresAt <= now ||
+            !tokenRecord.user.isActive
+          ) {
+            return { error: 'INVALID_OR_EXPIRED_TOKEN' as const };
+          }
+
+          const claimed = await tx.passwordResetToken.updateMany({
+            where: {
+              id: tokenRecord.id,
+              usedAt: null,
+              expiresAt: { gt: now },
+            },
+            data: { usedAt: now },
+          });
+          if (claimed.count === 0) {
+            return { error: 'INVALID_OR_EXPIRED_TOKEN' as const };
+          }
+
+          await tx.user.update({
+            where: { id: tokenRecord.userId },
+            data: {
+              passwordHash,
+              sessionsRevokedAt: now,
+              authProvider:
+                tokenRecord.user.authProvider === 'GOOGLE'
+                  ? 'HYBRID'
+                  : tokenRecord.user.authProvider,
+            },
+          });
+
+          await tx.userSession.updateMany({
+            where: { userId: tokenRecord.userId, revokedAt: null },
+            data: { revokedAt: now },
+          });
+
+          return {
+            ok: true as const,
+            userId: tokenRecord.userId,
+            email: tokenRecord.user.email,
+          };
+        });
+
+        if ('error' in outcome) {
+          res.status(400).json({
+            error: 'INVALID_OR_EXPIRED_TOKEN',
+            message: 'O código ou link de recuperação é inválido ou já expirou. Solicite um novo.',
+          });
+          return;
+        }
+
+        await recordAuditLog(prisma, {
+          actorUserId: outcome.userId,
+          actorEmail: outcome.email,
+          action: 'PASSWORD_RESET_COMPLETED',
+          entityType: 'USER',
+          entityId: outcome.userId,
+        });
+
+        res.status(200).json({
+          reset: true,
+          message: 'Palavra-passe actualizada com sucesso. Já pode iniciar sessão.',
+        });
+      } catch (error: unknown) {
+        logServerError('auth_reset_password', error);
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Não foi possível redefinir a palavra-passe neste momento.',
+        });
+      }
+    },
+  );
 
   return router;
 }

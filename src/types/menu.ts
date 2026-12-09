@@ -453,5 +453,7 @@ export interface CloudinarySignatureResponse {
   timestamp: number;
   folder: string;
   signature: string;
+  allowedFormats?: string;
+  maxFileSizeBytes?: number;
   uploadUrl: string;
 }
