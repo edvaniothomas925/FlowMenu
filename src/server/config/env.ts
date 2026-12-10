@@ -32,6 +32,7 @@ export interface ServerEnvConfig {
   databaseConfigured: boolean;
   databaseValidationMessage: string | null;
   googleClientId: string | null;
+  googleRedirectUri: string | null;
   googleAuthConfigured: boolean;
   demoAccountsEnabled: boolean;
   allowDevOrigins: boolean;
@@ -184,34 +185,51 @@ export function parseServerEnv(rawEnv: Record<string, string | undefined>): Serv
   const parsedPort = Number.parseInt(rawEnv.PORT ?? '3000', 10);
   const port = Number.isFinite(parsedPort) && parsedPort > 0 && parsedPort < 65536 ? parsedPort : 3000;
 
+  const vercelEnv = (rawEnv.VERCEL_ENV ?? '').trim().toLowerCase();
+  const explicitAppUrl = cleanOptionalEnvValue(rawEnv.APP_URL);
+  const explicitCorsOrigin = cleanOptionalEnvValue(rawEnv.CORS_ORIGIN);
+
   const vercelProdOrigin = normalizeOriginHost(rawEnv.VERCEL_PROJECT_PRODUCTION_URL);
   const vercelPreviewOrigin = normalizeOriginHost(rawEnv.VERCEL_URL);
   const vercelBranchOrigin = normalizeOriginHost(rawEnv.VERCEL_BRANCH_URL);
 
   const appUrl =
-    (rawEnv.APP_URL && rawEnv.APP_URL.trim()) ||
+    explicitAppUrl ||
     vercelProdOrigin ||
-    vercelPreviewOrigin ||
+    (vercelEnv !== 'preview' ? vercelPreviewOrigin : null) ||
     `http://localhost:${port}`;
 
-  const defaultCorsOrigins = Array.from(
-    new Set(
-      [appUrl, vercelProdOrigin, vercelPreviewOrigin, vercelBranchOrigin].filter(
-        (v): v is string => Boolean(v),
-      ),
-    ),
-  ).join(',');
+  // Do NOT trust ephemeral VERCEL_URL / VERCEL_BRANCH_URL when APP_URL or CORS_ORIGIN is explicitly configured,
+  // nor inside Vercel Preview environments where a fixed Staging domain must be explicitly configured.
+  const defaultCorsOrigins = explicitAppUrl
+    ? Array.from(
+        new Set(
+          [
+            explicitAppUrl,
+            ...(vercelEnv === 'production' ? [vercelProdOrigin] : []),
+          ].filter((v): v is string => Boolean(v)),
+        ),
+      ).join(',')
+    : vercelEnv === 'preview'
+      ? [vercelProdOrigin].filter((v): v is string => Boolean(v)).join(',')
+      : Array.from(
+          new Set(
+            [appUrl, vercelProdOrigin, vercelPreviewOrigin, vercelBranchOrigin].filter(
+              (v): v is string => Boolean(v),
+            ),
+          ),
+        ).join(',');
 
-  const corsOrigin = (rawEnv.CORS_ORIGIN && rawEnv.CORS_ORIGIN.trim()) || defaultCorsOrigins;
+  const corsOrigin = explicitCorsOrigin || defaultCorsOrigins;
 
   const rawDbUrl = rawEnv.DATABASE_URL?.trim() ?? '';
   const rawDirectUrl = rawEnv.DIRECT_URL?.trim() ?? '';
   const googleClientId =
     cleanOptionalEnvValue(rawEnv.GOOGLE_CLIENT_ID) ??
     cleanOptionalEnvValue(rawEnv.VITE_GOOGLE_CLIENT_ID);
+  const googleRedirectUri = cleanOptionalEnvValue(rawEnv.GOOGLE_OAUTH_REDIRECT_URI);
   const googleAuthConfigured = Boolean(googleClientId);
 
-  const vercelEnv = (rawEnv.VERCEL_ENV ?? '').trim().toLowerCase();
   const explicitDemoFlag = (rawEnv.ENABLE_DEMO_ACCOUNTS ?? '').trim().toLowerCase();
   const demoAccountsEnabled =
     explicitDemoFlag === 'true'
@@ -226,7 +244,7 @@ export function parseServerEnv(rawEnv: Record<string, string | undefined>): Serv
       ? true
       : explicitDevOrigins === 'false'
         ? false
-        : nodeEnv === 'development' || vercelEnv === 'preview';
+        : nodeEnv === 'development' && vercelEnv !== 'production' && vercelEnv !== 'preview';
 
   if (!rawDbUrl) {
     return {
@@ -239,6 +257,7 @@ export function parseServerEnv(rawEnv: Record<string, string | undefined>): Serv
       databaseConfigured: false,
       databaseValidationMessage: 'DATABASE_URL não configurada no ambiente do servidor.',
       googleClientId,
+      googleRedirectUri,
       googleAuthConfigured,
       demoAccountsEnabled,
       allowDevOrigins,
@@ -257,6 +276,7 @@ export function parseServerEnv(rawEnv: Record<string, string | undefined>): Serv
       databaseConfigured: false,
       databaseValidationMessage: dbCheck.error.issues[0]?.message ?? 'DATABASE_URL inválida.',
       googleClientId,
+      googleRedirectUri,
       googleAuthConfigured,
       demoAccountsEnabled,
       allowDevOrigins,
@@ -273,10 +293,49 @@ export function parseServerEnv(rawEnv: Record<string, string | undefined>): Serv
     databaseConfigured: true,
     databaseValidationMessage: null,
     googleClientId,
+    googleRedirectUri,
     googleAuthConfigured,
     demoAccountsEnabled,
     allowDevOrigins,
   };
+}
+
+export function resolveAllowedOrigins(
+  rawEnv: Record<string, string | undefined> = process.env,
+  parsedEnv?: ServerEnvConfig,
+): string[] {
+  const env = parsedEnv ?? parseServerEnv(rawEnv);
+  const explicitCors = cleanOptionalEnvValue(rawEnv.CORS_ORIGIN);
+  const explicitAppUrl = cleanOptionalEnvValue(rawEnv.APP_URL);
+  const candidates: string[] = [];
+
+  for (const item of env.corsOrigin.split(',')) {
+    const trimmed = item.trim();
+    if (trimmed) candidates.push(trimmed);
+  }
+
+  if (explicitAppUrl) {
+    candidates.push(explicitAppUrl);
+  } else if (!explicitCors) {
+    candidates.push(env.appUrl);
+  }
+
+  if (env.googleRedirectUri) {
+    candidates.push(env.googleRedirectUri);
+  }
+
+  const normalized = new Set<string>();
+  for (const entry of candidates) {
+    try {
+      const parsed = new URL(entry);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        normalized.add(parsed.origin);
+      }
+    } catch {
+      // Ignore malformed origin entries
+    }
+  }
+  return Array.from(normalized);
 }
 
 export interface PilotBillingInfo {

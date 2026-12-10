@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { PrismaClient } from '@prisma/client';
 import { Router } from 'express';
 import type { Request, RequestHandler, Response } from 'express';
-import { parseServerEnv, resolveJwtSecret } from '../config/env.ts';
+import { parseServerEnv, resolveAllowedOrigins, resolveJwtSecret } from '../config/env.ts';
 import { ensureAuthSchemaOnce } from '../db/authSchemaSync.ts';
 import { ensureCustomerExperienceSchemaOnce } from '../db/customerSchemaSync.ts';
 import { getPrismaClient } from '../db/prisma.ts';
@@ -16,9 +16,10 @@ import type { AuthenticatedRequest } from '../middleware/auth.ts';
 import {
   buildGoogleAuthorizationUrl,
   createSignedGoogleOAuthState,
-  isAllowedOpenerOrigin,
+  isTrustedGoogleOrigin,
   renderGoogleFragmentBridgeHtml,
   resolveGoogleRedirectUri,
+  resolveStrictGoogleOAuthContext,
   verifyGoogleIdToken,
   verifyGoogleOAuthState,
 } from '../security/googleOAuth.ts';
@@ -153,27 +154,6 @@ const forgotPasswordLimiter = createDistributedRateLimiter({
   message: 'Demasiados pedidos de recuperação de palavra-passe. Aguarde alguns minutos.',
 });
 
-function getAllowedOriginsList(corsOrigin: string, appUrl: string): string[] {
-  const vercelHosts = [
-    process.env.VERCEL_URL,
-    process.env.VERCEL_BRANCH_URL,
-    process.env.VERCEL_PROJECT_PRODUCTION_URL,
-  ]
-    .map((host) => host?.trim())
-    .filter((host): host is string => Boolean(host))
-    .map((host) => (host.startsWith('http') ? host : `https://${host}`));
-
-  return Array.from(
-    new Set([
-      appUrl,
-      ...corsOrigin
-        .split(',')
-        .map((origin) => origin.trim())
-        .filter(Boolean),
-      ...vercelHosts,
-    ]),
-  );
-}
 
 function normalizeProvider(value: string | null | undefined): AuthProviderType {
   if (value === 'GOOGLE' || value === 'HYBRID') return value;
@@ -784,7 +764,7 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
 
   router.post('/refresh', refreshLimiter, async (req: Request, res: Response) => {
     const env = parseServerEnv(process.env);
-    const allowedOrigins = getAllowedOriginsList(env.corsOrigin, env.appUrl);
+    const allowedOrigins = resolveAllowedOrigins(process.env, env);
 
     if (!verifyCookieCsrf(req, allowedOrigins, env.allowDevOrigins)) {
       res.status(403).json({
@@ -908,7 +888,7 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
 
     const cookies = parseCookieHeader(req.headers.cookie);
     const rawSessionToken = cookies[SESSION_COOKIE_NAME];
-    const allowedOrigins = getAllowedOriginsList(env.corsOrigin, env.appUrl);
+    const allowedOrigins = resolveAllowedOrigins(process.env, env);
     if (rawSessionToken && verifyCookieCsrf(req, allowedOrigins, env.allowDevOrigins)) {
       if (prisma) {
         await revokePersistedSessionByRawToken(prisma, rawSessionToken);
@@ -930,20 +910,29 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
       return;
     }
 
-    const allowedOrigins = getAllowedOriginsList(env.corsOrigin, env.appUrl);
+    const allowedOrigins = resolveAllowedOrigins(process.env, env);
     const requestOrigin = resolveRequestOrigin(req);
     const candidateOrigin = typeof req.query.origin === 'string' ? req.query.origin : undefined;
-    const openerOrigin = isAllowedOpenerOrigin({
+    const redirectUri = resolveGoogleRedirectUri({
+      explicitRedirectUri: env.googleRedirectUri,
+      appUrlEnv: process.env.APP_URL,
+      fallbackAppUrl: env.appUrl,
+      requestOrigin,
+      allowDevOrigins: env.allowDevOrigins,
+    });
+    const oauthContext = resolveStrictGoogleOAuthContext({
       candidateOrigin,
       requestOrigin,
+      redirectUri,
       allowedOrigins,
       allowDevOrigins: env.allowDevOrigins,
     });
 
-    if (!openerOrigin) {
-      res.status(400).json({
-        error: 'INVALID_ORIGIN',
-        message: 'Origem inválida para autenticação com Google.',
+    if (!oauthContext) {
+      res.status(403).json({
+        error: 'OAUTH_ORIGIN_MISMATCH',
+        message:
+          'A autenticação com Google só está autorizada a partir do domínio oficial configurado para este ambiente.',
       });
       return;
     }
@@ -952,14 +941,9 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
       const prisma = getPrismaClient();
       const jwtSecret = await resolveJwtSecret(prisma);
       const rememberMe = req.query.rememberMe === 'true';
-      const redirectUri = resolveGoogleRedirectUri({
-        appUrlEnv: process.env.APP_URL,
-        fallbackAppUrl: env.appUrl,
-        requestOrigin,
-      });
 
       const { state, nonce } = createSignedGoogleOAuthState(
-        { rememberMe, openerOrigin },
+        { rememberMe, openerOrigin: oauthContext.openerOrigin },
         jwtSecret,
       );
       const url = buildGoogleAuthorizationUrl({
@@ -981,9 +965,21 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
   const handleGoogleCallback = (req: Request, res: Response) => {
     const env = parseServerEnv(process.env);
     const requestOrigin = resolveRequestOrigin(req);
-    const allowedOrigins = getAllowedOriginsList(env.corsOrigin, env.appUrl);
+    const allowedOrigins = resolveAllowedOrigins(process.env, env);
+
+    if (
+      requestOrigin &&
+      !isTrustedGoogleOrigin(requestOrigin, allowedOrigins, env.allowDevOrigins)
+    ) {
+      res.status(403).json({
+        error: 'OAUTH_CALLBACK_ORIGIN_FORBIDDEN',
+        message: 'Callback OAuth recusado para domínio não autorizado.',
+      });
+      return;
+    }
+
     const { html, cspHeader } = renderGoogleFragmentBridgeHtml({
-      fallbackOrigin: requestOrigin || env.appUrl,
+      fallbackOrigin: allowedOrigins[0] || env.appUrl,
       allowedOrigins,
       allowDevOrigins: env.allowDevOrigins,
     });
@@ -1026,7 +1022,11 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
         const jwtSecret = await resolveJwtSecret(prisma);
 
         const statePayload = verifyGoogleOAuthState(parsed.data.state, jwtSecret);
-        if (!statePayload) {
+        const allowedOrigins = resolveAllowedOrigins(process.env, env);
+        if (
+          !statePayload ||
+          !isTrustedGoogleOrigin(statePayload.openerOrigin, allowedOrigins, env.allowDevOrigins)
+        ) {
           res.status(401).json({
             error: 'INVALID_OAUTH_STATE',
             message: 'Sessão de autenticação Google expirada ou inválida. Tente novamente.',

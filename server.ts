@@ -86,7 +86,17 @@ async function startServer(): Promise<void> {
   httpServer.listen(env.port, '0.0.0.0', () => {
     console.log(`[FlowMenu] Servidor activo na porta ${env.port} (${env.nodeEnv})`);
     if (env.databaseConfigured) {
-      void syncPrismaMigrations(env.directUrl || env.databaseUrl).then(() => {
+      const allowStartupMigrate =
+        env.nodeEnv === 'development' &&
+        process.env.VERCEL !== '1' &&
+        process.env.VERCEL_ENV !== 'preview' &&
+        process.env.AUTO_DEV_MIGRATE !== 'false';
+
+      const prepareDb = allowStartupMigrate
+        ? syncPrismaMigrations(env.directUrl || env.databaseUrl)
+        : Promise.resolve();
+
+      void prepareDb.then(() => {
         if (env.demoAccountsEnabled) {
           return ensureDemoPlanAccounts(getPrismaClient());
         }

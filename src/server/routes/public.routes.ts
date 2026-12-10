@@ -1537,6 +1537,14 @@ export function createPublicRouter(deps: PublicRouterDeps = {}): Router {
       const nowMs = Date.now();
       prunePublicOrderIdempotencyCache(nowMs);
       const cachedEntry = cacheKey ? publicOrderIdempotencyCache.get(cacheKey) : undefined;
+      if (cachedEntry && cachedEntry.expiresAt > nowMs && cachedEntry.fingerprint !== orderFingerprint) {
+        res.status(409).json({
+          error: 'IDEMPOTENCY_KEY_REUSE',
+          message:
+            'Esta chave de envio já foi usada para outro pedido. Actualize o carrinho e tente novamente.',
+        });
+        return;
+      }
       const cachedOrderId =
         cachedEntry && cachedEntry.expiresAt > nowMs && cachedEntry.fingerprint === orderFingerprint
           ? cachedEntry.orderId

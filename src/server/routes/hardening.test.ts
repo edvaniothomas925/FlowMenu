@@ -805,6 +805,25 @@ test('POST /api/public/orders/:slug prevents duplicate orders on retries/double-
     assert.equal(b1.order.id, b2.order.id);
     assert.equal(createdOrders.length, 1);
 
+    // 1b. Reusing the same active X-Idempotency-Key with a DIFFERENT payload returns 409 IDEMPOTENCY_KEY_REUSE
+    const reusedDifferentPayloadRes = await fetch(`${baseUrl}/api/public/orders/tasca-luanda`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Idempotency-Key': 'idem-key-0001',
+      },
+      body: JSON.stringify({
+        ...payloadA,
+        items: [{ productId: PROD_ID, quantity: 3 }],
+      }),
+    });
+    assert.equal(reusedDifferentPayloadRes.status, 409);
+    assert.equal(
+      ((await reusedDifferentPayloadRes.json()) as { error: string }).error,
+      'IDEMPOTENCY_KEY_REUSE',
+    );
+    assert.equal(createdOrders.length, 1);
+
     // 2. Concurrent double-tap WITHOUT header still deduplicates within short window
     const payloadB = {
       customerName: 'João Pedro',

@@ -221,7 +221,18 @@ export function PublicMenuPage() {
 
   useEffect(() => {
     orderAttemptKeyRef.current = null;
-  }, [cart, fulfillmentType, tableLabel, deliveryAddress, redeemLoyaltyReward]);
+  }, [
+    slug,
+    cart,
+    fulfillmentType,
+    tableLabel,
+    deliveryAddress,
+    customerName,
+    customerPhone,
+    customerLocation,
+    notes,
+    redeemLoyaltyReward,
+  ]);
 
   useEffect(() => {
     if (mesaParam) {

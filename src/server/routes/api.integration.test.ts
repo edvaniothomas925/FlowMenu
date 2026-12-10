@@ -437,4 +437,134 @@ test('API enforces strict CORS origin allowlist even when ALLOW_DEV_ORIGINS=true
   }
 });
 
+test('Staging Preview mode restricts CORS and Google OAuth strictly to fixed APP_URL domain', async () => {
+  const prevNodeEnv = process.env.NODE_ENV;
+  const prevVercelEnv = process.env.VERCEL_ENV;
+  const prevVercelUrl = process.env.VERCEL_URL;
+  const prevAppUrl = process.env.APP_URL;
+  const prevCorsOrigin = process.env.CORS_ORIGIN;
+  const prevRedirectUri = process.env.GOOGLE_OAUTH_REDIRECT_URI;
+  const prevGoogleClientId = process.env.GOOGLE_CLIENT_ID;
+  const prevJwtSecret = process.env.JWT_SECRET;
+  const prevDbUrl = process.env.DATABASE_URL;
+
+  try {
+    process.env.NODE_ENV = 'production';
+    process.env.VERCEL_ENV = 'preview';
+    process.env.VERCEL_URL = 'flowmenu-git-staging-preview.vercel.app';
+    process.env.APP_URL = 'https://staging.flowmenu.ao';
+    delete process.env.CORS_ORIGIN;
+    process.env.GOOGLE_OAUTH_REDIRECT_URI = 'https://staging.flowmenu.ao/api/auth/google/callback';
+    process.env.GOOGLE_CLIENT_ID = '123456-staging.apps.googleusercontent.com';
+    process.env.JWT_SECRET = 'staging-integration-secret-0123456789abcdef';
+    process.env.DATABASE_URL = 'postgresql://audit:audit@127.0.0.1:5432/flowmenu_staging';
+
+    const stagingApp = createApiApp();
+    const server = http.createServer(stagingApp);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+    try {
+      const addr = server.address();
+      assert.ok(addr && typeof addr === 'object');
+      const base = `http://127.0.0.1:${addr.port}`;
+
+      // 1. Dynamic Vercel preview origin must be rejected by CORS
+      const dynamicPreviewCors = await fetch(`${base}/api/health`, {
+        headers: { Origin: 'https://flowmenu-git-staging-preview.vercel.app' },
+      });
+      assert.equal(dynamicPreviewCors.status, 403);
+      assert.equal(((await dynamicPreviewCors.json()) as { error: string }).error, 'CORS_FORBIDDEN');
+
+      // 2. Fixed Staging domain must pass CORS
+      const fixedStagingCors = await fetch(`${base}/api/health`, {
+        headers: { Origin: 'https://staging.flowmenu.ao' },
+      });
+      assert.equal(fixedStagingCors.status, 200);
+      assert.equal(
+        fixedStagingCors.headers.get('access-control-allow-origin'),
+        'https://staging.flowmenu.ao',
+      );
+
+      // 3. Google OAuth URL endpoint rejects unknown dynamic preview origin
+      const oauthMismatchRes = await fetch(
+        `${base}/api/auth/google/url?origin=${encodeURIComponent('https://flowmenu-git-staging-preview.vercel.app')}`,
+        {
+          headers: {
+            Origin: 'https://staging.flowmenu.ao',
+            'X-Forwarded-Host': 'staging.flowmenu.ao',
+            'X-Forwarded-Proto': 'https',
+          },
+        },
+      );
+      assert.equal(oauthMismatchRes.status, 403);
+      assert.equal(
+        ((await oauthMismatchRes.json()) as { error: string }).error,
+        'OAUTH_ORIGIN_MISMATCH',
+      );
+
+      // 4. Google OAuth URL endpoint issues auth URL targeting fixed Staging callback when origin matches
+      const oauthOkRes = await fetch(
+        `${base}/api/auth/google/url?origin=${encodeURIComponent('https://staging.flowmenu.ao')}`,
+        {
+          headers: {
+            Origin: 'https://staging.flowmenu.ao',
+            'X-Forwarded-Host': 'staging.flowmenu.ao',
+            'X-Forwarded-Proto': 'https',
+          },
+        },
+      );
+      assert.equal(oauthOkRes.status, 200);
+      const oauthPayload = (await oauthOkRes.json()) as { url: string };
+      const googleUrl = new URL(oauthPayload.url);
+      assert.equal(
+        googleUrl.searchParams.get('redirect_uri'),
+        'https://staging.flowmenu.ao/api/auth/google/callback',
+      );
+
+      // 5. Google OAuth callback rejects untrusted Host headers
+      const untrustedCallbackRes = await fetch(`${base}/api/auth/google/callback`, {
+        headers: {
+          'X-Forwarded-Host': 'flowmenu-git-staging-preview.vercel.app',
+          'X-Forwarded-Proto': 'https',
+        },
+      });
+      assert.equal(untrustedCallbackRes.status, 403);
+      assert.equal(
+        ((await untrustedCallbackRes.json()) as { error: string }).error,
+        'OAUTH_CALLBACK_ORIGIN_FORBIDDEN',
+      );
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  } finally {
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+
+    if (prevVercelEnv === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = prevVercelEnv;
+
+    if (prevVercelUrl === undefined) delete process.env.VERCEL_URL;
+    else process.env.VERCEL_URL = prevVercelUrl;
+
+    if (prevAppUrl === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = prevAppUrl;
+
+    if (prevCorsOrigin === undefined) delete process.env.CORS_ORIGIN;
+    else process.env.CORS_ORIGIN = prevCorsOrigin;
+
+    if (prevRedirectUri === undefined) delete process.env.GOOGLE_OAUTH_REDIRECT_URI;
+    else process.env.GOOGLE_OAUTH_REDIRECT_URI = prevRedirectUri;
+
+    if (prevGoogleClientId === undefined) delete process.env.GOOGLE_CLIENT_ID;
+    else process.env.GOOGLE_CLIENT_ID = prevGoogleClientId;
+
+    if (prevJwtSecret === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = prevJwtSecret;
+
+    if (prevDbUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = prevDbUrl;
+  }
+});
+
+
 

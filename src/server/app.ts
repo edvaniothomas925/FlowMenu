@@ -2,7 +2,7 @@ import compression from 'compression';
 import cors from 'cors';
 import express from 'express';
 import type { Express, NextFunction, Request, Response } from 'express';
-import { parseServerEnv } from './config/env.ts';
+import { parseServerEnv, resolveAllowedOrigins } from './config/env.ts';
 import { ensureAuthSchemaOnce } from './db/authSchemaSync.ts';
 import { getPrismaClient } from './db/prisma.ts';
 import { createAdminRouter } from './routes/admin.routes.ts';
@@ -40,24 +40,7 @@ export function createApiApp(): Express {
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
-  const vercelHosts = [
-    process.env.VERCEL_URL,
-    process.env.VERCEL_BRANCH_URL,
-    process.env.VERCEL_PROJECT_PRODUCTION_URL,
-  ]
-    .map((host) => host?.trim())
-    .filter((host): host is string => Boolean(host))
-    .map((host) => (host.startsWith('http') ? host : `https://${host}`));
-
-  const allowedOrigins = Array.from(
-    new Set([
-      ...env.corsOrigin
-        .split(',')
-        .map((origin) => origin.trim())
-        .filter(Boolean),
-      ...vercelHosts,
-    ]),
-  );
+  const allowedOrigins = resolveAllowedOrigins(process.env, env);
 
   app.use((req: Request, res: Response, next: NextFunction) => {
     const requestId = resolveRequestId(req.headers['x-request-id']);

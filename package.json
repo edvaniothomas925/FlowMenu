@@ -13,6 +13,7 @@
     "test": "NODE_ENV=test tsx --test src/shared/health.test.ts src/shared/navigation.test.ts src/shared/scrollLock.test.ts src/shared/planFeatures.test.ts src/shared/restaurantQuota.test.ts src/shared/subscription.test.ts src/shared/validation.test.ts src/shared/order.test.ts src/shared/productOptions.test.ts src/shared/growth.test.ts src/shared/geo.test.ts src/shared/notifications.test.ts src/shared/menuTemplates.test.ts src/shared/media.test.ts src/shared/customerExperience.test.ts src/services/offlineAuthVault.test.ts src/services/offlineMediaCache.test.ts src/server/config/env.test.ts src/server/db/prisma.test.ts src/server/security/password.test.ts src/server/security/jwt.test.ts src/server/security/session.test.ts src/server/security/googleOAuth.test.ts src/server/security/rateLimit.test.ts src/server/security/cloudinary.test.ts src/server/security/logger.test.ts src/server/events/sseStream.test.ts src/server/middleware/planGate.test.ts src/server/services/adminMetrics.test.ts src/server/routes/restaurants.quota.test.ts src/server/routes/hardening.test.ts src/server/routes/api.integration.test.ts",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy",
+    "db:migrate:controlled": "node scripts/vercel-db-sync.mjs --controlled",
     "db:push": "prisma db push",
     "postinstall": "prisma generate",
     "vercel-build": "prisma generate && node scripts/vercel-db-sync.mjs && vite build"

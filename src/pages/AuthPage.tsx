@@ -228,6 +228,9 @@ export function AuthPage() {
       if (event.origin !== window.location.origin) {
         return;
       }
+      if (!popupRef.current || event.source !== popupRef.current) {
+        return;
+      }
       const data = event.data as
         | {
             type?: string;
