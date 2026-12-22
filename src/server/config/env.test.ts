@@ -181,11 +181,11 @@ test('parseServerEnv enables Google auth with GOOGLE_CLIENT_ID only (no secret r
   assert.equal(withClientIdOnly.googleAuthConfigured, true);
   assert.equal(withClientIdOnly.googleClientId, '1234567890-abc.apps.googleusercontent.com');
 
-  const withViteFallback = parseServerEnv({
+  const withLegacyViteAlias = parseServerEnv({
     VITE_GOOGLE_CLIENT_ID: '9876543210-xyz.apps.googleusercontent.com',
   });
-  assert.equal(withViteFallback.googleAuthConfigured, true);
-  assert.equal(withViteFallback.googleClientId, '9876543210-xyz.apps.googleusercontent.com');
+  assert.equal(withLegacyViteAlias.googleAuthConfigured, false);
+  assert.equal(withLegacyViteAlias.googleClientId, null);
 });
 
 test('getJwtSecret enforces >= 32 char secret in production and disables demo accounts by default on prod', () => {

@@ -13,7 +13,7 @@ Este documento resume a arquitectura actual do **FlowMenu** tal como implementad
 | **Domínio Partilhado** | `src/shared/` | Regras puras determinísticas partilhadas entre frontend e backend: planos (`planFeatures.ts`), quotas de estabelecimentos (`restaurantQuota.ts`), subscrições (`subscription.ts`), validações Zod (`validation.ts`), pedidos (`order.ts`), opções (`productOptions.ts`), geo (`geo.ts`) e modelos angolanos (`menuTemplates.ts`). |
 | **Backend Express** | `src/server/` | API REST modular (`/api/*`), middlewares de autenticação, autorização e plano, rate limiting distribuído, redacção de logs e streams SSE. |
 | **Entrypoints de Runtime** | `server.ts`, `api/index.ts` | `server.ts` para desenvolvimento local (Vite middleware) e servidor Node; `api/index.ts` para execução serverless na Vercel. |
-| **Persistência** | `prisma/schema.prisma`, `prisma/migrations/` | Schema PostgreSQL gerido por Prisma ORM (`6.16.2`) com 9 migrations versionadas. |
+| **Persistência** | `prisma/schema.prisma`, `prisma/migrations/` | Schema PostgreSQL gerido por Prisma ORM (`7.10.1`, Query Compiler + driver adapters) com 9 migrations versionadas. |
 
 ---
 
@@ -53,5 +53,6 @@ A criação de novos estabelecimentos em `POST /api/restaurants` utiliza uma tra
 
 ## 5. Deployment na Vercel e PWA
 
-- **Build (`npm run vercel-build`):** gera o Prisma Client, executa `scripts/vercel-db-sync.mjs` (que aplica `prisma migrate deploy` apenas fora de previews não autorizados) e compila o frontend com Vite + Workbox.
+- **Build (`npm run vercel-build`):** executa apenas `prisma generate && vite build`. Nenhuma migration corre automaticamente durante o arranque do servidor ou builds da Vercel.
+- **Migrations manuais:** aplicar apenas de forma explícita com `npm run db:migrate:controlled` (via `scripts/vercel-db-sync.mjs --controlled` com validação de host, base de dados, SSL e protecção anti-produção) ou `npm run db:migrate`.
 - **Workbox / PWA (`vite.config.ts`):** faz cache `NetworkFirst` apenas de respostas públicas `GET /api/public/menus*` sem cabeçalho `Authorization` e sem `Cache-Control: no-store/private`, preservando a privacidade de rotas autenticadas e do painel.

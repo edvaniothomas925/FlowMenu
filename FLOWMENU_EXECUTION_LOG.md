@@ -95,3 +95,17 @@
 - **Aplicação local e migração Prisma 7.10.1:** íntegras, estáveis e verificadas em runtime e browser.
 - **Prontidão formal para Staging:** **`NOT READY FOR STAGING`** até conclusão dos 3 bloqueios externos acima.
 
+---
+
+## Sessão 2026-12-22 (Parte 2) — Auditoria Total, Limpeza e Simplificação (`main`)
+
+- **GitHub remoto:** não existe `.git`, `gh` nem `GITHUB_TOKEN` neste ambiente; não foi possível comparar nem fazer push directo para `edvaniothomas925/FlowMenu` (`main`).
+- **Limpeza executada:** removidos `16` ficheiros obsoletos (`14` relatórios históricos, `bun.lock` e `.env.engineering.example`).
+- **Simplificação de `package.json`:** renomeado `react-example` → `flowmenu`, removidas dependências não utilizadas (`motion`, `autoprefixer`), sincronizado `package-lock.json`, simplificado `vercel-build` para `prisma generate && vite build`, e adicionados `test:cleanup:plan` / `test:cleanup:execute`.
+- **Simplificação de migrations:** removidas auto-migrations no arranque (`server.ts` / `AUTO_DEV_MIGRATE`) e no build Vercel; migrations ficam estritamente manuais via `npm run db:migrate:controlled` ou `npm run db:migrate`.
+- **Simplificação de env vars:** removidos `GEMINI_API_KEY` (sem uso), `VITE_GOOGLE_CLIENT_ID` (alias) e `FLOWMENU_LOG_LEVEL` (alias); `.env.example` reorganizado nos grupos A (Aplicação), B (Opcionais) e C (Operações administrativas).
+- **Limpeza segura de dados de teste:** criado `scripts/cleanup-test-data.mjs` + `src/server/db/cleanupTestData.test.ts` (dry-run por omissão, checksum de IDs, confirmação de backup e BD alvo, sem `TRUNCATE`). Nenhum dado real ou demo foi apagado.
+- **Documentação actualizada:** `README.md`, `docs/architecture.md`, `FLOWMENU_AUDIT_REPORT.md` e `FLOWMENU_CLEANUP_REPORT.md`.
+- **Validações finais:** `npx prisma validate` (PASS), `npm test` (`174/174` PASS), `npm run lint` (PASS), `npm run build` (PASS), `npm run test:neon:staging` (`4/4` SKIP), `npm run test:cleanup:plan` (PASS read-only), `GET /api/health` (`200`, `28/28`), browser `/` e `/explorar` (`0` erros de consola).
+
+

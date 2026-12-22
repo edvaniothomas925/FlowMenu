@@ -1,45 +1,17 @@
 import 'dotenv/config';
 import express from 'express';
-import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { createApiApp } from './src/server/app.ts';
 import { parseServerEnv } from './src/server/config/env.ts';
 import { disconnectPrismaClient, getPrismaClient } from './src/server/db/prisma.ts';
 import { ensureDemoPlanAccounts } from './src/server/db/seedDemoPlans.ts';
-import { logServerError, logServerWarn } from './src/server/security/logger.ts';
+import { logServerError } from './src/server/security/logger.ts';
 
-const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-
-async function syncPrismaMigrations(directDatabaseUrl: string | null): Promise<void> {
-  const prismaCli = path.resolve(__dirname, 'node_modules/prisma/build/index.js');
-  if (!fs.existsSync(prismaCli)) {
-    return;
-  }
-  try {
-    await execFileAsync(process.execPath, [prismaCli, 'migrate', 'deploy'], {
-      cwd: __dirname,
-      timeout: 25000,
-      env: directDatabaseUrl
-        ? {
-            ...process.env,
-            DATABASE_URL: directDatabaseUrl,
-            DIRECT_URL: directDatabaseUrl,
-          }
-        : process.env,
-    });
-  } catch {
-    logServerWarn(
-      'prisma_migrations',
-      'Migrações Prisma pendentes; verifique DATABASE_URL ou execute npm run db:migrate.',
-    );
-  }
-}
 
 async function startServer(): Promise<void> {
   const env = parseServerEnv(process.env);
@@ -92,23 +64,9 @@ async function startServer(): Promise<void> {
 
   httpServer.listen(env.port, '0.0.0.0', () => {
     console.log(`[FlowMenu] Servidor activo na porta ${env.port} (${env.nodeEnv})`);
-    if (env.databaseConfigured) {
-      const allowStartupMigrate =
-        env.nodeEnv === 'development' &&
-        process.env.VERCEL !== '1' &&
-        process.env.VERCEL_ENV !== 'preview' &&
-        process.env.AUTO_DEV_MIGRATE !== 'false';
-
-      const prepareDb = allowStartupMigrate
-        ? syncPrismaMigrations(env.directUrl || env.databaseUrl)
-        : Promise.resolve();
-
-      void prepareDb.then(() => {
-        if (env.demoAccountsEnabled) {
-          return ensureDemoPlanAccounts(getPrismaClient());
-        }
-        return undefined;
-      });
+    // Migrations nunca correm automaticamente no arranque; use npm run db:migrate:controlled.
+    if (env.databaseConfigured && env.demoAccountsEnabled) {
+      void ensureDemoPlanAccounts(getPrismaClient());
     }
   });
 

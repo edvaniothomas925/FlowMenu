@@ -19,7 +19,7 @@ export function resolveServerLogLevel(
   if (rawEnv.NODE_ENV === 'test') {
     return 'silent';
   }
-  const configured = (rawEnv.FLOWMENU_LOG_LEVEL ?? rawEnv.LOG_LEVEL ?? '').trim().toLowerCase();
+  const configured = (rawEnv.LOG_LEVEL ?? '').trim().toLowerCase();
   if (
     configured === 'silent' ||
     configured === 'error' ||

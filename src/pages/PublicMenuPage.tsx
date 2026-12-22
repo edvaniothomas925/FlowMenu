@@ -2834,43 +2834,47 @@ function PublicProductCard({
   const hasOptions = product.optionsJson.length > 0;
   const showImage = Boolean(product.imageUrl) && failedImageUrl !== product.imageUrl;
 
+  const showImageFrame = (showImage && Boolean(product.imageUrl)) || canOrderOnline;
+
   return (
     <article className="bg-white text-[#0F1F18] border border-black/10 rounded-2xl overflow-hidden flex flex-col justify-between transition-transform duration-150 hover:-translate-y-0.5">
       <div>
-        <div className="aspect-[16/10] w-full bg-[#F4F6F5] overflow-hidden flex items-center justify-center relative">
-          {showImage && product.imageUrl ? (
-            <img
-              src={optimizeImageUrl(product.imageUrl, { width: 480 })}
-              alt={product.name}
-              loading="lazy"
-              decoding="async"
-              referrerPolicy="no-referrer"
-              onError={() => setFailedImageUrl(product.imageUrl)}
-              className="w-full h-full object-cover"
-            />
-          ) : (
-            <UtensilsCrossed className="w-8 h-8 text-[#93A49B]" />
-          )}
-          {showFavoriteToggle && (
-            <button
-              type="button"
-              onClick={onToggleFavoriteProduct}
-              aria-pressed={isFavoriteProduct}
-              aria-label={
-                isFavoriteProduct
-                  ? `Remover ${product.name} dos pratos favoritos`
-                  : `Guardar ${product.name} nos pratos favoritos`
-              }
-              className="absolute top-2.5 right-2.5 min-w-[40px] min-h-[40px] rounded-xl bg-white/95 border border-black/10 flex items-center justify-center cursor-pointer hover:bg-white transition-colors"
-            >
-              <Heart
-                className={`w-4 h-4 ${
-                  isFavoriteProduct ? 'fill-[#DC2626] text-[#DC2626]' : 'text-[#475850]'
-                }`}
+        {showImageFrame && (
+          <div className="aspect-[16/10] w-full bg-[#F4F6F5] overflow-hidden flex items-center justify-center relative">
+            {showImage && product.imageUrl ? (
+              <img
+                src={optimizeImageUrl(product.imageUrl, { width: 480 })}
+                alt={product.name}
+                loading="lazy"
+                decoding="async"
+                referrerPolicy="no-referrer"
+                onError={() => setFailedImageUrl(product.imageUrl)}
+                className="w-full h-full object-cover"
               />
-            </button>
-          )}
-        </div>
+            ) : (
+              <UtensilsCrossed className="w-8 h-8 text-[#93A49B]" />
+            )}
+            {showFavoriteToggle && (
+              <button
+                type="button"
+                onClick={onToggleFavoriteProduct}
+                aria-pressed={isFavoriteProduct}
+                aria-label={
+                  isFavoriteProduct
+                    ? `Remover ${product.name} dos pratos favoritos`
+                    : `Guardar ${product.name} nos pratos favoritos`
+                }
+                className="absolute top-2.5 right-2.5 min-w-[40px] min-h-[40px] rounded-xl bg-white/95 border border-black/10 flex items-center justify-center cursor-pointer hover:bg-white transition-colors"
+              >
+                <Heart
+                  className={`w-4 h-4 ${
+                    isFavoriteProduct ? 'fill-[#DC2626] text-[#DC2626]' : 'text-[#475850]'
+                  }`}
+                />
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="p-4 space-y-1.5">
           {onPromo && product.promoLabel && (
@@ -2878,7 +2882,28 @@ function PublicProductCard({
               {product.promoLabel}
             </p>
           )}
-          <h3 className="text-base font-bold text-[#0F1F18] leading-snug">{product.name}</h3>
+          <div className="flex items-start justify-between gap-2">
+            <h3 className="text-base font-bold text-[#0F1F18] leading-snug">{product.name}</h3>
+            {!showImageFrame && showFavoriteToggle && (
+              <button
+                type="button"
+                onClick={onToggleFavoriteProduct}
+                aria-pressed={isFavoriteProduct}
+                aria-label={
+                  isFavoriteProduct
+                    ? `Remover ${product.name} dos pratos favoritos`
+                    : `Guardar ${product.name} nos pratos favoritos`
+                }
+                className="shrink-0 min-w-[36px] min-h-[36px] rounded-xl bg-[#F4F6F5] border border-black/10 flex items-center justify-center cursor-pointer hover:bg-[#E7ECE9] transition-colors"
+              >
+                <Heart
+                  className={`w-4 h-4 ${
+                    isFavoriteProduct ? 'fill-[#DC2626] text-[#DC2626]' : 'text-[#475850]'
+                  }`}
+                />
+              </button>
+            )}
+          </div>
           {product.description && (
             <p className="text-xs text-[#556960] line-clamp-2 leading-relaxed">
               {product.description}

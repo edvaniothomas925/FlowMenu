@@ -224,9 +224,7 @@ export function parseServerEnv(rawEnv: Record<string, string | undefined>): Serv
 
   const rawDbUrl = rawEnv.DATABASE_URL?.trim() ?? '';
   const rawDirectUrl = rawEnv.DIRECT_URL?.trim() ?? '';
-  const googleClientId =
-    cleanOptionalEnvValue(rawEnv.GOOGLE_CLIENT_ID) ??
-    cleanOptionalEnvValue(rawEnv.VITE_GOOGLE_CLIENT_ID);
+  const googleClientId = cleanOptionalEnvValue(rawEnv.GOOGLE_CLIENT_ID);
   const googleRedirectUri = cleanOptionalEnvValue(rawEnv.GOOGLE_OAUTH_REDIRECT_URI);
   const googleAuthConfigured = Boolean(googleClientId);
 

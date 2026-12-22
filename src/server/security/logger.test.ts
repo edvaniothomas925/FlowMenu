@@ -125,6 +125,10 @@ test('resolveServerLogLevel defaults to warn outside test and suppresses routine
   assert.equal(resolveServerLogLevel({ NODE_ENV: 'development' }), 'warn');
   assert.equal(resolveServerLogLevel({ NODE_ENV: 'test' }), 'silent');
   assert.equal(resolveServerLogLevel({ NODE_ENV: 'production', LOG_LEVEL: 'info' }), 'info');
+  assert.equal(
+    resolveServerLogLevel({ NODE_ENV: 'production', FLOWMENU_LOG_LEVEL: 'debug' }),
+    'warn',
+  );
 
   assert.equal(
     shouldEmitApiRequestLog(
