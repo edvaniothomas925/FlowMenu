@@ -1,4 +1,4 @@
-import type { PrismaClient } from '@prisma/client';
+import type { PrismaClient } from '../../generated/prisma/client.ts';
 
 declare global {
   var _flowmenuAuthSchemaPromise: Promise<void> | undefined;
@@ -25,7 +25,7 @@ async function isAuthSchemaAlreadySynced(prisma: PrismaClient): Promise<boolean>
   try {
     const [columnRows, extraColumnRows, tableRows] = await Promise.all([
       prisma.$queryRaw<Array<{ column_name: string; is_nullable: string }>>`
-        SELECT column_name, is_nullable
+        SELECT column_name::text AS column_name, is_nullable::text AS is_nullable
         FROM information_schema.columns
         WHERE table_schema = 'public'
           AND table_name = 'users'
@@ -40,7 +40,7 @@ async function isAuthSchemaAlreadySynced(prisma: PrismaClient): Promise<boolean>
           )
       `,
       prisma.$queryRaw<Array<{ table_name: string; column_name: string }>>`
-        SELECT table_name, column_name
+        SELECT table_name::text AS table_name, column_name::text AS column_name
         FROM information_schema.columns
         WHERE table_schema = 'public'
           AND (
@@ -49,7 +49,7 @@ async function isAuthSchemaAlreadySynced(prisma: PrismaClient): Promise<boolean>
           )
       `,
       prisma.$queryRaw<Array<{ table_name: string }>>`
-        SELECT table_name
+        SELECT table_name::text AS table_name
         FROM information_schema.tables
         WHERE table_schema = 'public'
           AND table_name IN (

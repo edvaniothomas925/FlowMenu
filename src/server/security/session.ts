@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import type { PrismaClient } from '@prisma/client';
+import type { PrismaClient } from '../../generated/prisma/client.ts';
 import type { Request, Response } from 'express';
 
 export const SESSION_COOKIE_NAME = 'flowmenu_session';

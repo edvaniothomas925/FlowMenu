@@ -102,7 +102,7 @@ O FlowMenu reúne numa única aplicação web instalável (PWA):
 
 - **Frontend:** React 19, TypeScript, Vite 8, Tailwind CSS v4, React Router 7, Lucide React, Motion, `qrcode`, `jsqr`, `vite-plugin-pwa`.
 - **Backend:** Node.js, Express 4, TypeScript (`tsx` em desenvolvimento e testes), Zod v4, `compression`, `cors`.
-- **Base de Dados e ORM:** PostgreSQL (Neon serverless/pooled) com Prisma ORM (`@prisma/client` e `prisma` `6.16.2`).
+- **Base de Dados e ORM:** PostgreSQL (Neon serverless/pooled via `@prisma/adapter-neon`) com Prisma ORM `7.10.1` (`prisma.config.ts` e cliente gerado em `src/generated/prisma`).
 - **Integrações Opcionais Configuráveis:**
   - **Cloudinary:** assinatura server-side e upload de imagens de produtos, logótipos, capas e comprovativos.
   - **Google Identity (OAuth / ID Token):** autenticação com conta Google.
@@ -134,7 +134,8 @@ Para mais detalhes técnicos, consulte [`docs/architecture.md`](./docs/architect
 │   └── architecture.md          # Documentação detalhada da arquitectura
 ├── prisma/
 │   ├── migrations/              # 9 migrations SQL formais + migration_lock.toml
-│   └── schema.prisma            # Schema Prisma (28 modelos e 12 enums)
+│   └── schema.prisma            # Schema Prisma 7 (28 modelos e 12 enums)
+├── prisma.config.ts             # Configuração oficial do Prisma 7 (schema, migrations e datasource)
 ├── public/                      # Ícones PWA e imagens de demonstração públicas
 ├── scripts/
 │   └── vercel-db-sync.mjs       # Sincronização segura de migrations no build da Vercel
@@ -284,8 +285,11 @@ npm run start
 O projecto inclui testes unitários e de integração usando o runner nativo de testes do Node.js com `tsx`:
 
 ```bash
-# Executar todas as 32 suites de testes (168 casos verificados)
+# Executar todas as suites de testes unitários e integração com mocks
 npm test
+
+# Executar suite de integração real contra Neon Staging (fail-closed)
+npm run test:neon:staging
 
 # Verificação estática de tipos TypeScript
 npm run lint
@@ -307,7 +311,7 @@ O ficheiro `vercel.json` define o pipeline de publicação na Vercel:
 
 - **Build command:** `npm run vercel-build` (`prisma generate && node scripts/vercel-db-sync.mjs && vite build`).
 - **Output directory:** `dist`.
-- **Serverless API:** todas as rotas `/api/*` são encaminhadas para `api/index.ts`, com inclusão explícita da pasta `prisma/**`.
+- **Serverless API:** todas as rotas `/api/*` são encaminhadas para `api/index.ts`, com inclusão explícita de `prisma/**`, `src/generated/prisma/**` e o runtime PostgreSQL WASM do Prisma 7.
 - **Protecção de Preview Deployments e Builds (Fail-Closed):** o script `scripts/vercel-db-sync.mjs` bloqueia **sempre** qualquer execução automática de `prisma migrate deploy` ou `prisma db push` em builds `preview` (`VERCEL_ENV=preview`) e não executa migrações automáticas por omissão. Migrações só avançam por execução explícita controlada (`npm run db:migrate:controlled` ou `ALLOW_EXPLICIT_DB_MIGRATE="true"` fora de Preview) após validar correspondência entre `DATABASE_URL`/`DIRECT_URL`, `EXPECTED_NEON_HOST`, `EXPECTED_DB_NAME` e protecção contra `PRODUCTION_NEON_HOST`.
 
 Antes de publicar em Staging ou Produção na Vercel:
@@ -336,15 +340,14 @@ Para reportar falhas de segurança, consulte [`SECURITY.md`](./SECURITY.md).
 
 ## Estado Actual do Projecto
 
-- **Estado técnico:** base aplicacional completa, verificada com 32 suites de testes automatizados (168 testes), compilação TypeScript sem erros e build de produção funcional.
-- **Maturidade operacional:** em fase de preparação para lançamento controlado (**pré-produção**). A plataforma está estruturada para Vercel + Neon PostgreSQL, requerendo apenas o aprovisionamento das variáveis finais de produção e testes finais em ambiente de destino antes da abertura comercial pública.
-- **Nota sobre ferramentas:** o projecto utiliza actualmente **Prisma `6.16.2`**. A migração para Prisma 7 encontra-se adiada de forma controlada para evitar alterações de compatibilidade não validadas em runtime serverless.
+- **Estado técnico:** base aplicacional completa, migrada para **Prisma `7.10.1`** com `@prisma/adapter-neon` e verificada com testes unitários, compilação TypeScript sem erros e build de produção funcional.
+- **Maturidade operacional:** em fase de preparação para lançamento controlado (**pré-produção**). A plataforma está estruturada para Vercel + Neon PostgreSQL, requerendo a validação final da suite real em Neon Staging (`npm run test:neon:staging`) e o aprovisionamento das variáveis finais antes da abertura comercial pública.
 
 ---
 
 ## Roadmap
 
-- Migração planeada e testada de **Prisma 6 para Prisma 7** após validação completa em branch de staging.
+- Validação final e contínua da suite real contra Neon Staging (`npm run test:neon:staging`) antes da promoção comercial.
 - Evolução opcional de **chaves de idempotência e barramento SSE** para armazenamento distribuído (ex.: tabela dedicada ou pub/sub) caso a operação escale para múltiplas instâncias concorrentes.
 - Expansão de integrações transaccionais de notificação e pagamentos conforme adopção do piloto em Angola.
 

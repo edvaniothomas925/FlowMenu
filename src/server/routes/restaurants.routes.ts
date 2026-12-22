@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import type { RequestHandler, Response } from 'express';
-import type { PrismaClient } from '@prisma/client';
+import type { PrismaClient } from '../../generated/prisma/client.ts';
 import { getPrismaClient } from '../db/prisma.ts';
 import {
   requireAuth,

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createApiApp } from './src/server/app.ts';
 import { parseServerEnv } from './src/server/config/env.ts';
-import { getPrismaClient } from './src/server/db/prisma.ts';
+import { disconnectPrismaClient, getPrismaClient } from './src/server/db/prisma.ts';
 import { ensureDemoPlanAccounts } from './src/server/db/seedDemoPlans.ts';
 import { logServerError, logServerWarn } from './src/server/security/logger.ts';
 
@@ -26,7 +26,11 @@ async function syncPrismaMigrations(directDatabaseUrl: string | null): Promise<v
       cwd: __dirname,
       timeout: 25000,
       env: directDatabaseUrl
-        ? { ...process.env, DATABASE_URL: directDatabaseUrl }
+        ? {
+            ...process.env,
+            DATABASE_URL: directDatabaseUrl,
+            DIRECT_URL: directDatabaseUrl,
+          }
         : process.env,
     });
   } catch {
@@ -43,6 +47,9 @@ async function startServer(): Promise<void> {
   const httpServer = http.createServer(app);
 
   if (env.nodeEnv !== 'production') {
+    // Prisma 7's generated ESM client assigns globalThis.__dirname, which causes
+    // ESM packages like vite-plugin-pwa to resolve ../package.json from src/generated/prisma.
+    delete (globalThis as Record<string, unknown>).__dirname;
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
@@ -104,6 +111,16 @@ async function startServer(): Promise<void> {
       });
     }
   });
+
+  const handleShutdown = () => {
+    httpServer.close(() => {
+      void disconnectPrismaClient().finally(() => {
+        process.exit(0);
+      });
+    });
+  };
+  process.once('SIGINT', handleShutdown);
+  process.once('SIGTERM', handleShutdown);
 }
 
 startServer().catch((error: unknown) => {

@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import type { PrismaClient } from '@prisma/client';
+import type { PrismaClient } from '../../generated/prisma/client.ts';
 import { Router } from 'express';
 import type { Request, RequestHandler, Response } from 'express';
 import { parseServerEnv, resolveAllowedOrigins, resolveJwtSecret } from '../config/env.ts';

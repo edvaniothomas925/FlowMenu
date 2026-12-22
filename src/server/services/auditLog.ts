@@ -1,4 +1,4 @@
-import type { PrismaClient } from '@prisma/client';
+import type { PrismaClient } from '../../generated/prisma/client.ts';
 import { logServerWarn, redactSensitiveData } from '../security/logger.ts';
 
 export interface AuditLogInput {

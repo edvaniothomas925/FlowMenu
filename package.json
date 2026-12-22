@@ -11,6 +11,7 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "test": "NODE_ENV=test tsx --test src/shared/health.test.ts src/shared/navigation.test.ts src/shared/scrollLock.test.ts src/shared/planFeatures.test.ts src/shared/restaurantQuota.test.ts src/shared/subscription.test.ts src/shared/validation.test.ts src/shared/order.test.ts src/shared/productOptions.test.ts src/shared/growth.test.ts src/shared/geo.test.ts src/shared/notifications.test.ts src/shared/menuTemplates.test.ts src/shared/media.test.ts src/shared/customerExperience.test.ts src/services/offlineAuthVault.test.ts src/services/offlineMediaCache.test.ts src/server/config/env.test.ts src/server/db/prisma.test.ts src/server/security/password.test.ts src/server/security/jwt.test.ts src/server/security/session.test.ts src/server/security/googleOAuth.test.ts src/server/security/rateLimit.test.ts src/server/security/cloudinary.test.ts src/server/security/logger.test.ts src/server/events/sseStream.test.ts src/server/middleware/planGate.test.ts src/server/services/adminMetrics.test.ts src/server/routes/restaurants.quota.test.ts src/server/routes/hardening.test.ts src/server/routes/api.integration.test.ts",
+    "test:neon:staging": "NODE_ENV=test tsx --test src/server/db/prisma7.neon.integration.test.ts",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy",
     "db:migrate:controlled": "node scripts/vercel-db-sync.mjs --controlled",
@@ -19,7 +20,12 @@
     "vercel-build": "prisma generate && node scripts/vercel-db-sync.mjs && vite build"
   },
   "dependencies": {
-    "@prisma/client": "6.16.2",
+    "@neondatabase/serverless": "^1.2.2",
+    "@prisma/adapter-neon": "7.10.1",
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "@types/pg": "^8.23.1",
+    "@types/ws": "^8.18.2",
     "compression": "^1.8.2",
     "cors": "^2.8.6",
     "dotenv": "^17.2.3",
@@ -27,11 +33,13 @@
     "jsqr": "^1.4.0",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
-    "prisma": "6.16.2",
+    "pg": "^8.23.1",
+    "prisma": "7.10.1",
     "qrcode": "^1.5.4",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "react-router-dom": "^7.18.6",
+    "ws": "^8.23.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {

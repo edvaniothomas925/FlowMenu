@@ -1,0 +1,97 @@
+# FlowMenu — Registo Cronológico de Execução (`FLOWMENU_EXECUTION_LOG.md`)
+
+**Data:** 2026-12-10  
+**Missão:** `# FLOWMENU — AUTONOMOUS ENGINEERING MISSION` (Fases A–K)  
+**Workspace:** `/app/applet`
+
+---
+
+## Fase A — Discovery, Inventário e Estado Real
+- **Verificação de ferramentas:** `git` (`/usr/bin/git`), `bun`, `npm`, `npx` disponíveis; `gh`, `vercel`, `neonctl` ausentes.
+- **Verificação Git:** `git status` → `fatal: not a git repository (or any of the parent directories): .git`.
+- **Verificação Env (booleana, sem segredos):** `DATABASE_URL` e `DIRECT_URL` presentes apenas em `.env`; `FLOWMENU_TARGET_ENV`, `RUN_NEON_STAGING_TESTS`, `EXPECTED_NEON_HOST`, `EXPECTED_DB_NAME`, `PRODUCTION_NEON_HOST`, `NEON_API_KEY`, `NEON_PROJECT_ID`, `EXPECTED_NEON_BRANCH_NAME`, `EXPECTED_NEON_BRANCH_ID`, `VERCEL`, `VERCEL_ENV`, `VERCEL_URL`, `VERCEL_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN` todos `false`.
+- **Inventário:** identificados ficheiros da migração Prisma `7.10.1`, `bun.lock` recriado e resíduo `docs/engineering-system/templates/.env.engineering.example`.
+- **Entregável criado:** `FLOWMENU_RECOVERY_REPORT.md`.
+
+## Fase B — Manifesto e Guia de Transferência Git
+- Como não há `.git` nem credenciais GitHub localmente, foram criados:
+  - `FLOWMENU_PRISMA7_FILE_MANIFEST.md`
+  - `FLOWMENU_PRISMA7_TRANSFER_GUIDE.md`
+
+## Fase C — Migração Prisma 7.10.1 e Validação Local
+- Confirmado `prisma: 7.10.1`, `@prisma/client: 7.10.1`, `Query Compiler: enabled`, `28` modelos, `12` enums e `9` migrations preservadas.
+- Confirmados ajustes de compatibilidade ESM/Prisma 7 (`globalThis.__dirname` em `server.ts` e `src/server/db/prisma.ts`, casts `::text` para colunas `name`/`sql_identifier`, e `vercel.json` `includeFiles`).
+
+## Fase D — Auditoria de Segurança e Dependências
+- Executado `npm audit fix --dry-run` e `npm audit fix` (sem `--force`): `cross-spawn` actualizado `7.0.6` → `7.1.2` em `package-lock.json`, eliminando a única vulnerabilidade crítica (`1 critical` → `0 critical`).
+- Auditado estado final real: `npm audit --omit=dev` = `3 high` (apenas CLI `effect` via `@prisma/config` → `prisma@7.10.1`; `0` no runtime); `npm audit` completo = `7` (`3 high`, `4 moderate`).
+- **Entregável criado:** `FLOWMENU_SECURITY_AUDIT.md`.
+
+## Fase E–G — Auditoria de Testes Reais e Bloqueio Neon Staging
+- Auditado e endurecido `src/server/db/prisma7.neon.integration.test.ts`:
+  - `ensureStagingGate()` exige explicitamente `PRODUCTION_NEON_HOST`, `EXPECTED_NEON_HOST` e `EXPECTED_DB_NAME`, e bloqueia `VERCEL === '1'` / `VERCEL_ENV === 'production'`.
+  - Adicionado teste real de isolamento multi-tenant (`findFirst` nulo + `updateMany` `count: 0` entre tenants distintos).
+- Testado bloqueio anti-bypass (`RUN_NEON_STAGING_TESTS=true FLOWMENU_TARGET_ENV=staging npm run test:neon:staging` sem variáveis de host/DB): **`4/4 SKIP`** confirmado.
+- Nenhuma operação de escrita, `migrate status`, `migrate deploy` ou `db push` foi executada contra base de dados não confirmada.
+- **Entregáveis criados:** `FLOWMENU_NEON_SETUP_REQUIRED.md`, `FLOWMENU_NEON_STAGING_REPORT.md`.
+
+## Fase H — Auditoria de Vercel Preview
+- Auditados `vercel.json`, `api/index.ts`, `scripts/vercel-db-sync.mjs`, `src/server/db/prisma.ts`, `src/server/config/env.ts`, `src/server/events/sseStream.ts` e `vite.config.ts`.
+- Documentada indisponibilidade local de CLI/token/deployments Vercel e checklist completo de deploy e smoke tests em Preview.
+- **Entregável criado:** `FLOWMENU_VERCEL_PREVIEW_REPORT.md`.
+
+## Fase I — Avaliação de Riscos Arquitecturais
+- Avaliados os 7 eixos exigidos sobre o código real (`public.routes.ts`, `sseStream.ts`, `prisma.ts`, `restaurantQuota.ts`, `rateLimit.ts`, `env.ts`, `app.ts`).
+- **Entregável criado:** `FLOWMENU_ARCHITECTURE_RISK_REPORT.md`.
+
+## Fase J — Relatório Git
+- Documentado estado real sem `.git` nem `gh` e procedimento manual para `feat/prisma-7-migration` sem tocar na `main`.
+- **Entregável criado:** `FLOWMENU_GIT_REPORT.md`.
+
+## Fase K — Consolidação Final e Revalidação
+- Actualizado `FLOWMENU_FINAL_STAGING_AUDIT.md` com o veredicto honesto **`NOT READY FOR STAGING`**.
+- Executada bateria final de validação técnica após todas as alterações e relatórios: `npx prisma validate`, `npx prisma generate`, `npm test`, `npm run lint` (`lint_applet`), `npm run build` (`compile_applet`) e `npm run test:neon:staging`.
+
+---
+
+## Sessão 2026-12-22 — Missão de Migração e Recuperação Completa
+
+### 1. Inspecção e Sondagens Read-Only (Sem Escrita na BD)
+- Confirmada ausência total de imports legados `@prisma/client` em `src/`, `api/`, `server.ts` e `scripts/` (uso exclusivo de `src/generated/prisma/client.ts` / Prisma `7.10.1`).
+- Confirmado `.env` válido (`DATABASE_URL` pooler Neon + `DIRECT_URL` directo Neon, ambos com `sslmode=require`, mesmo endpoint e base de dados). Variáveis de identidade de Staging (`FLOWMENU_TARGET_ENV`, `EXPECTED_NEON_HOST`, `EXPECTED_DB_NAME`, `PRODUCTION_NEON_HOST`, `NEON_API_KEY`, `NEON_PROJECT_ID`, `VERCEL_TOKEN`, `GITHUB_TOKEN`) continuam ausentes; nenhuma operação de escrita, `db push`, `migrate deploy` ou reset foi executada.
+- Sondagens read-only contra Neon PostgreSQL (`neondb`, endpoint `ep-rapid-silence-be6p08hf.c-9.us-east-2.aws.neon.tech`):
+  - `GET /api/health` e `GET /api/health/db` → `200 OK`, `database.state: "connected"`, `schemaReady: true`, `28/28` tabelas.
+  - `npx prisma migrate status` → `9 migrations found in prisma/migrations`, `Database schema is up to date!`.
+  - Contagem read-only: `users: 11`, `restaurants: 7`, `products: 35`, `orders: 12`, `subscriptions: 7`; todas as `9` migrations marcadas `finished: true`.
+  - Compatibilidade Query Compiler Prisma 7 validada em leitura: `rate_limit_buckets` (`ANY(text[])`), casts de timestamp com `Date`, `revoked_tokens`, `hashtext()`, `Decimal`, `Json`, e queries aninhadas em `restaurants`.
+- Observação de dados na BD (não alterada por falta de confirmação de Staging): em `GET /api/public/menus`, `cafe-baia-marginal` e `saboresbenguela` devolvem `coverUrl: null` e `logoUrl: null` (os ficheiros `cafe-baia-cover.jpg` e `cafe-baia-logo.jpg` existem localmente em `public/demo/`).
+
+### 2. Auditoria de Backend e Correcções Aplicadas
+- Auditados `src/server/routes/orders.routes.ts` (`$transaction`, `updateMany` atómico para evitar duplicação de carimbos de fidelidade, conversões `Number()` para `Decimal`), `src/server/routes/public.routes.ts` (`pg_advisory_xact_lock`, deduplicação, `totalKz` em `.toFixed(2)`), `src/server/db/prisma.ts`, `src/server/middleware/auth.ts`, `src/shared/health.ts` e `src/components/SetupGuideSection.tsx`.
+- Corrigidas referências obsoletas a `npm run db:push` e `"12 modelos"` para `npm run db:migrate` e `28 modelos`:
+  - `src/shared/health.ts` (`evaluateSystemStatus`)
+  - `src/server/middleware/auth.ts` (`requireDatabaseConfigured` HTTP `503`)
+  - `src/components/SetupGuideSection.tsx` (passo `02` do guia de configuração)
+  - `src/shared/health.test.ts` (adicionadas asserções que validam `npm run db:migrate`, `28 modelos` e ausência de `db:push`)
+- Preservado o catálogo `PHASE1_MODELS` (12 itens) exigido por `meta/architecture` e `health.test.ts`, bem como todo o código funcional já migrado.
+
+### 3. Validações Executadas Após as Alterações
+- `npx prisma validate` → PASS.
+- `npm test` → **171/171 PASS** (`0` falhas).
+- `npm run test:neon:staging` → **4/4 SKIP** (bloqueio fail-closed preservado).
+- `npm run lint` (`tsc --noEmit`) → PASS (`0` erros).
+- `npm run build` (`vite build`) → PASS.
+- Reinício do servidor (`restart_dev_server`) + sondagem real a `GET /api/health` (`200`, `28/28`) e `GET /api/public/menus` (`200`).
+- Verificação em browser real (`playwright-cli`, Chromium headless):
+  - Rotas verificadas sem erros de consola nem falhas de rede: `/` (desktop), `/explorar` (desktop), `/menu/palacio-do-mar` (desktop e mobile `390x844` sem overflow horizontal) e `/entrar` (desktop).
+  - Fluxo interactivo de carrinho em `/menu/palacio-do-mar`: abertura do modal de opções (`Lagosta Grelhada na Brasa`), validação de opção obrigatória, selecção de `Arroz de coco e coentros`, adição ao pedido (`Pedido (1)`), abertura da gaveta e confirmação de cálculo (`31 000 Kz` + taxa de entrega `2 500 Kz` = `33 500 Kz`). Nenhum `POST` de pedido foi submetido à base de dados.
+
+### 4. Bloqueios Externos Pendentes
+1. Ausência de repositório `.git`, CLI `gh` e `GITHUB_TOKEN` (impede commit/push na branch `feat/prisma-7-migration`).
+2. Ausência de variáveis explícitas de identidade Staging Neon (`FLOWMENU_TARGET_ENV`, `EXPECTED_NEON_HOST`, `EXPECTED_DB_NAME`, `PRODUCTION_NEON_HOST`) para executar os `4/4` testes reais de escrita em Staging com segurança.
+3. Ausência de CLI `vercel` / `VERCEL_TOKEN` para deploy e validação de Preview.
+
+### 5. Estado Final
+- **Aplicação local e migração Prisma 7.10.1:** íntegras, estáveis e verificadas em runtime e browser.
+- **Prontidão formal para Staging:** **`NOT READY FOR STAGING`** até conclusão dos 3 bloqueios externos acima.
+

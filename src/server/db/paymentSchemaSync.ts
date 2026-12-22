@@ -1,4 +1,4 @@
-import type { PrismaClient } from '@prisma/client';
+import type { PrismaClient } from '../../generated/prisma/client.ts';
 
 declare global {
   var _flowmenuPaymentColsPromise: Promise<void> | undefined;
@@ -7,7 +7,7 @@ declare global {
 async function arePaymentColumnsAlreadyPresent(prisma: PrismaClient): Promise<boolean> {
   try {
     const rows = await prisma.$queryRaw<Array<{ column_name: string }>>`
-      SELECT column_name
+      SELECT column_name::text AS column_name
       FROM information_schema.columns
       WHERE table_schema = 'public'
         AND table_name = 'restaurant_settings'

@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Prisma } from '../../generated/prisma/client.ts';
 import { Router } from 'express';
 import type { NextFunction, Response } from 'express';
 import { getPrismaClient } from '../db/prisma.ts';

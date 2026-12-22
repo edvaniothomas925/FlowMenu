@@ -1,4 +1,4 @@
-import type { PlanTier, PrismaClient } from '@prisma/client';
+import type { PlanTier, PrismaClient } from '../../generated/prisma/client.ts';
 import { DEMO_ACCOUNT_EMAILS } from '../../shared/demoAccounts.ts';
 import { ensureAuthSchemaOnce } from './authSchemaSync.ts';
 import { ensureCustomerExperienceSchemaOnce } from './customerSchemaSync.ts';

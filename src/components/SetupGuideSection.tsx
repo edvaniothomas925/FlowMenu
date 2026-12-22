@@ -16,10 +16,10 @@ const SETUP_STEPS: readonly SetupStep[] = [
     command: 'cp .env.example .env',
   },
   {
-    id: 'push',
-    title: '02. Aplicar schema Prisma no PostgreSQL',
-    description: 'Envie os 12 modelos definidos em prisma/schema.prisma para a base de dados Neon.',
-    command: 'npm run db:push',
+    id: 'migrate',
+    title: '02. Aplicar migrations Prisma no PostgreSQL',
+    description: 'Aplique os 28 modelos definidos em prisma/schema.prisma através das migrations versionadas na base de dados Neon.',
+    command: 'npm run db:migrate',
   },
   {
     id: 'test',

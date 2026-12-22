@@ -1,4 +1,4 @@
-import type { PrismaClient } from '@prisma/client';
+import type { PrismaClient } from '../../generated/prisma/client.ts';
 import type { PlanTierId } from '../../shared/health.ts';
 import {
   buildPlanUpgradeMessage,

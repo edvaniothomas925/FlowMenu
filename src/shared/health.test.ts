@@ -22,6 +22,8 @@ test('evaluateSystemStatus handles unconfigured database clearly', () => {
 
   assert.equal(result.overallReady, false);
   assert.match(result.headline, /por configurar/);
+  assert.match(result.nextAction, /npm run db:migrate/);
+  assert.doesNotMatch(result.nextAction, /db:push/);
 });
 
 test('evaluateSystemStatus requires schema tables before marking overallReady', () => {
@@ -34,13 +36,17 @@ test('evaluateSystemStatus requires schema tables before marking overallReady', 
     message: 'Ligado, mas sem tabelas.',
   });
   assert.equal(pendingSchema.overallReady, false);
+  assert.match(pendingSchema.nextAction, /npm run db:migrate/);
+  assert.match(pendingSchema.nextAction, /28 modelos/);
+  assert.doesNotMatch(pendingSchema.nextAction, /db:push/);
 
   const ready = evaluateSystemStatus({
     configured: true,
     state: 'connected',
     latencyMs: 14,
     schemaReady: true,
-    tableCount: 12,
+    tableCount: 28,
+    expectedTableCount: 28,
     message: 'PostgreSQL e Prisma sincronizados.',
   });
   assert.equal(ready.overallReady, true);

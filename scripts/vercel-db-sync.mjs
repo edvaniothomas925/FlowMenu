@@ -253,10 +253,45 @@ export async function verifyNeonBranchViaApi(rawEnv, directMeta) {
 }
 
 async function defaultProbeDatabaseIdentity(directUrl) {
-  const { PrismaClient } = await import('@prisma/client');
-  const prisma = new PrismaClient({ datasourceUrl: directUrl });
+  const [{ PrismaClient }, { PrismaNeon }, { PrismaPg }, { neonConfig }, wsMod] =
+    await Promise.all([
+      import('../src/generated/prisma/client.ts'),
+      import('@prisma/adapter-neon'),
+      import('@prisma/adapter-pg'),
+      import('@neondatabase/serverless'),
+      import('ws'),
+    ]);
+
+  let isNeonHost = false;
   try {
-    const dbRows = await prisma.$queryRaw`SELECT current_database() AS db_name`;
+    isNeonHost = new URL(directUrl).hostname.trim().toLowerCase().endsWith('.neon.tech');
+  } catch {
+    isNeonHost = false;
+  }
+
+  let adapter;
+  if (isNeonHost) {
+    neonConfig.webSocketConstructor = wsMod.default ?? wsMod;
+    adapter = new PrismaNeon({
+      connectionString: directUrl,
+      max: 1,
+      connectionTimeoutMillis: 15_000,
+      idleTimeoutMillis: 5_000,
+      allowExitOnIdle: true,
+    });
+  } else {
+    adapter = new PrismaPg({
+      connectionString: directUrl,
+      max: 1,
+      connectionTimeoutMillis: 15_000,
+      idleTimeoutMillis: 5_000,
+      allowExitOnIdle: true,
+    });
+  }
+
+  const prisma = new PrismaClient({ adapter });
+  try {
+    const dbRows = await prisma.$queryRaw`SELECT current_database()::text AS db_name`;
     const dbName = Array.isArray(dbRows) ? String(dbRows[0]?.db_name || '').trim() : '';
 
     let envMarker = null;
@@ -385,6 +420,7 @@ function runPrismaMigrateDeploy(databaseUrl) {
     env: {
       ...process.env,
       DATABASE_URL: databaseUrl,
+      DIRECT_URL: databaseUrl,
     },
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],

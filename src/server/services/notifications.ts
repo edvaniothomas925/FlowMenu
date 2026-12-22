@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { PrismaClient, RestaurantRole } from '@prisma/client';
+import type { PrismaClient, RestaurantRole } from '../../generated/prisma/client.ts';
 import { emitUserNotification } from '../events/orderAlerts.ts';
 import { logServerWarn } from '../security/logger.ts';
 import type {

@@ -1,4 +1,4 @@
-import type { PrismaClient } from '@prisma/client';
+import type { PrismaClient } from '../../generated/prisma/client.ts';
 
 declare global {
   var _flowmenuCustomerSchemaPromise: Promise<void> | undefined;
@@ -8,7 +8,7 @@ async function isCustomerSchemaAlreadySynced(prisma: PrismaClient): Promise<bool
   try {
     const [columnRows, tableRows] = await Promise.all([
       prisma.$queryRaw<Array<{ table_name: string; column_name: string }>>`
-        SELECT table_name, column_name
+        SELECT table_name::text AS table_name, column_name::text AS column_name
         FROM information_schema.columns
         WHERE table_schema = 'public'
           AND (
@@ -18,7 +18,7 @@ async function isCustomerSchemaAlreadySynced(prisma: PrismaClient): Promise<bool
           )
       `,
       prisma.$queryRaw<Array<{ table_name: string }>>`
-        SELECT table_name
+        SELECT table_name::text AS table_name
         FROM information_schema.tables
         WHERE table_schema = 'public'
           AND table_name IN ('favorite_products', 'customer_addresses')

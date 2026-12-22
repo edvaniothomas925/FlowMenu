@@ -4,7 +4,7 @@
   "outputDirectory": "dist",
   "functions": {
     "api/index.ts": {
-      "includeFiles": "prisma/**"
+      "includeFiles": "{prisma/**,src/generated/prisma/**,node_modules/@prisma/client/runtime/query_compiler_fast_bg.postgresql.*}"
     }
   },
   "headers": [

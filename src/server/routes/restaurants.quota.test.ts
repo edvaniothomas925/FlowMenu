@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import express from 'express';
 import type { RequestHandler } from 'express';
-import type { PrismaClient } from '@prisma/client';
+import type { PrismaClient } from '../../generated/prisma/client.ts';
 import { createRestaurantsRouter } from './restaurants.routes.ts';
 import type { GlobalRole, RestaurantRole, RestaurantStatus } from '../../types/auth.ts';
 import type { BillingCycleId, PlanTierId, SubscriptionStatusId } from '../../shared/health.ts';

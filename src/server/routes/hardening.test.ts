@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import express from 'express';
 import type { RequestHandler } from 'express';
-import type { PrismaClient } from '@prisma/client';
+import type { PrismaClient } from '../../generated/prisma/client.ts';
 import { createAuthRouter } from './auth.routes.ts';
 import { createCustomerRouter } from './customer.routes.ts';
 import { createOrdersRouter } from './orders.routes.ts';

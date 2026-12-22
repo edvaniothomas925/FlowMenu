@@ -57,7 +57,7 @@ export function requireDatabaseConfigured(_req: Request, res: Response, next: Ne
     res.status(503).json({
       error: 'DATABASE_UNCONFIGURED',
       message:
-        'Base de dados PostgreSQL por configurar. Defina DATABASE_URL (Neon) e execute npm run db:push.',
+        'Base de dados PostgreSQL por configurar. Defina DATABASE_URL (Neon) e execute npm run db:migrate.',
     });
     return;
   }

@@ -1,7 +1,7 @@
 import http from 'node:http';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { PrismaClient } from '@prisma/client';
+import type { PrismaClient } from '../../generated/prisma/client.ts';
 import { createApiApp } from '../app.ts';
 import { syncExpiredSubscriptions } from '../services/subscriptionEnforcement.ts';
 import { verifyGoogleIdToken } from '../security/googleOAuth.ts';
