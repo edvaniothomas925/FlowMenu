@@ -12,7 +12,7 @@ import {
   RECOVERY_REQUEST_TTL_MS,
   verifyRecoveryCodeHash,
 } from '../security/passwordRecovery.ts';
-import { recordAuditLog } from './auditLog.ts';
+import { recordAuditLogStrict } from './auditLog.ts';
 
 export const ALLOWED_RECOVERY_STATUSES = [
   'PENDING',
@@ -66,63 +66,70 @@ export async function requestPasswordRecovery(
     };
   }
 
-  const oneHourAgo = new Date(now.getTime() - 60 * 60 * 1000);
-  const recentRequests = await prisma.passwordResetToken.findMany({
-    where: {
-      userId: user.id,
-      purpose: RECOVERY_PURPOSE,
-      createdAt: { gte: oneHourAgo },
-    },
-    orderBy: { createdAt: 'desc' },
-    select: { createdAt: true },
-  });
+  // Serialize all recovery requests for this user. The transaction-scoped
+  // advisory lock prevents concurrent requests from bypassing the 60s/3h limits.
+  const outcome = await prisma.$transaction(async (tx) => {
+    await tx.$queryRawUnsafe(
+      'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+      'flowmenu:password-recovery:' + user.id,
+    );
 
-  const throttle = evaluateRecoveryRequestThrottle({
-    recentRequestTimestamps: recentRequests.map((item) => item.createdAt),
-    now,
-  });
+    const oneHourAgo = new Date(now.getTime() - 60 * 60 * 1000);
+    const recentRequests = await tx.passwordResetToken.findMany({
+      where: {
+        userId: user.id,
+        purpose: RECOVERY_PURPOSE,
+        createdAt: { gte: oneHourAgo },
+      },
+      orderBy: { createdAt: 'desc' },
+      select: { createdAt: true },
+    });
 
-  if (!throttle.allowed) {
-    return {
-      requested: true,
-      message: NEUTRAL_RECOVERY_REQUEST_MESSAGE,
-      created: false,
-      throttled: true,
-    };
-  }
+    const throttle = evaluateRecoveryRequestThrottle({
+      recentRequestTimestamps: recentRequests.map((item) => item.createdAt),
+      now,
+    });
 
-  const requestExpiresAt = new Date(now.getTime() + RECOVERY_REQUEST_TTL_MS);
-  const created = await prisma.passwordResetToken.create({
-    data: {
-      userId: user.id,
-      tokenHash: null,
-      purpose: RECOVERY_PURPOSE,
-      status: 'PENDING',
-      attemptsCount: 0,
-      maxAttempts: RECOVERY_MAX_ATTEMPTS,
-      requestIpHash: hashRecoveryIp(input.clientIp),
-      expiresAt: requestExpiresAt,
-    },
-    select: { id: true },
-  });
+    if (!throttle.allowed) {
+      return { created: false, throttled: true };
+    }
 
-  await recordAuditLog(prisma, {
-    actorUserId: user.id,
-    actorEmail: user.email,
-    action: 'PASSWORD_RECOVERY_REQUESTED',
-    entityType: 'PASSWORD_RECOVERY',
-    entityId: created.id,
-    metadata: {
-      purpose: RECOVERY_PURPOSE,
-      status: 'PENDING',
-    },
+    const requestExpiresAt = new Date(now.getTime() + RECOVERY_REQUEST_TTL_MS);
+    const created = await tx.passwordResetToken.create({
+      data: {
+        userId: user.id,
+        tokenHash: null,
+        purpose: RECOVERY_PURPOSE,
+        status: 'PENDING',
+        attemptsCount: 0,
+        maxAttempts: RECOVERY_MAX_ATTEMPTS,
+        requestIpHash: hashRecoveryIp(input.clientIp),
+        createdAt: now,
+        expiresAt: requestExpiresAt,
+      },
+      select: { id: true },
+    });
+
+    await recordAuditLogStrict(tx, {
+      actorUserId: user.id,
+      actorEmail: user.email,
+      action: 'PASSWORD_RECOVERY_REQUESTED',
+      entityType: 'PASSWORD_RECOVERY',
+      entityId: created.id,
+      metadata: {
+        purpose: RECOVERY_PURPOSE,
+        status: 'PENDING',
+      },
+    });
+
+    return { created: true, throttled: false };
   });
 
   return {
     requested: true,
     message: NEUTRAL_RECOVERY_REQUEST_MESSAGE,
-    created: true,
-    throttled: false,
+    created: outcome.created,
+    throttled: outcome.throttled,
   };
 }
 
@@ -218,6 +225,7 @@ export async function approvePasswordRecovery(
         status: true,
         purpose: true,
         usedAt: true,
+        expiresAt: true,
         user: {
           select: {
             id: true,
@@ -239,6 +247,42 @@ export async function approvePasswordRecovery(
       record.usedAt !== null ||
       (record.status !== 'PENDING' && record.status !== 'APPROVED')
     ) {
+      return { error: 'INVALID_STATUS' as const };
+    }
+
+    // PENDING requests have a 24-hour lifetime. An expired request must not
+    // be approvable even if it still appears as PENDING in the admin queue.
+    if (record.status === 'PENDING' && record.expiresAt <= now) {
+      const expired = await tx.passwordResetToken.updateMany({
+        where: {
+          id: record.id,
+          status: 'PENDING',
+          usedAt: null,
+          expiresAt: { lte: now },
+        },
+        data: {
+          status: 'EXPIRED',
+          tokenHash: null,
+        },
+      });
+
+      if (expired.count === 0) {
+        return { error: 'CONFLICT' as const };
+      }
+
+      await recordAuditLogStrict(tx, {
+        actorUserId: input.adminUserId,
+        actorEmail: input.adminEmail,
+        action: 'PASSWORD_RECOVERY_REQUEST_EXPIRED',
+        entityType: 'PASSWORD_RECOVERY',
+        entityId: record.id,
+        metadata: {
+          targetUserId: record.userId,
+          purpose: RECOVERY_PURPOSE,
+          expiredAt: now.toISOString(),
+        },
+      });
+
       return { error: 'INVALID_STATUS' as const };
     }
 
@@ -268,6 +312,7 @@ export async function approvePasswordRecovery(
         id: record.id,
         status: record.status,
         usedAt: null,
+        ...(record.status === 'PENDING' ? { expiresAt: { gt: now } } : {}),
       },
       data: {
         status: 'APPROVED',
@@ -286,6 +331,20 @@ export async function approvePasswordRecovery(
       return { error: 'CONFLICT' as const };
     }
 
+    await recordAuditLogStrict(tx, {
+      actorUserId: input.adminUserId,
+      actorEmail: input.adminEmail,
+      action: 'PASSWORD_RECOVERY_APPROVED',
+      entityType: 'PASSWORD_RECOVERY',
+      entityId: record.id,
+      metadata: {
+        targetUserId: record.userId,
+        purpose: RECOVERY_PURPOSE,
+        identityConfirmed: true,
+        expiresAt: expiresAt.toISOString(),
+      },
+    });
+
     return {
       ok: true as const,
       requestId: record.id,
@@ -297,21 +356,6 @@ export async function approvePasswordRecovery(
   if ('error' in txResult && txResult.error !== undefined) {
     return { error: txResult.error };
   }
-
-  // O código em texto simples nunca é gravado em logs nem em auditoria.
-  await recordAuditLog(prisma, {
-    actorUserId: input.adminUserId,
-    actorEmail: input.adminEmail,
-    action: 'PASSWORD_RECOVERY_APPROVED',
-    entityType: 'PASSWORD_RECOVERY',
-    entityId: txResult.requestId,
-    metadata: {
-      targetUserId: txResult.userId,
-      purpose: RECOVERY_PURPOSE,
-      identityConfirmed: true,
-      expiresAt: expiresAt.toISOString(),
-    },
-  });
 
   return {
     ok: true,
@@ -385,6 +429,18 @@ export async function rejectPasswordRecovery(
       return { error: 'CONFLICT' as const };
     }
 
+    await recordAuditLogStrict(tx, {
+      actorUserId: input.adminUserId,
+      actorEmail: input.adminEmail,
+      action: 'PASSWORD_RECOVERY_REJECTED',
+      entityType: 'PASSWORD_RECOVERY',
+      entityId: record.id,
+      metadata: {
+        targetUserId: record.userId,
+        hasReason: Boolean(cleanReason),
+      },
+    });
+
     return {
       ok: true as const,
       requestId: record.id,
@@ -395,18 +451,6 @@ export async function rejectPasswordRecovery(
   if ('error' in txResult && txResult.error !== undefined) {
     return { error: txResult.error };
   }
-
-  await recordAuditLog(prisma, {
-    actorUserId: input.adminUserId,
-    actorEmail: input.adminEmail,
-    action: 'PASSWORD_RECOVERY_REJECTED',
-    entityType: 'PASSWORD_RECOVERY',
-    entityId: txResult.requestId,
-    metadata: {
-      targetUserId: txResult.userId,
-      hasReason: Boolean(cleanReason),
-    },
-  });
 
   return {
     ok: true,
@@ -482,31 +526,64 @@ export async function completePasswordRecovery(
   }
 
   if (tokenRecord.expiresAt <= now) {
-    await prisma.passwordResetToken.updateMany({
-      where: {
-        id: tokenRecord.id,
-        status: 'APPROVED',
-        usedAt: null,
-      },
-      data: {
-        status: 'EXPIRED',
-        tokenHash: null,
-      },
+    await prisma.$transaction(async (tx) => {
+      const expired = await tx.passwordResetToken.updateMany({
+        where: {
+          id: tokenRecord.id,
+          status: 'APPROVED',
+          usedAt: null,
+          expiresAt: { lte: now },
+        },
+        data: {
+          status: 'EXPIRED',
+          tokenHash: null,
+        },
+      });
+      if (expired.count > 0) {
+        await recordAuditLogStrict(tx, {
+          actorUserId: user.id,
+          actorEmail: user.email,
+          action: 'PASSWORD_RECOVERY_CODE_EXPIRED',
+          entityType: 'PASSWORD_RECOVERY',
+          entityId: tokenRecord.id,
+          metadata: {
+            purpose: RECOVERY_PURPOSE,
+            expiredAt: now.toISOString(),
+          },
+        });
+      }
     });
     return { error: 'EXPIRED_CODE' };
   }
 
   if (tokenRecord.attemptsCount >= tokenRecord.maxAttempts) {
-    await prisma.passwordResetToken.updateMany({
-      where: {
-        id: tokenRecord.id,
-        status: 'APPROVED',
-        usedAt: null,
-      },
-      data: {
-        status: 'INVALIDATED',
-        tokenHash: null,
-      },
+    await prisma.$transaction(async (tx) => {
+      const invalidated = await tx.passwordResetToken.updateMany({
+        where: {
+          id: tokenRecord.id,
+          status: 'APPROVED',
+          usedAt: null,
+          attemptsCount: { gte: tokenRecord.maxAttempts },
+        },
+        data: {
+          status: 'INVALIDATED',
+          tokenHash: null,
+        },
+      });
+      if (invalidated.count > 0) {
+        await recordAuditLogStrict(tx, {
+          actorUserId: user.id,
+          actorEmail: user.email,
+          action: 'PASSWORD_RECOVERY_MAX_ATTEMPTS',
+          entityType: 'PASSWORD_RECOVERY',
+          entityId: tokenRecord.id,
+          metadata: {
+            purpose: RECOVERY_PURPOSE,
+            attemptsCount: tokenRecord.attemptsCount,
+            maxAttempts: tokenRecord.maxAttempts,
+          },
+        });
+      }
     });
     return { error: 'MAX_ATTEMPTS_EXCEEDED' };
   }
@@ -521,26 +598,70 @@ export async function completePasswordRecovery(
 
   if (!codeMatches) {
     await prisma.$transaction(async (tx) => {
+      // A single conditional UPDATE performs the increment atomically. Under
+      // PostgreSQL row locking, concurrent requests re-check the predicate
+      // after waiting, so attempts cannot be lost or exceed the configured cap.
+      const incremented = await tx.passwordResetToken.updateMany({
+        where: {
+          id: tokenRecord.id,
+          userId: user.id,
+          purpose: RECOVERY_PURPOSE,
+          status: 'APPROVED',
+          usedAt: null,
+          expiresAt: { gt: now },
+          tokenHash: tokenRecord.tokenHash,
+          attemptsCount: { lt: tokenRecord.maxAttempts },
+        },
+        data: {
+          attemptsCount: { increment: 1 },
+        },
+      });
+
+      if (incremented.count === 0) {
+        return;
+      }
+
       const latest = await tx.passwordResetToken.findUnique({
         where: { id: tokenRecord.id },
-        select: { attemptsCount: true, maxAttempts: true, status: true, usedAt: true },
+        select: {
+          attemptsCount: true,
+          maxAttempts: true,
+          status: true,
+          usedAt: true,
+        },
       });
+
       if (!latest || latest.status !== 'APPROVED' || latest.usedAt !== null) {
         return;
       }
-      const nextAttempts = latest.attemptsCount + 1;
-      const exhausted = nextAttempts >= latest.maxAttempts;
-      await tx.passwordResetToken.update({
-        where: { id: tokenRecord.id },
-        data: exhausted
-          ? {
-              attemptsCount: nextAttempts,
-              status: 'INVALIDATED',
-              tokenHash: null,
-            }
-          : {
-              attemptsCount: nextAttempts,
-            },
+
+      const exhausted = latest.attemptsCount >= latest.maxAttempts;
+      if (exhausted) {
+        await tx.passwordResetToken.updateMany({
+          where: {
+            id: tokenRecord.id,
+            status: 'APPROVED',
+            usedAt: null,
+            attemptsCount: { gte: latest.maxAttempts },
+          },
+          data: {
+            status: 'INVALIDATED',
+            tokenHash: null,
+          },
+        });
+      }
+
+      await recordAuditLogStrict(tx, {
+        actorUserId: user.id,
+        actorEmail: user.email,
+        action: 'PASSWORD_RECOVERY_INVALID_CODE',
+        entityType: 'PASSWORD_RECOVERY',
+        entityId: tokenRecord.id,
+        metadata: {
+          attemptsCount: latest.attemptsCount,
+          maxAttempts: latest.maxAttempts,
+          invalidated: exhausted,
+        },
       });
     });
     return { error: 'INVALID_CODE' };
@@ -598,24 +719,24 @@ export async function completePasswordRecovery(
       data: { revokedAt: now },
     });
 
+    await recordAuditLogStrict(tx, {
+      actorUserId: user.id,
+      actorEmail: user.email,
+      action: 'PASSWORD_RESET_COMPLETED',
+      entityType: 'USER',
+      entityId: user.id,
+      metadata: {
+        requestId: tokenRecord.id,
+        purpose: RECOVERY_PURPOSE,
+      },
+    });
+
     return { ok: true as const };
   });
 
   if ('error' in txOutcome && txOutcome.error !== undefined) {
     return { error: txOutcome.error };
   }
-
-  await recordAuditLog(prisma, {
-    actorUserId: user.id,
-    actorEmail: user.email,
-    action: 'PASSWORD_RESET_COMPLETED',
-    entityType: 'USER',
-    entityId: user.id,
-    metadata: {
-      requestId: tokenRecord.id,
-      purpose: RECOVERY_PURPOSE,
-    },
-  });
 
   return {
     ok: true,
