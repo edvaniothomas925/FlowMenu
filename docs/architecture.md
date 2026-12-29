@@ -13,7 +13,7 @@ Este documento resume a arquitectura actual do **FlowMenu** tal como implementad
 | **Domínio Partilhado** | `src/shared/` | Regras puras determinísticas partilhadas entre frontend e backend: planos (`planFeatures.ts`), quotas de estabelecimentos (`restaurantQuota.ts`), subscrições (`subscription.ts`), validações Zod (`validation.ts`), pedidos (`order.ts`), opções (`productOptions.ts`), geo (`geo.ts`) e modelos angolanos (`menuTemplates.ts`). |
 | **Backend Express** | `src/server/` | API REST modular (`/api/*`), middlewares de autenticação, autorização e plano, rate limiting distribuído, redacção de logs e streams SSE. |
 | **Entrypoints de Runtime** | `server.ts`, `api/index.ts` | `server.ts` para desenvolvimento local (Vite middleware) e servidor Node; `api/index.ts` para execução serverless na Vercel. |
-| **Persistência** | `prisma/schema.prisma`, `prisma/migrations/` | Schema PostgreSQL gerido por Prisma ORM (`7.10.1`, Query Compiler + driver adapters) com 9 migrations versionadas. |
+| **Persistência** | `prisma/schema.prisma`, `prisma/migrations/` | Schema PostgreSQL gerido por Prisma ORM (`7.10.1`, Query Compiler + driver adapters) com 10 migrations versionadas (`0010_admin_password_recovery` pendente de aplicação controlada no Neon). |
 
 ---
 
@@ -36,6 +36,7 @@ O isolamento multi-tenant garante que um utilizador autenticado apenas acede ou 
 - **Login / Registo / Google OAuth:** emite par `accessToken` + `refreshToken` assinados com HMAC (`src/server/security/jwt.ts`) e associados a um registo persistente em `UserSession`.
 - **Cookies e Modo Bearer:** em contextos web padrão, a sessão utiliza cookies `HttpOnly; Secure; SameSite=None; Partitioned` em HTTPS com validação de token CSRF double-submit em operações mutáveis; em chamadas programáticas com `Authorization: Bearer`, o token é validado directamente com verificação de revogação (`RevokedToken`).
 - **Segredo JWT em Produção:** `resolveJwtSecret` exige `JWT_SECRET` forte (>= 32 caracteres) ou fallback persistente seguro em `SystemConfig` quando aplicável, falhando fechado se não existir configuração válida em produção.
+- **Recuperação de Palavra-Passe (sem Resend/SMTP):** o utilizador cria um pedido `PENDING` com resposta neutra (`POST /api/auth/forgot-password`), limitado a 1 pedido por 60s e 3 por hora. O `SUPER_ADMIN` valida a identidade e emite manualmente um código numérico CSPRNG de 8 dígitos válido por 10 minutos (`POST /api/admin/password-recovery/:id/approve`), guardado apenas como hash HMAC-SHA256 vinculado a `(userId, 'PASSWORD_RECOVERY')`. O utilizador redefine a palavra-passe em `POST /api/auth/reset-password` (uso único, máx. 5 tentativas, revogação automática das sessões activas).
 
 ---
 

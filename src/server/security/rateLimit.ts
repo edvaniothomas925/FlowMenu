@@ -468,8 +468,8 @@ export function createDistributedBruteForceGuard(options: {
           VALUES (
             ${key},
             1,
-            ${resetAt},
-            CASE WHEN 1 >= ${maxFailures} THEN ${blockedUntil} ELSE NULL END,
+            ${resetAt}::timestamp,
+            CASE WHEN 1 >= ${maxFailures} THEN ${blockedUntil}::timestamp ELSE NULL::timestamp END,
             CURRENT_TIMESTAMP
           )
           ON CONFLICT ("key") DO UPDATE SET
@@ -479,7 +479,7 @@ export function createDistributedBruteForceGuard(options: {
               THEN 1
               ELSE "rate_limit_buckets"."count" + 1
             END,
-            "reset_at" = ${resetAt},
+            "reset_at" = ${resetAt}::timestamp,
             "blocked_until" = CASE
               WHEN (
                 CASE
@@ -489,7 +489,7 @@ export function createDistributedBruteForceGuard(options: {
                   ELSE "rate_limit_buckets"."count" + 1
                 END
               ) >= ${maxFailures}
-              THEN GREATEST(COALESCE("rate_limit_buckets"."blocked_until", ${blockedUntil}), ${blockedUntil})
+              THEN GREATEST(COALESCE("rate_limit_buckets"."blocked_until", ${blockedUntil}::timestamp), ${blockedUntil}::timestamp)
               ELSE "rate_limit_buckets"."blocked_until"
             END,
             "updated_at" = CURRENT_TIMESTAMP

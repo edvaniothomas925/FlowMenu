@@ -50,9 +50,12 @@ import type {
   AdminMenuRecord,
   AdminOrderRecord,
   AdminOverviewResponse,
+  AdminPasswordRecoveryRecord,
+  AdminPasswordRecoveryStatus,
   AdminPaymentRecord,
   AdminSubscriptionRecord,
   AdminUserRecord,
+  ApprovePasswordRecoveryResponse,
   CommercialDiagnosticLeadRecord,
   RenewalRequestRecord,
   RenewalRequestStatus,
@@ -315,7 +318,8 @@ export function postForgotPassword(email: string): Promise<{
 }
 
 export function postResetPassword(payload: {
-  token: string;
+  email: string;
+  code: string;
   password: string;
 }): Promise<{ reset: boolean; message: string }> {
   return requestJson<{ reset: boolean; message: string }>('/api/auth/reset-password', {
@@ -1583,3 +1587,46 @@ export function fetchAdminDiagnosticLeads(
   });
 }
 
+export function fetchAdminPasswordRecoveries(
+  token: string,
+  status?: AdminPasswordRecoveryStatus | '',
+): Promise<{
+  requests: AdminPasswordRecoveryRecord[];
+  pagination: { total: number; limit: number; offset: number; hasMore: boolean };
+}> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+  return requestJson<{
+    requests: AdminPasswordRecoveryRecord[];
+    pagination: { total: number; limit: number; offset: number; hasMore: boolean };
+  }>(`/api/admin/password-recovery${qs}`, { token });
+}
+
+export function postAdminApprovePasswordRecovery(
+  token: string,
+  requestId: string,
+  identityConfirmed: true,
+): Promise<ApprovePasswordRecoveryResponse> {
+  return requestJson<ApprovePasswordRecoveryResponse>(
+    `/api/admin/password-recovery/${encodeURIComponent(requestId)}/approve`,
+    {
+      method: 'POST',
+      token,
+      body: { identityConfirmed },
+    },
+  );
+}
+
+export function postAdminRejectPasswordRecovery(
+  token: string,
+  requestId: string,
+  reason?: string,
+): Promise<{ requestId: string; status: 'REJECTED'; message: string }> {
+  return requestJson<{ requestId: string; status: 'REJECTED'; message: string }>(
+    `/api/admin/password-recovery/${encodeURIComponent(requestId)}/reject`,
+    {
+      method: 'POST',
+      token,
+      body: reason?.trim() ? { reason: reason.trim() } : {},
+    },
+  );
+}

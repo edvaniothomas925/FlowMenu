@@ -106,12 +106,12 @@ export function AuthPage() {
   } = useAuth();
 
   const modoParam = searchParams.get('modo');
-  const urlResetToken = searchParams.get('token') ?? '';
+  const etapaParam = searchParams.get('etapa');
   const initialTab: AuthTab =
     modoParam === 'registar'
       ? 'register'
       : modoParam === 'recuperar'
-        ? urlResetToken
+        ? etapaParam === 'codigo'
           ? 'reset'
           : 'forgot'
         : 'login';
@@ -131,7 +131,7 @@ export function AuthPage() {
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [restaurantName, setRestaurantName] = useState('');
-  const [resetToken, setResetToken] = useState(urlResetToken);
+  const [recoveryCode, setRecoveryCode] = useState('');
 
   // Offline PIN unlock state
   const [preferOfflineUnlock, setPreferOfflineUnlock] = useState(
@@ -393,7 +393,7 @@ export function AuthPage() {
         setErrorMessage(
           err instanceof ApiError
             ? err.message
-            : 'Não foi possível enviar o pedido de recuperação.',
+            : 'Não foi possível registar o pedido de recuperação.',
         );
       } finally {
         setSubmitting(false);
@@ -403,7 +403,8 @@ export function AuthPage() {
 
     if (activeTab === 'reset') {
       const parsed = resetPasswordSchema.safeParse({
-        token: resetToken.trim(),
+        email,
+        code: recoveryCode,
         password,
       });
       if (!parsed.success) {
@@ -414,7 +415,7 @@ export function AuthPage() {
       try {
         const res = await postResetPassword(parsed.data);
         setPassword('');
-        setResetToken('');
+        setRecoveryCode('');
         setActiveTab('login');
         setSuccessMessage(res.message);
       } catch (err: unknown) {
@@ -1164,38 +1165,49 @@ export function AuthPage() {
                 </div>
               )}
 
-              {activeTab === 'reset' && (
-                <div className="space-y-1.5">
-                  <label htmlFor="auth-reset-token" className="block text-xs font-semibold text-[#2A3B33]">
-                    Código de recuperação
-                  </label>
-                  <input
-                    id="auth-reset-token"
-                    type="text"
-                    required
-                    value={resetToken}
-                    onChange={(e) => setResetToken(e.target.value)}
-                    placeholder="Cole o código recebido por email"
-                    className="w-full px-3.5 py-2.5 text-sm font-mono bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
-                  />
+              {activeTab === 'forgot' && (
+                <div className="p-3.5 rounded-lg border border-[#DDE4E0] bg-[#F8FAF9] text-xs text-[#2A3B33] leading-relaxed">
+                  Não enviamos emails automáticos. Após submeter o pedido, contacte o administrador da{' '}
+                  <strong>FlowBusiness</strong> pelos canais oficiais para validar a sua identidade e receber um código temporário de 8 dígitos (válido por 10 minutos).
                 </div>
               )}
 
-              {activeTab !== 'reset' && (
+              <div className="space-y-1.5">
+                <label htmlFor="auth-email" className="block text-xs font-semibold text-[#2A3B33]">
+                  Endereço de email da conta
+                </label>
+                <input
+                  id="auth-email"
+                  type="email"
+                  autoComplete="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder={accountType === 'customer' ? 'cliente@email.ao' : 'nome@restaurante.ao'}
+                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
+                />
+              </div>
+
+              {activeTab === 'reset' && (
                 <div className="space-y-1.5">
-                  <label htmlFor="auth-email" className="block text-xs font-semibold text-[#2A3B33]">
-                    Endereço de email
+                  <label htmlFor="auth-recovery-code" className="block text-xs font-semibold text-[#2A3B33]">
+                    Código de verificação (8 dígitos)
                   </label>
                   <input
-                    id="auth-email"
-                    type="email"
-                    autoComplete="email"
+                    id="auth-recovery-code"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={8}
                     required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder={accountType === 'customer' ? 'cliente@email.ao' : 'nome@restaurante.ao'}
-                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
+                    value={recoveryCode}
+                    onChange={(e) => setRecoveryCode(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                    placeholder="00000000"
+                    className="w-full px-3.5 py-2.5 text-sm font-mono tracking-[0.22em] bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] placeholder:tracking-normal focus:outline-2 focus:outline-[#16A34A]"
                   />
+                  <p className="text-[11px] text-[#556960]">
+                    Introduza o código emitido pelo administrador autorizado da FlowBusiness. Expira em 10 minutos e só pode ser usado uma vez.
+                  </p>
                 </div>
               )}
 
@@ -1306,7 +1318,7 @@ export function AuthPage() {
                     : activeTab === 'register'
                       ? 'Criar Conta'
                       : activeTab === 'forgot'
-                        ? 'Enviar instruções'
+                        ? 'Solicitar código ao administrador'
                         : activeTab === 'reset'
                           ? 'Actualizar palavra-passe'
                           : 'Criar Super Admin'}
@@ -1321,13 +1333,22 @@ export function AuthPage() {
                   >
                     Voltar para entrar
                   </button>
-                  {activeTab === 'forgot' && (
+                  {activeTab === 'forgot' ? (
                     <button
                       type="button"
                       onClick={() => switchTab('reset')}
+                      data-testid="already-have-code-btn"
                       className="font-semibold text-[#0B3B2B] hover:underline cursor-pointer"
                     >
-                      Já tenho um código
+                      Já tenho o código de 8 dígitos
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => switchTab('forgot')}
+                      className="font-semibold text-[#0B3B2B] hover:underline cursor-pointer"
+                    >
+                      Pedir novo código
                     </button>
                   )}
                 </div>

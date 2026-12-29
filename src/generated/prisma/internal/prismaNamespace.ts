@@ -2990,9 +2990,19 @@ export const PasswordResetTokenScalarFieldEnum = {
   id: 'id',
   userId: 'userId',
   tokenHash: 'tokenHash',
+  purpose: 'purpose',
+  status: 'status',
+  attemptsCount: 'attemptsCount',
+  maxAttempts: 'maxAttempts',
+  requestIpHash: 'requestIpHash',
+  reviewedByUserId: 'reviewedByUserId',
+  reviewedAt: 'reviewedAt',
+  rejectionReason: 'rejectionReason',
+  issuedAt: 'issuedAt',
   expiresAt: 'expiresAt',
   usedAt: 'usedAt',
-  createdAt: 'createdAt'
+  createdAt: 'createdAt',
+  updatedAt: 'updatedAt'
 } as const
 
 export type PasswordResetTokenScalarFieldEnum = (typeof PasswordResetTokenScalarFieldEnum)[keyof typeof PasswordResetTokenScalarFieldEnum]
@@ -3308,6 +3318,20 @@ export type EnumNotificationAudienceFieldRefInput<$PrismaModel> = FieldRefInputT
  * Reference to a field of type 'NotificationAudience[]'
  */
 export type ListEnumNotificationAudienceFieldRefInput<$PrismaModel> = FieldRefInputType<$PrismaModel, 'NotificationAudience[]'>
+    
+
+
+/**
+ * Reference to a field of type 'PasswordRecoveryStatus'
+ */
+export type EnumPasswordRecoveryStatusFieldRefInput<$PrismaModel> = FieldRefInputType<$PrismaModel, 'PasswordRecoveryStatus'>
+    
+
+
+/**
+ * Reference to a field of type 'PasswordRecoveryStatus[]'
+ */
+export type ListEnumPasswordRecoveryStatusFieldRefInput<$PrismaModel> = FieldRefInputType<$PrismaModel, 'PasswordRecoveryStatus[]'>
     
 
 /**

@@ -466,27 +466,55 @@ test('forgotPasswordSchema, resetPasswordSchema, diagnosticLeadSchema, and optio
   assert.equal(forgotPasswordSchema.safeParse({ email: 'USER@FLOWMENU.AO' }).success, true);
   assert.equal(forgotPasswordSchema.safeParse({ email: 'invalido' }).success, false);
 
+  const {
+    approvePasswordRecoverySchema,
+    rejectPasswordRecoverySchema,
+  } = await import('./validation.ts');
+
   assert.equal(
     resetPasswordSchema.safeParse({
-      token: 'a'.repeat(64),
+      email: 'USER@FLOWMENU.AO',
+      code: '1234 5678',
       password: 'NovaPassword123',
     }).success,
     true,
   );
   assert.equal(
     resetPasswordSchema.safeParse({
-      token: 'curto',
+      email: 'USER@FLOWMENU.AO',
+      code: '1234',
       password: 'NovaPassword123',
     }).success,
     false,
   );
   assert.equal(
     resetPasswordSchema.safeParse({
-      token: 'a'.repeat(64),
+      email: 'USER@FLOWMENU.AO',
+      code: '1234567a',
+      password: 'NovaPassword123',
+    }).success,
+    false,
+  );
+  assert.equal(
+    resetPasswordSchema.safeParse({
+      email: 'invalido',
+      code: '12345678',
+      password: 'NovaPassword123',
+    }).success,
+    false,
+  );
+  assert.equal(
+    resetPasswordSchema.safeParse({
+      email: 'user@flowmenu.ao',
+      code: '12345678',
       password: '123',
     }).success,
     false,
   );
+  assert.equal(approvePasswordRecoverySchema.safeParse({ identityConfirmed: true }).success, true);
+  assert.equal(approvePasswordRecoverySchema.safeParse({ identityConfirmed: false }).success, false);
+  assert.equal(rejectPasswordRecoverySchema.safeParse({ reason: 'Identidade não validada' }).success, true);
+  assert.equal(rejectPasswordRecoverySchema.safeParse({ reason: 'x'.repeat(241) }).success, false);
 
   assert.equal(
     customerProfileUpdateSchema.safeParse({

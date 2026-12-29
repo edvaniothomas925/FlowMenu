@@ -636,16 +636,37 @@ model CommercialDiagnosticLead {
   @@map("commercial_diagnostic_leads")
 }
 
+enum PasswordRecoveryStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  USED
+  INVALIDATED
+  EXPIRED
+}
+
 model PasswordResetToken {
-  id        String    @id @default(uuid()) @db.Uuid
-  userId    String    @map("user_id") @db.Uuid
-  tokenHash String    @unique @map("token_hash")
-  expiresAt DateTime  @map("expires_at")
-  usedAt    DateTime? @map("used_at")
-  createdAt DateTime  @default(now()) @map("created_at")
+  id               String                 @id @default(uuid()) @db.Uuid
+  userId           String                 @map("user_id") @db.Uuid
+  tokenHash        String?                @unique @map("token_hash")
+  purpose          String                 @default("PASSWORD_RECOVERY")
+  status           PasswordRecoveryStatus @default(PENDING)
+  attemptsCount    Int                    @default(0) @map("attempts_count")
+  maxAttempts      Int                    @default(5) @map("max_attempts")
+  requestIpHash    String?                @map("request_ip_hash")
+  reviewedByUserId String?                @map("reviewed_by_user_id") @db.Uuid
+  reviewedAt       DateTime?              @map("reviewed_at")
+  rejectionReason  String?                @map("rejection_reason")
+  issuedAt         DateTime?              @map("issued_at")
+  expiresAt        DateTime               @map("expires_at")
+  usedAt           DateTime?              @map("used_at")
+  createdAt        DateTime               @default(now()) @map("created_at")
+  updatedAt        DateTime               @updatedAt @map("updated_at")
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  @@index([userId, status, createdAt])
+  @@index([status, createdAt])
   @@index([userId, expiresAt])
   @@map("password_reset_tokens")
 }

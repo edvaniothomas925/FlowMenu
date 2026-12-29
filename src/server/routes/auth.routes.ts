@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import type { PrismaClient } from '../../generated/prisma/client.ts';
 import { Router } from 'express';
 import type { Request, RequestHandler, Response } from 'express';
@@ -49,6 +49,11 @@ import {
   verifyCookieCsrf,
 } from '../security/session.ts';
 import { recordAuditLog } from '../services/auditLog.ts';
+import {
+  completePasswordRecovery,
+  requestPasswordRecovery,
+} from '../services/passwordRecoveryService.ts';
+import { NEUTRAL_RECOVERY_REQUEST_MESSAGE } from '../security/passwordRecovery.ts';
 import { DEMO_ACCOUNT_EMAILS } from '../../shared/demoAccounts.ts';
 import { FREE_TRIAL_DAYS, getCommercialPlanSpec } from '../../shared/health.ts';
 import {
@@ -188,12 +193,18 @@ export interface AuthRouterDeps {
   getPrisma?: () => PrismaClient;
   authMiddleware?: RequestHandler;
   requireDb?: RequestHandler;
+  getRecoverySecret?: (prisma: PrismaClient) => Promise<string>;
+  forgotLimiter?: RequestHandler;
+  resetLimiter?: RequestHandler;
 }
 
 export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
   const getPrisma = deps.getPrisma ?? getPrismaClient;
   const authMiddleware = deps.authMiddleware ?? requireAuth;
   const requireDb = deps.requireDb ?? requireDatabaseConfigured;
+  const getRecoverySecret = deps.getRecoverySecret ?? resolveJwtSecret;
+  const forgotLimiter = deps.forgotLimiter ?? forgotPasswordLimiter;
+  const resetLimiter = deps.resetLimiter ?? passwordRouteLimiter;
   const router = Router();
 
   router.get('/bootstrap-status', async (_req: Request, res: Response) => {
@@ -1495,8 +1506,8 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
 
   router.post(
     '/forgot-password',
-    forgotPasswordLimiter,
-    requireDatabaseConfigured,
+    forgotLimiter,
+    requireDb,
     async (req: Request, res: Response) => {
       const parsed = forgotPasswordSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -1507,108 +1518,24 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
         return;
       }
 
-      const genericSuccessMessage =
-        'Se o email estiver associado a uma conta activa, enviámos as instruções de recuperação.';
-
       try {
-        const env = parseServerEnv(process.env);
-        const prisma = getPrismaClient();
+        const prisma = getPrisma();
         await ensureAuthSchemaOnce(prisma);
 
-        const user = await prisma.user.findUnique({
-          where: { email: parsed.data.email },
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            isActive: true,
-          },
+        await requestPasswordRecovery(prisma, {
+          email: parsed.data.email,
+          clientIp: getClientIp(req),
         });
-
-        if (user && user.isActive) {
-          const rawToken = randomBytes(32).toString('hex');
-          const tokenHash = createHash('sha256').update(rawToken).digest('hex');
-          const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
-
-          await prisma.$transaction(async (tx) => {
-            await tx.passwordResetToken.deleteMany({
-              where: {
-                userId: user.id,
-                usedAt: null,
-              },
-            });
-            await tx.passwordResetToken.create({
-              data: {
-                userId: user.id,
-                tokenHash,
-                expiresAt,
-              },
-            });
-          });
-
-          await recordAuditLog(prisma, {
-            actorUserId: user.id,
-            actorEmail: user.email,
-            action: 'PASSWORD_RESET_REQUESTED',
-            entityType: 'USER',
-            entityId: user.id,
-          });
-
-          const resendKey = process.env.RESEND_API_KEY?.trim();
-          const emailFrom = process.env.EMAIL_FROM?.trim();
-          if (resendKey && emailFrom) {
-            const resetUrl = `${env.appUrl.replace(/\/+$/, '')}/entrar?modo=recuperar&token=${encodeURIComponent(rawToken)}`;
-            const safeName = user.name
-              .replace(/&/g, '&amp;')
-              .replace(/</g, '&lt;')
-              .replace(/>/g, '&gt;')
-              .replace(/"/g, '&quot;')
-              .replace(/'/g, '&#39;');
-            try {
-              const mailRes = await fetch('https://api.resend.com/emails', {
-                method: 'POST',
-                headers: {
-                  Authorization: `Bearer ${resendKey}`,
-                  'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({
-                  from: emailFrom,
-                  to: [user.email],
-                  subject: 'Recuperação de palavra-passe — FlowMenu',
-                  html: `
-                    <div style="font-family:sans-serif;max-width:520px;margin:0 auto;color:#0F172A">
-                      <h2 style="color:#0B3B2B">Recuperar acesso ao FlowMenu</h2>
-                      <p>Olá ${safeName},</p>
-                      <p>Recebemos um pedido para redefinir a palavra-passe da sua conta FlowMenu. Este link expira em 30 minutos.</p>
-                      <p style="margin:24px 0">
-                        <a href="${resetUrl}" style="background:#0B3B2B;color:#FFFFFF;padding:12px 20px;border-radius:10px;text-decoration:none;font-weight:bold">
-                          Definir nova palavra-passe
-                        </a>
-                      </p>
-                      <p style="font-size:12px;color:#64748B">Se não solicitou esta alteração, pode ignorar esta mensagem com segurança.</p>
-                    </div>
-                  `,
-                }),
-                signal: AbortSignal.timeout(8000),
-              });
-              if (!mailRes.ok) {
-                logServerWarn('forgot_password_email', new Error(`HTTP ${mailRes.status}`));
-              }
-            } catch (mailError: unknown) {
-              logServerWarn('forgot_password_email', mailError);
-            }
-          }
-        }
 
         res.status(200).json({
           requested: true,
-          message: genericSuccessMessage,
+          message: NEUTRAL_RECOVERY_REQUEST_MESSAGE,
         });
       } catch (error: unknown) {
         logServerError('auth_forgot_password', error);
         res.status(503).json({
           error: 'DATABASE_ERROR',
-          message: 'Não foi possível processar o pedido de recuperação neste momento.',
+          message: 'Não foi possível registar o pedido de recuperação neste momento.',
         });
       }
     },
@@ -1616,8 +1543,8 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
 
   router.post(
     '/reset-password',
-    passwordRouteLimiter,
-    requireDatabaseConfigured,
+    resetLimiter,
+    requireDb,
     async (req: Request, res: Response) => {
       const parsed = resetPasswordSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -1628,94 +1555,26 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
         return;
       }
 
-      const tokenHash = createHash('sha256').update(parsed.data.token).digest('hex');
-
       try {
-        const prisma = getPrismaClient();
+        const prisma = getPrisma();
         await ensureAuthSchemaOnce(prisma);
+        const secret = await getRecoverySecret(prisma);
 
-        const now = new Date();
-        const passwordHash = await hashPassword(parsed.data.password);
-
-        const outcome = await prisma.$transaction(async (tx) => {
-          const tokenRecord = await tx.passwordResetToken.findUnique({
-            where: { tokenHash },
-            select: {
-              id: true,
-              userId: true,
-              usedAt: true,
-              expiresAt: true,
-              user: {
-                select: {
-                  id: true,
-                  email: true,
-                  authProvider: true,
-                  isActive: true,
-                },
-              },
-            },
-          });
-
-          if (
-            !tokenRecord ||
-            tokenRecord.usedAt !== null ||
-            tokenRecord.expiresAt <= now ||
-            !tokenRecord.user.isActive
-          ) {
-            return { error: 'INVALID_OR_EXPIRED_TOKEN' as const };
-          }
-
-          const claimed = await tx.passwordResetToken.updateMany({
-            where: {
-              id: tokenRecord.id,
-              usedAt: null,
-              expiresAt: { gt: now },
-            },
-            data: { usedAt: now },
-          });
-          if (claimed.count === 0) {
-            return { error: 'INVALID_OR_EXPIRED_TOKEN' as const };
-          }
-
-          await tx.user.update({
-            where: { id: tokenRecord.userId },
-            data: {
-              passwordHash,
-              sessionsRevokedAt: now,
-              authProvider:
-                tokenRecord.user.authProvider === 'GOOGLE'
-                  ? 'HYBRID'
-                  : tokenRecord.user.authProvider,
-            },
-          });
-
-          await tx.userSession.updateMany({
-            where: { userId: tokenRecord.userId, revokedAt: null },
-            data: { revokedAt: now },
-          });
-
-          return {
-            ok: true as const,
-            userId: tokenRecord.userId,
-            email: tokenRecord.user.email,
-          };
+        const outcome = await completePasswordRecovery(prisma, {
+          email: parsed.data.email,
+          code: parsed.data.code,
+          password: parsed.data.password,
+          secret,
         });
 
         if ('error' in outcome) {
           res.status(400).json({
-            error: 'INVALID_OR_EXPIRED_TOKEN',
-            message: 'O código ou link de recuperação é inválido ou já expirou. Solicite um novo.',
+            error: 'INVALID_OR_EXPIRED_CODE',
+            message:
+              'O código de verificação é inválido ou já expirou. Caso necessário, solicite um novo código ao administrador.',
           });
           return;
         }
-
-        await recordAuditLog(prisma, {
-          actorUserId: outcome.userId,
-          actorEmail: outcome.email,
-          action: 'PASSWORD_RESET_COMPLETED',
-          entityType: 'USER',
-          entityId: outcome.userId,
-        });
 
         res.status(200).json({
           reset: true,

@@ -643,6 +643,23 @@ export type JsonWithAggregatesFilterBase<$PrismaModel = never> = {
   _max?: Prisma.NestedJsonFilter<$PrismaModel>
 }
 
+export type EnumPasswordRecoveryStatusFilter<$PrismaModel = never> = {
+  equals?: $Enums.PasswordRecoveryStatus | Prisma.EnumPasswordRecoveryStatusFieldRefInput<$PrismaModel>
+  in?: $Enums.PasswordRecoveryStatus[] | Prisma.ListEnumPasswordRecoveryStatusFieldRefInput<$PrismaModel>
+  notIn?: $Enums.PasswordRecoveryStatus[] | Prisma.ListEnumPasswordRecoveryStatusFieldRefInput<$PrismaModel>
+  not?: Prisma.NestedEnumPasswordRecoveryStatusFilter<$PrismaModel> | $Enums.PasswordRecoveryStatus
+}
+
+export type EnumPasswordRecoveryStatusWithAggregatesFilter<$PrismaModel = never> = {
+  equals?: $Enums.PasswordRecoveryStatus | Prisma.EnumPasswordRecoveryStatusFieldRefInput<$PrismaModel>
+  in?: $Enums.PasswordRecoveryStatus[] | Prisma.ListEnumPasswordRecoveryStatusFieldRefInput<$PrismaModel>
+  notIn?: $Enums.PasswordRecoveryStatus[] | Prisma.ListEnumPasswordRecoveryStatusFieldRefInput<$PrismaModel>
+  not?: Prisma.NestedEnumPasswordRecoveryStatusWithAggregatesFilter<$PrismaModel> | $Enums.PasswordRecoveryStatus
+  _count?: Prisma.NestedIntFilter<$PrismaModel>
+  _min?: Prisma.NestedEnumPasswordRecoveryStatusFilter<$PrismaModel>
+  _max?: Prisma.NestedEnumPasswordRecoveryStatusFilter<$PrismaModel>
+}
+
 export type NestedUuidFilter<$PrismaModel = never> = {
   equals?: string | Prisma.StringFieldRefInput<$PrismaModel>
   in?: string[] | Prisma.ListStringFieldRefInput<$PrismaModel>
@@ -1214,6 +1231,23 @@ export type NestedJsonFilterBase<$PrismaModel = never> = {
   gt?: runtime.InputJsonValue | Prisma.JsonFieldRefInput<$PrismaModel>
   gte?: runtime.InputJsonValue | Prisma.JsonFieldRefInput<$PrismaModel>
   not?: runtime.InputJsonValue | Prisma.JsonFieldRefInput<$PrismaModel> | Prisma.JsonNullValueFilter
+}
+
+export type NestedEnumPasswordRecoveryStatusFilter<$PrismaModel = never> = {
+  equals?: $Enums.PasswordRecoveryStatus | Prisma.EnumPasswordRecoveryStatusFieldRefInput<$PrismaModel>
+  in?: $Enums.PasswordRecoveryStatus[] | Prisma.ListEnumPasswordRecoveryStatusFieldRefInput<$PrismaModel>
+  notIn?: $Enums.PasswordRecoveryStatus[] | Prisma.ListEnumPasswordRecoveryStatusFieldRefInput<$PrismaModel>
+  not?: Prisma.NestedEnumPasswordRecoveryStatusFilter<$PrismaModel> | $Enums.PasswordRecoveryStatus
+}
+
+export type NestedEnumPasswordRecoveryStatusWithAggregatesFilter<$PrismaModel = never> = {
+  equals?: $Enums.PasswordRecoveryStatus | Prisma.EnumPasswordRecoveryStatusFieldRefInput<$PrismaModel>
+  in?: $Enums.PasswordRecoveryStatus[] | Prisma.ListEnumPasswordRecoveryStatusFieldRefInput<$PrismaModel>
+  notIn?: $Enums.PasswordRecoveryStatus[] | Prisma.ListEnumPasswordRecoveryStatusFieldRefInput<$PrismaModel>
+  not?: Prisma.NestedEnumPasswordRecoveryStatusWithAggregatesFilter<$PrismaModel> | $Enums.PasswordRecoveryStatus
+  _count?: Prisma.NestedIntFilter<$PrismaModel>
+  _min?: Prisma.NestedEnumPasswordRecoveryStatusFilter<$PrismaModel>
+  _max?: Prisma.NestedEnumPasswordRecoveryStatusFilter<$PrismaModel>
 }
 
 

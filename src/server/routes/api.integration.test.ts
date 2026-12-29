@@ -316,9 +316,22 @@ test('API hides architecture & demo-login in production and guards forgot/reset 
       const resetBad = await fetch(`${baseUrl}/api/auth/reset-password`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: 'short', password: 'Password123' }),
+        body: JSON.stringify({ email: 'user@flowmenu.ao', code: '123', password: 'Password123' }),
       });
       assert.equal(resetBad.status, 400);
+
+      const recoveryListUnauth = await fetch(`${baseUrl}/api/admin/password-recovery`);
+      assert.equal(recoveryListUnauth.status, 401);
+
+      const recoveryApproveUnauth = await fetch(
+        `${baseUrl}/api/admin/password-recovery/00000000-0000-4000-8000-000000000001/approve`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ identityConfirmed: true }),
+        },
+      );
+      assert.equal(recoveryApproveUnauth.status, 401);
 
       const leadBad = await fetch(`${baseUrl}/api/public/diagnostic-leads`, {
         method: 'POST',

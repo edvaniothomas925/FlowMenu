@@ -6,7 +6,7 @@ Plataforma SaaS multi-tenant de cardápios digitais, pedidos via WhatsApp, gest�
 
 - **Frontend:** React 19, TypeScript, Vite 8, Tailwind CSS 4, React Router 7, PWA (Workbox)
 - **Backend:** Node.js, Express 4, Zod 4, JWT + sessões persistentes (`UserSession` / `RevokedToken`), cookies `HttpOnly` + CSRF
-- **Base de dados:** PostgreSQL (Neon) gerido por **Prisma ORM `7.10.1`** (`@prisma/adapter-neon` e `@prisma/adapter-pg`, `28` modelos, `12` enums, `9` migrations SQL)
+- **Base de dados:** PostgreSQL (Neon) gerido por **Prisma ORM `7.10.1`** (`@prisma/adapter-neon` e `@prisma/adapter-pg`, `28` modelos, `13` enums, `10` migrations SQL)
 - **Hosting:** Vercel (`api/index.ts` serverless + `dist/` estático)
 
 ## Estrutura Principal
@@ -49,9 +49,10 @@ As variáveis estão organizadas em 3 grupos no `.env.example`:
 - `CORS_ORIGIN`: origens extra separadas por vírgula (por omissão deriva de `APP_URL`).
 - `GOOGLE_CLIENT_ID`, `GOOGLE_OAUTH_REDIRECT_URI`: login com Google.
 - `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`: upload de imagens.
-- `RESEND_API_KEY`, `EMAIL_FROM`: envio de emails de recuperação de palavra-passe.
 - `FLOWBUSINESS_PAYMENT_BANK`, `FLOWBUSINESS_PAYMENT_IBAN`, `FLOWBUSINESS_PAYMENT_HOLDER`, `FLOWBUSINESS_MULTICAIXA_PHONE`, `FLOWBUSINESS_SUPPORT_WHATSAPP`: coordenadas de pagamento apresentadas aos restaurantes.
 - `ENABLE_DEMO_ACCOUNTS`, `ALLOW_DEV_ORIGINS`: apenas desenvolvimento/demonstração (manter `false` em produção).
+
+> Nota: a recuperação de acesso não utiliza Resend, SMTP nem qualquer serviço externo de envio de emails; é autorizada manualmente pelo Super Admin da FlowBusiness através de código temporário de 8 dígitos (válido por 10 minutos).
 
 ### C. Operações administrativas (apenas CLI manual)
 

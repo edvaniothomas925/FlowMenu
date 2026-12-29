@@ -189,8 +189,27 @@ export const forgotPasswordSchema = z.object({
 });
 
 export const resetPasswordSchema = z.object({
-  token: z.string().trim().min(32, 'Token de recuperação inválido.').max(256),
+  email: emailSchema,
+  code: z
+    .string()
+    .trim()
+    .transform((value) => value.replace(/\s+/g, ''))
+    .refine((value) => /^\d{8}$/.test(value), 'Introduza o código numérico de 8 dígitos.'),
   password: passwordSchema,
+});
+
+export const approvePasswordRecoverySchema = z.object({
+  identityConfirmed: z.literal(true, {
+    message: 'Confirme primeiro a validação da identidade do titular da conta.',
+  }),
+});
+
+export const rejectPasswordRecoverySchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .max(240, 'O motivo da rejeição não pode exceder 240 caracteres.')
+    .optional(),
 });
 
 export const diagnosticLeadSchema = z.object({

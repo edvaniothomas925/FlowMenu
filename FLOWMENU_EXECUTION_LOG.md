@@ -108,4 +108,25 @@
 - **Documentação actualizada:** `README.md`, `docs/architecture.md`, `FLOWMENU_AUDIT_REPORT.md` e `FLOWMENU_CLEANUP_REPORT.md`.
 - **Validações finais:** `npx prisma validate` (PASS), `npm test` (`174/174` PASS), `npm run lint` (PASS), `npm run build` (PASS), `npm run test:neon:staging` (`4/4` SKIP), `npm run test:cleanup:plan` (PASS read-only), `GET /api/health` (`200`, `28/28`), browser `/` e `/explorar` (`0` erros de consola).
 
+---
 
+## Sessão 2026-12-23 — Remoção Total do Resend e Recuperação por Código Autorizado pelo Super Admin
+
+- **Remoção de email externo:** removidas todas as referências a `RESEND_API_KEY`, `EMAIL_FROM` e `https://api.resend.com/emails` de `src/server/routes/auth.routes.ts`, `.env.example`, `README.md` e `FLOWMENU_AUDIT_REPORT.md`.
+- **Schema e Migration (`0010_admin_password_recovery`):** adicionado `enum PasswordRecoveryStatus` e campos de controlo em `PasswordResetToken` (`tokenHash` opcional, `purpose`, `status`, `attemptsCount`, `maxAttempts`, `requestIpHash`, `reviewedByUserId`, `reviewedAt`, `rejectionReason`, `issuedAt`, `updatedAt`). `npx prisma generate` e `npx prisma validate` concluídos com sucesso. **Migration `0010` NÃO foi aplicada ao Neon.**
+- **Backend e segurança:**
+  - `src/server/security/passwordRecovery.ts`: código CSPRNG de 8 dígitos, TTL de 10 min, HMAC-SHA256 vinculado a `(userId, 'PASSWORD_RECOVERY')`, `timingSafeEqual`, hash SHA-256 de IP e throttling (60s cooldown / 3 pedidos por hora).
+  - `src/server/services/passwordRecoveryService.ts`: lógica transaccional partilhada entre rotas (resposta neutra sem enumeração, revogação de sessões, invalidação de códigos antigos, bloqueio após 5 tentativas inválidas, logs de auditoria sem código em texto simples).
+  - `src/server/security/logger.ts`: adicionados `recoverycode` e `recovery_code` à lista de redacção automática.
+  - `src/server/routes/auth.routes.ts`: `/forgot-password` e `/reset-password` reescritos sem envio externo de emails.
+  - `src/server/routes/admin.routes.ts`: endpoints protegidos por `SUPER_ADMIN` (`GET /api/admin/password-recovery`, `POST /api/admin/password-recovery/:id/approve` com `Cache-Control: no-store`, `POST /api/admin/password-recovery/:id/reject`).
+- **Interface Web:**
+  - `src/pages/AuthPage.tsx`: recuperação por email + código numérico de 8 dígitos + nova palavra-passe, sem menções a envio automático de emails.
+  - `src/components/admin/SuperAdminRecoveryPanel.tsx` (montado em `src/pages/DashboardPage.tsx` apenas para `SUPER_ADMIN`): gestão de pedidos, confirmação obrigatória de identidade antes da emissão, rejeição com motivo opcional e exibição única do código com botão de cópia.
+- **Testes e validação:**
+  - Novos testes: `src/server/security/passwordRecovery.test.ts` e `src/server/routes/passwordRecovery.integration.test.ts` (cobrindo os 15 cenários de segurança obrigatórios).
+  - `npm test` → **180/180 PASS** (`0` falhas); reexecução isolada após ajuste de tipos (`passwordRecovery.test.ts` + `passwordRecovery.integration.test.ts`) → **6/6 PASS**.
+  - `npm run lint` (`tsc --noEmit`) → PASS (`0` erros).
+  - `npm run build` (`vite build`) → PASS.
+  - Verificação browser (`playwright-cli`, Chromium headless) em `/entrar?modo=recuperar` (desktop `1440×900`) e `/entrar?modo=recuperar&etapa=codigo` (mobile `390×844`): sem texto `Resend`, sem overflow horizontal e `0` erros/avisos na consola. Nenhuma escrita foi submetida à BD Neon.
+- **Pendência para activar na BD Neon:** aplicar `prisma/migrations/0010_admin_password_recovery/migration.sql` de forma controlada (`npm run db:migrate:controlled`) após confirmar o ambiente alvo.

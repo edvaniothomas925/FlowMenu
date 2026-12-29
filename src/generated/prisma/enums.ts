@@ -121,3 +121,15 @@ export const NotificationAudience = {
 } as const
 
 export type NotificationAudience = (typeof NotificationAudience)[keyof typeof NotificationAudience]
+
+
+export const PasswordRecoveryStatus = {
+  PENDING: 'PENDING',
+  APPROVED: 'APPROVED',
+  REJECTED: 'REJECTED',
+  USED: 'USED',
+  INVALIDATED: 'INVALIDATED',
+  EXPIRED: 'EXPIRED'
+} as const
+
+export type PasswordRecoveryStatus = (typeof PasswordRecoveryStatus)[keyof typeof PasswordRecoveryStatus]

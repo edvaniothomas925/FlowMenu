@@ -1,5 +1,7 @@
 import { Router } from 'express';
-import type { Response } from 'express';
+import type { RequestHandler, Response } from 'express';
+import type { PrismaClient } from '../../generated/prisma/client.ts';
+import { resolveJwtSecret } from '../config/env.ts';
 import { getPrismaClient } from '../db/prisma.ts';
 import { requireAuth, requireSuperAdmin } from '../middleware/auth.ts';
 import type { AuthenticatedRequest } from '../middleware/auth.ts';
@@ -10,6 +12,12 @@ import {
 } from '../services/adminMetrics.ts';
 import { recordAuditLog } from '../services/auditLog.ts';
 import { notifyRestaurantMembers } from '../services/notifications.ts';
+import {
+  approvePasswordRecovery,
+  listPasswordRecoveries,
+  parseRecoveryStatusFilter,
+  rejectPasswordRecovery,
+} from '../services/passwordRecoveryService.ts';
 import { syncExpiredSubscriptions } from '../services/subscriptionEnforcement.ts';
 import {
   getBillingCycleSpec,
@@ -27,8 +35,10 @@ import {
   parseStartDateInput,
 } from '../../shared/subscription.ts';
 import {
+  approvePasswordRecoverySchema,
   createPaymentSchema,
   createSubscriptionSchema,
+  rejectPasswordRecoverySchema,
   reviewRenewalRequestSchema,
   toggleSponsorSchema,
   updateSubscriptionSchema,
@@ -61,10 +71,21 @@ function parsePaginationQuery(
   return { limit, offset };
 }
 
-export function createAdminRouter(): Router {
+export interface AdminRouterDeps {
+  getPrisma?: () => PrismaClient;
+  authMiddleware?: RequestHandler;
+  superAdminMiddleware?: RequestHandler;
+  getRecoverySecret?: (prisma: PrismaClient) => Promise<string>;
+}
+
+export function createAdminRouter(deps: AdminRouterDeps = {}): Router {
+  const getPrisma = deps.getPrisma ?? getPrismaClient;
+  const authMiddleware = deps.authMiddleware ?? requireAuth;
+  const superAdminMiddleware = deps.superAdminMiddleware ?? requireSuperAdmin;
+  const getRecoverySecret = deps.getRecoverySecret ?? resolveJwtSecret;
   const router = Router();
 
-  router.use(requireAuth, requireSuperAdmin);
+  router.use(authMiddleware, superAdminMiddleware);
 
   router.get('/overview', async (_req: AuthenticatedRequest, res: Response) => {
     try {
@@ -1500,6 +1521,161 @@ export function createAdminRouter(): Router {
       });
     }
   });
+
+  router.get('/password-recovery', async (req: AuthenticatedRequest, res: Response) => {
+    const { limit, offset } = parsePaginationQuery(req.query as Record<string, unknown>, 50, 200);
+    const status = parseRecoveryStatusFilter(req.query.status);
+
+    try {
+      const prisma = getPrisma();
+      const data = await listPasswordRecoveries(prisma, { status, limit, offset });
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).json(data);
+    } catch (error: unknown) {
+      logServerError('admin_password_recovery_list', error);
+      res.status(503).json({
+        error: 'DATABASE_ERROR',
+        message: 'Erro ao carregar pedidos de recuperação de acesso.',
+      });
+    }
+  });
+
+  router.post(
+    '/password-recovery/:id/approve',
+    async (req: AuthenticatedRequest, res: Response) => {
+      const idParsed = uuidParamSchema.safeParse(req.params.id);
+      if (!idParsed.success) {
+        res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message: 'Identificador de pedido inválido.',
+        });
+        return;
+      }
+
+      const bodyParsed = approvePasswordRecoverySchema.safeParse(req.body);
+      if (!bodyParsed.success) {
+        res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message:
+            bodyParsed.error.issues[0]?.message ??
+            'Confirme primeiro a validação da identidade do titular.',
+        });
+        return;
+      }
+
+      try {
+        const prisma = getPrisma();
+        const secret = await getRecoverySecret(prisma);
+        const result = await approvePasswordRecovery(prisma, {
+          requestId: idParsed.data,
+          adminUserId: req.auth!.userId,
+          adminEmail: req.auth!.email ?? null,
+          secret,
+        });
+
+        if ('error' in result) {
+          if (result.error === 'NOT_FOUND') {
+            res.status(404).json({
+              error: 'NOT_FOUND',
+              message: 'Pedido de recuperação não encontrado.',
+            });
+            return;
+          }
+          if (result.error === 'USER_INACTIVE') {
+            res.status(409).json({
+              error: 'USER_INACTIVE',
+              message: 'A conta associada a este pedido está desactivada.',
+            });
+            return;
+          }
+          res.status(409).json({
+            error: 'INVALID_STATUS',
+            message: 'Este pedido já não se encontra aberto para emissão de código.',
+          });
+          return;
+        }
+
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(200).json({
+          requestId: result.requestId,
+          userId: result.userId,
+          email: result.email,
+          status: result.status,
+          issuedAt: result.issuedAt,
+          expiresAt: result.expiresAt,
+          recoveryCode: result.recoveryCode,
+          message:
+            'Código temporário emitido. Será exibido apenas esta vez e expira em 10 minutos.',
+        });
+      } catch (error: unknown) {
+        logServerError('admin_password_recovery_approve', error);
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Erro ao emitir código de recuperação.',
+        });
+      }
+    },
+  );
+
+  router.post(
+    '/password-recovery/:id/reject',
+    async (req: AuthenticatedRequest, res: Response) => {
+      const idParsed = uuidParamSchema.safeParse(req.params.id);
+      if (!idParsed.success) {
+        res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message: 'Identificador de pedido inválido.',
+        });
+        return;
+      }
+
+      const bodyParsed = rejectPasswordRecoverySchema.safeParse(req.body ?? {});
+      if (!bodyParsed.success) {
+        res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message: bodyParsed.error.issues[0]?.message ?? 'Motivo de rejeição inválido.',
+        });
+        return;
+      }
+
+      try {
+        const prisma = getPrisma();
+        const result = await rejectPasswordRecovery(prisma, {
+          requestId: idParsed.data,
+          adminUserId: req.auth!.userId,
+          adminEmail: req.auth!.email ?? null,
+          reason: bodyParsed.data.reason,
+        });
+
+        if ('error' in result) {
+          if (result.error === 'NOT_FOUND') {
+            res.status(404).json({
+              error: 'NOT_FOUND',
+              message: 'Pedido de recuperação não encontrado.',
+            });
+            return;
+          }
+          res.status(409).json({
+            error: 'INVALID_STATUS',
+            message: 'Este pedido já foi encerrado anteriormente.',
+          });
+          return;
+        }
+
+        res.status(200).json({
+          requestId: result.requestId,
+          status: result.status,
+          message: 'Pedido de recuperação rejeitado com sucesso.',
+        });
+      } catch (error: unknown) {
+        logServerError('admin_password_recovery_reject', error);
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Erro ao rejeitar pedido de recuperação.',
+        });
+      }
+    },
+  );
 
   return router;
 }

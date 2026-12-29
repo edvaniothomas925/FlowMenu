@@ -237,3 +237,45 @@ export interface CommercialDiagnosticLeadRecord {
   createdAt: string;
 }
 
+export type AdminPasswordRecoveryStatus =
+  | 'PENDING'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'USED'
+  | 'INVALIDATED'
+  | 'EXPIRED';
+
+export interface AdminPasswordRecoveryRecord {
+  id: string;
+  status: AdminPasswordRecoveryStatus;
+  purpose: string;
+  attemptsCount: number;
+  maxAttempts: number;
+  expiresAt: string;
+  issuedAt: string | null;
+  reviewedAt: string | null;
+  reviewedByUserId: string | null;
+  rejectionReason: string | null;
+  usedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  user: {
+    id: string;
+    name: string;
+    email: string;
+    phone: string | null;
+    isActive: boolean;
+  };
+}
+
+export interface ApprovePasswordRecoveryResponse {
+  requestId: string;
+  userId: string;
+  email: string;
+  status: 'APPROVED';
+  issuedAt: string;
+  expiresAt: string;
+  recoveryCode: string;
+  message: string;
+}
+

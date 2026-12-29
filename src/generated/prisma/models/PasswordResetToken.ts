@@ -20,64 +20,146 @@ export type PasswordResetTokenModel = runtime.Types.Result.DefaultSelection<Pris
 
 export type AggregatePasswordResetToken = {
   _count: PasswordResetTokenCountAggregateOutputType | null
+  _avg: PasswordResetTokenAvgAggregateOutputType | null
+  _sum: PasswordResetTokenSumAggregateOutputType | null
   _min: PasswordResetTokenMinAggregateOutputType | null
   _max: PasswordResetTokenMaxAggregateOutputType | null
+}
+
+export type PasswordResetTokenAvgAggregateOutputType = {
+  attemptsCount: number | null
+  maxAttempts: number | null
+}
+
+export type PasswordResetTokenSumAggregateOutputType = {
+  attemptsCount: number | null
+  maxAttempts: number | null
 }
 
 export type PasswordResetTokenMinAggregateOutputType = {
   id: string | null
   userId: string | null
   tokenHash: string | null
+  purpose: string | null
+  status: $Enums.PasswordRecoveryStatus | null
+  attemptsCount: number | null
+  maxAttempts: number | null
+  requestIpHash: string | null
+  reviewedByUserId: string | null
+  reviewedAt: Date | null
+  rejectionReason: string | null
+  issuedAt: Date | null
   expiresAt: Date | null
   usedAt: Date | null
   createdAt: Date | null
+  updatedAt: Date | null
 }
 
 export type PasswordResetTokenMaxAggregateOutputType = {
   id: string | null
   userId: string | null
   tokenHash: string | null
+  purpose: string | null
+  status: $Enums.PasswordRecoveryStatus | null
+  attemptsCount: number | null
+  maxAttempts: number | null
+  requestIpHash: string | null
+  reviewedByUserId: string | null
+  reviewedAt: Date | null
+  rejectionReason: string | null
+  issuedAt: Date | null
   expiresAt: Date | null
   usedAt: Date | null
   createdAt: Date | null
+  updatedAt: Date | null
 }
 
 export type PasswordResetTokenCountAggregateOutputType = {
   id: number
   userId: number
   tokenHash: number
+  purpose: number
+  status: number
+  attemptsCount: number
+  maxAttempts: number
+  requestIpHash: number
+  reviewedByUserId: number
+  reviewedAt: number
+  rejectionReason: number
+  issuedAt: number
   expiresAt: number
   usedAt: number
   createdAt: number
+  updatedAt: number
   _all: number
 }
 
+
+export type PasswordResetTokenAvgAggregateInputType = {
+  attemptsCount?: true
+  maxAttempts?: true
+}
+
+export type PasswordResetTokenSumAggregateInputType = {
+  attemptsCount?: true
+  maxAttempts?: true
+}
 
 export type PasswordResetTokenMinAggregateInputType = {
   id?: true
   userId?: true
   tokenHash?: true
+  purpose?: true
+  status?: true
+  attemptsCount?: true
+  maxAttempts?: true
+  requestIpHash?: true
+  reviewedByUserId?: true
+  reviewedAt?: true
+  rejectionReason?: true
+  issuedAt?: true
   expiresAt?: true
   usedAt?: true
   createdAt?: true
+  updatedAt?: true
 }
 
 export type PasswordResetTokenMaxAggregateInputType = {
   id?: true
   userId?: true
   tokenHash?: true
+  purpose?: true
+  status?: true
+  attemptsCount?: true
+  maxAttempts?: true
+  requestIpHash?: true
+  reviewedByUserId?: true
+  reviewedAt?: true
+  rejectionReason?: true
+  issuedAt?: true
   expiresAt?: true
   usedAt?: true
   createdAt?: true
+  updatedAt?: true
 }
 
 export type PasswordResetTokenCountAggregateInputType = {
   id?: true
   userId?: true
   tokenHash?: true
+  purpose?: true
+  status?: true
+  attemptsCount?: true
+  maxAttempts?: true
+  requestIpHash?: true
+  reviewedByUserId?: true
+  reviewedAt?: true
+  rejectionReason?: true
+  issuedAt?: true
   expiresAt?: true
   usedAt?: true
   createdAt?: true
+  updatedAt?: true
   _all?: true
 }
 
@@ -119,6 +201,18 @@ export type PasswordResetTokenAggregateArgs<ExtArgs extends runtime.Types.Extens
   /**
    * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
    * 
+   * Select which fields to average
+  **/
+  _avg?: PasswordResetTokenAvgAggregateInputType
+  /**
+   * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+   * 
+   * Select which fields to sum
+  **/
+  _sum?: PasswordResetTokenSumAggregateInputType
+  /**
+   * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+   * 
    * Select which fields to find the minimum value
   **/
   _min?: PasswordResetTokenMinAggregateInputType
@@ -149,6 +243,8 @@ export type PasswordResetTokenGroupByArgs<ExtArgs extends runtime.Types.Extensio
   take?: number
   skip?: number
   _count?: PasswordResetTokenCountAggregateInputType | true
+  _avg?: PasswordResetTokenAvgAggregateInputType
+  _sum?: PasswordResetTokenSumAggregateInputType
   _min?: PasswordResetTokenMinAggregateInputType
   _max?: PasswordResetTokenMaxAggregateInputType
 }
@@ -156,11 +252,23 @@ export type PasswordResetTokenGroupByArgs<ExtArgs extends runtime.Types.Extensio
 export type PasswordResetTokenGroupByOutputType = {
   id: string
   userId: string
-  tokenHash: string
+  tokenHash: string | null
+  purpose: string
+  status: $Enums.PasswordRecoveryStatus
+  attemptsCount: number
+  maxAttempts: number
+  requestIpHash: string | null
+  reviewedByUserId: string | null
+  reviewedAt: Date | null
+  rejectionReason: string | null
+  issuedAt: Date | null
   expiresAt: Date
   usedAt: Date | null
   createdAt: Date
+  updatedAt: Date
   _count: PasswordResetTokenCountAggregateOutputType | null
+  _avg: PasswordResetTokenAvgAggregateOutputType | null
+  _sum: PasswordResetTokenSumAggregateOutputType | null
   _min: PasswordResetTokenMinAggregateOutputType | null
   _max: PasswordResetTokenMaxAggregateOutputType | null
 }
@@ -186,20 +294,40 @@ export type PasswordResetTokenWhereInput = {
   NOT?: Prisma.PasswordResetTokenWhereInput | Prisma.PasswordResetTokenWhereInput[]
   id?: Prisma.UuidFilter<"PasswordResetToken"> | string
   userId?: Prisma.UuidFilter<"PasswordResetToken"> | string
-  tokenHash?: Prisma.StringFilter<"PasswordResetToken"> | string
+  tokenHash?: Prisma.StringNullableFilter<"PasswordResetToken"> | string | null
+  purpose?: Prisma.StringFilter<"PasswordResetToken"> | string
+  status?: Prisma.EnumPasswordRecoveryStatusFilter<"PasswordResetToken"> | $Enums.PasswordRecoveryStatus
+  attemptsCount?: Prisma.IntFilter<"PasswordResetToken"> | number
+  maxAttempts?: Prisma.IntFilter<"PasswordResetToken"> | number
+  requestIpHash?: Prisma.StringNullableFilter<"PasswordResetToken"> | string | null
+  reviewedByUserId?: Prisma.UuidNullableFilter<"PasswordResetToken"> | string | null
+  reviewedAt?: Prisma.DateTimeNullableFilter<"PasswordResetToken"> | Date | string | null
+  rejectionReason?: Prisma.StringNullableFilter<"PasswordResetToken"> | string | null
+  issuedAt?: Prisma.DateTimeNullableFilter<"PasswordResetToken"> | Date | string | null
   expiresAt?: Prisma.DateTimeFilter<"PasswordResetToken"> | Date | string
   usedAt?: Prisma.DateTimeNullableFilter<"PasswordResetToken"> | Date | string | null
   createdAt?: Prisma.DateTimeFilter<"PasswordResetToken"> | Date | string
+  updatedAt?: Prisma.DateTimeFilter<"PasswordResetToken"> | Date | string
   user?: Prisma.XOR<Prisma.UserScalarRelationFilter, Prisma.UserWhereInput>
 }
 
 export type PasswordResetTokenOrderByWithRelationInput = {
   id?: Prisma.SortOrder
   userId?: Prisma.SortOrder
-  tokenHash?: Prisma.SortOrder
+  tokenHash?: Prisma.SortOrderInput | Prisma.SortOrder
+  purpose?: Prisma.SortOrder
+  status?: Prisma.SortOrder
+  attemptsCount?: Prisma.SortOrder
+  maxAttempts?: Prisma.SortOrder
+  requestIpHash?: Prisma.SortOrderInput | Prisma.SortOrder
+  reviewedByUserId?: Prisma.SortOrderInput | Prisma.SortOrder
+  reviewedAt?: Prisma.SortOrderInput | Prisma.SortOrder
+  rejectionReason?: Prisma.SortOrderInput | Prisma.SortOrder
+  issuedAt?: Prisma.SortOrderInput | Prisma.SortOrder
   expiresAt?: Prisma.SortOrder
   usedAt?: Prisma.SortOrderInput | Prisma.SortOrder
   createdAt?: Prisma.SortOrder
+  updatedAt?: Prisma.SortOrder
   user?: Prisma.UserOrderByWithRelationInput
 }
 
@@ -210,22 +338,44 @@ export type PasswordResetTokenWhereUniqueInput = Prisma.AtLeast<{
   OR?: Prisma.PasswordResetTokenWhereInput[]
   NOT?: Prisma.PasswordResetTokenWhereInput | Prisma.PasswordResetTokenWhereInput[]
   userId?: Prisma.UuidFilter<"PasswordResetToken"> | string
+  purpose?: Prisma.StringFilter<"PasswordResetToken"> | string
+  status?: Prisma.EnumPasswordRecoveryStatusFilter<"PasswordResetToken"> | $Enums.PasswordRecoveryStatus
+  attemptsCount?: Prisma.IntFilter<"PasswordResetToken"> | number
+  maxAttempts?: Prisma.IntFilter<"PasswordResetToken"> | number
+  requestIpHash?: Prisma.StringNullableFilter<"PasswordResetToken"> | string | null
+  reviewedByUserId?: Prisma.UuidNullableFilter<"PasswordResetToken"> | string | null
+  reviewedAt?: Prisma.DateTimeNullableFilter<"PasswordResetToken"> | Date | string | null
+  rejectionReason?: Prisma.StringNullableFilter<"PasswordResetToken"> | string | null
+  issuedAt?: Prisma.DateTimeNullableFilter<"PasswordResetToken"> | Date | string | null
   expiresAt?: Prisma.DateTimeFilter<"PasswordResetToken"> | Date | string
   usedAt?: Prisma.DateTimeNullableFilter<"PasswordResetToken"> | Date | string | null
   createdAt?: Prisma.DateTimeFilter<"PasswordResetToken"> | Date | string
+  updatedAt?: Prisma.DateTimeFilter<"PasswordResetToken"> | Date | string
   user?: Prisma.XOR<Prisma.UserScalarRelationFilter, Prisma.UserWhereInput>
 }, "id" | "tokenHash">
 
 export type PasswordResetTokenOrderByWithAggregationInput = {
   id?: Prisma.SortOrder
   userId?: Prisma.SortOrder
-  tokenHash?: Prisma.SortOrder
+  tokenHash?: Prisma.SortOrderInput | Prisma.SortOrder
+  purpose?: Prisma.SortOrder
+  status?: Prisma.SortOrder
+  attemptsCount?: Prisma.SortOrder
+  maxAttempts?: Prisma.SortOrder
+  requestIpHash?: Prisma.SortOrderInput | Prisma.SortOrder
+  reviewedByUserId?: Prisma.SortOrderInput | Prisma.SortOrder
+  reviewedAt?: Prisma.SortOrderInput | Prisma.SortOrder
+  rejectionReason?: Prisma.SortOrderInput | Prisma.SortOrder
+  issuedAt?: Prisma.SortOrderInput | Prisma.SortOrder
   expiresAt?: Prisma.SortOrder
   usedAt?: Prisma.SortOrderInput | Prisma.SortOrder
   createdAt?: Prisma.SortOrder
+  updatedAt?: Prisma.SortOrder
   _count?: Prisma.PasswordResetTokenCountOrderByAggregateInput
+  _avg?: Prisma.PasswordResetTokenAvgOrderByAggregateInput
   _max?: Prisma.PasswordResetTokenMaxOrderByAggregateInput
   _min?: Prisma.PasswordResetTokenMinOrderByAggregateInput
+  _sum?: Prisma.PasswordResetTokenSumOrderByAggregateInput
 }
 
 export type PasswordResetTokenScalarWhereWithAggregatesInput = {
@@ -234,72 +384,152 @@ export type PasswordResetTokenScalarWhereWithAggregatesInput = {
   NOT?: Prisma.PasswordResetTokenScalarWhereWithAggregatesInput | Prisma.PasswordResetTokenScalarWhereWithAggregatesInput[]
   id?: Prisma.UuidWithAggregatesFilter<"PasswordResetToken"> | string
   userId?: Prisma.UuidWithAggregatesFilter<"PasswordResetToken"> | string
-  tokenHash?: Prisma.StringWithAggregatesFilter<"PasswordResetToken"> | string
+  tokenHash?: Prisma.StringNullableWithAggregatesFilter<"PasswordResetToken"> | string | null
+  purpose?: Prisma.StringWithAggregatesFilter<"PasswordResetToken"> | string
+  status?: Prisma.EnumPasswordRecoveryStatusWithAggregatesFilter<"PasswordResetToken"> | $Enums.PasswordRecoveryStatus
+  attemptsCount?: Prisma.IntWithAggregatesFilter<"PasswordResetToken"> | number
+  maxAttempts?: Prisma.IntWithAggregatesFilter<"PasswordResetToken"> | number
+  requestIpHash?: Prisma.StringNullableWithAggregatesFilter<"PasswordResetToken"> | string | null
+  reviewedByUserId?: Prisma.UuidNullableWithAggregatesFilter<"PasswordResetToken"> | string | null
+  reviewedAt?: Prisma.DateTimeNullableWithAggregatesFilter<"PasswordResetToken"> | Date | string | null
+  rejectionReason?: Prisma.StringNullableWithAggregatesFilter<"PasswordResetToken"> | string | null
+  issuedAt?: Prisma.DateTimeNullableWithAggregatesFilter<"PasswordResetToken"> | Date | string | null
   expiresAt?: Prisma.DateTimeWithAggregatesFilter<"PasswordResetToken"> | Date | string
   usedAt?: Prisma.DateTimeNullableWithAggregatesFilter<"PasswordResetToken"> | Date | string | null
   createdAt?: Prisma.DateTimeWithAggregatesFilter<"PasswordResetToken"> | Date | string
+  updatedAt?: Prisma.DateTimeWithAggregatesFilter<"PasswordResetToken"> | Date | string
 }
 
 export type PasswordResetTokenCreateInput = {
   id?: string
-  tokenHash: string
+  tokenHash?: string | null
+  purpose?: string
+  status?: $Enums.PasswordRecoveryStatus
+  attemptsCount?: number
+  maxAttempts?: number
+  requestIpHash?: string | null
+  reviewedByUserId?: string | null
+  reviewedAt?: Date | string | null
+  rejectionReason?: string | null
+  issuedAt?: Date | string | null
   expiresAt: Date | string
   usedAt?: Date | string | null
   createdAt?: Date | string
+  updatedAt?: Date | string
   user: Prisma.UserCreateNestedOneWithoutPasswordResetTokensInput
 }
 
 export type PasswordResetTokenUncheckedCreateInput = {
   id?: string
   userId: string
-  tokenHash: string
+  tokenHash?: string | null
+  purpose?: string
+  status?: $Enums.PasswordRecoveryStatus
+  attemptsCount?: number
+  maxAttempts?: number
+  requestIpHash?: string | null
+  reviewedByUserId?: string | null
+  reviewedAt?: Date | string | null
+  rejectionReason?: string | null
+  issuedAt?: Date | string | null
   expiresAt: Date | string
   usedAt?: Date | string | null
   createdAt?: Date | string
+  updatedAt?: Date | string
 }
 
 export type PasswordResetTokenUpdateInput = {
   id?: Prisma.StringFieldUpdateOperationsInput | string
-  tokenHash?: Prisma.StringFieldUpdateOperationsInput | string
+  tokenHash?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  purpose?: Prisma.StringFieldUpdateOperationsInput | string
+  status?: Prisma.EnumPasswordRecoveryStatusFieldUpdateOperationsInput | $Enums.PasswordRecoveryStatus
+  attemptsCount?: Prisma.IntFieldUpdateOperationsInput | number
+  maxAttempts?: Prisma.IntFieldUpdateOperationsInput | number
+  requestIpHash?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  reviewedByUserId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  reviewedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  rejectionReason?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  issuedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   expiresAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   usedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   createdAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
+  updatedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   user?: Prisma.UserUpdateOneRequiredWithoutPasswordResetTokensNestedInput
 }
 
 export type PasswordResetTokenUncheckedUpdateInput = {
   id?: Prisma.StringFieldUpdateOperationsInput | string
   userId?: Prisma.StringFieldUpdateOperationsInput | string
-  tokenHash?: Prisma.StringFieldUpdateOperationsInput | string
+  tokenHash?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  purpose?: Prisma.StringFieldUpdateOperationsInput | string
+  status?: Prisma.EnumPasswordRecoveryStatusFieldUpdateOperationsInput | $Enums.PasswordRecoveryStatus
+  attemptsCount?: Prisma.IntFieldUpdateOperationsInput | number
+  maxAttempts?: Prisma.IntFieldUpdateOperationsInput | number
+  requestIpHash?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  reviewedByUserId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  reviewedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  rejectionReason?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  issuedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   expiresAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   usedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   createdAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
+  updatedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
 }
 
 export type PasswordResetTokenCreateManyInput = {
   id?: string
   userId: string
-  tokenHash: string
+  tokenHash?: string | null
+  purpose?: string
+  status?: $Enums.PasswordRecoveryStatus
+  attemptsCount?: number
+  maxAttempts?: number
+  requestIpHash?: string | null
+  reviewedByUserId?: string | null
+  reviewedAt?: Date | string | null
+  rejectionReason?: string | null
+  issuedAt?: Date | string | null
   expiresAt: Date | string
   usedAt?: Date | string | null
   createdAt?: Date | string
+  updatedAt?: Date | string
 }
 
 export type PasswordResetTokenUpdateManyMutationInput = {
   id?: Prisma.StringFieldUpdateOperationsInput | string
-  tokenHash?: Prisma.StringFieldUpdateOperationsInput | string
+  tokenHash?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  purpose?: Prisma.StringFieldUpdateOperationsInput | string
+  status?: Prisma.EnumPasswordRecoveryStatusFieldUpdateOperationsInput | $Enums.PasswordRecoveryStatus
+  attemptsCount?: Prisma.IntFieldUpdateOperationsInput | number
+  maxAttempts?: Prisma.IntFieldUpdateOperationsInput | number
+  requestIpHash?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  reviewedByUserId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  reviewedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  rejectionReason?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  issuedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   expiresAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   usedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   createdAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
+  updatedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
 }
 
 export type PasswordResetTokenUncheckedUpdateManyInput = {
   id?: Prisma.StringFieldUpdateOperationsInput | string
   userId?: Prisma.StringFieldUpdateOperationsInput | string
-  tokenHash?: Prisma.StringFieldUpdateOperationsInput | string
+  tokenHash?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  purpose?: Prisma.StringFieldUpdateOperationsInput | string
+  status?: Prisma.EnumPasswordRecoveryStatusFieldUpdateOperationsInput | $Enums.PasswordRecoveryStatus
+  attemptsCount?: Prisma.IntFieldUpdateOperationsInput | number
+  maxAttempts?: Prisma.IntFieldUpdateOperationsInput | number
+  requestIpHash?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  reviewedByUserId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  reviewedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  rejectionReason?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  issuedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   expiresAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   usedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   createdAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
+  updatedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
 }
 
 export type PasswordResetTokenListRelationFilter = {
@@ -316,27 +546,67 @@ export type PasswordResetTokenCountOrderByAggregateInput = {
   id?: Prisma.SortOrder
   userId?: Prisma.SortOrder
   tokenHash?: Prisma.SortOrder
+  purpose?: Prisma.SortOrder
+  status?: Prisma.SortOrder
+  attemptsCount?: Prisma.SortOrder
+  maxAttempts?: Prisma.SortOrder
+  requestIpHash?: Prisma.SortOrder
+  reviewedByUserId?: Prisma.SortOrder
+  reviewedAt?: Prisma.SortOrder
+  rejectionReason?: Prisma.SortOrder
+  issuedAt?: Prisma.SortOrder
   expiresAt?: Prisma.SortOrder
   usedAt?: Prisma.SortOrder
   createdAt?: Prisma.SortOrder
+  updatedAt?: Prisma.SortOrder
+}
+
+export type PasswordResetTokenAvgOrderByAggregateInput = {
+  attemptsCount?: Prisma.SortOrder
+  maxAttempts?: Prisma.SortOrder
 }
 
 export type PasswordResetTokenMaxOrderByAggregateInput = {
   id?: Prisma.SortOrder
   userId?: Prisma.SortOrder
   tokenHash?: Prisma.SortOrder
+  purpose?: Prisma.SortOrder
+  status?: Prisma.SortOrder
+  attemptsCount?: Prisma.SortOrder
+  maxAttempts?: Prisma.SortOrder
+  requestIpHash?: Prisma.SortOrder
+  reviewedByUserId?: Prisma.SortOrder
+  reviewedAt?: Prisma.SortOrder
+  rejectionReason?: Prisma.SortOrder
+  issuedAt?: Prisma.SortOrder
   expiresAt?: Prisma.SortOrder
   usedAt?: Prisma.SortOrder
   createdAt?: Prisma.SortOrder
+  updatedAt?: Prisma.SortOrder
 }
 
 export type PasswordResetTokenMinOrderByAggregateInput = {
   id?: Prisma.SortOrder
   userId?: Prisma.SortOrder
   tokenHash?: Prisma.SortOrder
+  purpose?: Prisma.SortOrder
+  status?: Prisma.SortOrder
+  attemptsCount?: Prisma.SortOrder
+  maxAttempts?: Prisma.SortOrder
+  requestIpHash?: Prisma.SortOrder
+  reviewedByUserId?: Prisma.SortOrder
+  reviewedAt?: Prisma.SortOrder
+  rejectionReason?: Prisma.SortOrder
+  issuedAt?: Prisma.SortOrder
   expiresAt?: Prisma.SortOrder
   usedAt?: Prisma.SortOrder
   createdAt?: Prisma.SortOrder
+  updatedAt?: Prisma.SortOrder
+}
+
+export type PasswordResetTokenSumOrderByAggregateInput = {
+  attemptsCount?: Prisma.SortOrder
+  maxAttempts?: Prisma.SortOrder
 }
 
 export type PasswordResetTokenCreateNestedManyWithoutUserInput = {
@@ -381,20 +651,44 @@ export type PasswordResetTokenUncheckedUpdateManyWithoutUserNestedInput = {
   deleteMany?: Prisma.PasswordResetTokenScalarWhereInput | Prisma.PasswordResetTokenScalarWhereInput[]
 }
 
+export type EnumPasswordRecoveryStatusFieldUpdateOperationsInput = {
+  set?: $Enums.PasswordRecoveryStatus
+}
+
 export type PasswordResetTokenCreateWithoutUserInput = {
   id?: string
-  tokenHash: string
+  tokenHash?: string | null
+  purpose?: string
+  status?: $Enums.PasswordRecoveryStatus
+  attemptsCount?: number
+  maxAttempts?: number
+  requestIpHash?: string | null
+  reviewedByUserId?: string | null
+  reviewedAt?: Date | string | null
+  rejectionReason?: string | null
+  issuedAt?: Date | string | null
   expiresAt: Date | string
   usedAt?: Date | string | null
   createdAt?: Date | string
+  updatedAt?: Date | string
 }
 
 export type PasswordResetTokenUncheckedCreateWithoutUserInput = {
   id?: string
-  tokenHash: string
+  tokenHash?: string | null
+  purpose?: string
+  status?: $Enums.PasswordRecoveryStatus
+  attemptsCount?: number
+  maxAttempts?: number
+  requestIpHash?: string | null
+  reviewedByUserId?: string | null
+  reviewedAt?: Date | string | null
+  rejectionReason?: string | null
+  issuedAt?: Date | string | null
   expiresAt: Date | string
   usedAt?: Date | string | null
   createdAt?: Date | string
+  updatedAt?: Date | string
 }
 
 export type PasswordResetTokenCreateOrConnectWithoutUserInput = {
@@ -429,42 +723,92 @@ export type PasswordResetTokenScalarWhereInput = {
   NOT?: Prisma.PasswordResetTokenScalarWhereInput | Prisma.PasswordResetTokenScalarWhereInput[]
   id?: Prisma.UuidFilter<"PasswordResetToken"> | string
   userId?: Prisma.UuidFilter<"PasswordResetToken"> | string
-  tokenHash?: Prisma.StringFilter<"PasswordResetToken"> | string
+  tokenHash?: Prisma.StringNullableFilter<"PasswordResetToken"> | string | null
+  purpose?: Prisma.StringFilter<"PasswordResetToken"> | string
+  status?: Prisma.EnumPasswordRecoveryStatusFilter<"PasswordResetToken"> | $Enums.PasswordRecoveryStatus
+  attemptsCount?: Prisma.IntFilter<"PasswordResetToken"> | number
+  maxAttempts?: Prisma.IntFilter<"PasswordResetToken"> | number
+  requestIpHash?: Prisma.StringNullableFilter<"PasswordResetToken"> | string | null
+  reviewedByUserId?: Prisma.UuidNullableFilter<"PasswordResetToken"> | string | null
+  reviewedAt?: Prisma.DateTimeNullableFilter<"PasswordResetToken"> | Date | string | null
+  rejectionReason?: Prisma.StringNullableFilter<"PasswordResetToken"> | string | null
+  issuedAt?: Prisma.DateTimeNullableFilter<"PasswordResetToken"> | Date | string | null
   expiresAt?: Prisma.DateTimeFilter<"PasswordResetToken"> | Date | string
   usedAt?: Prisma.DateTimeNullableFilter<"PasswordResetToken"> | Date | string | null
   createdAt?: Prisma.DateTimeFilter<"PasswordResetToken"> | Date | string
+  updatedAt?: Prisma.DateTimeFilter<"PasswordResetToken"> | Date | string
 }
 
 export type PasswordResetTokenCreateManyUserInput = {
   id?: string
-  tokenHash: string
+  tokenHash?: string | null
+  purpose?: string
+  status?: $Enums.PasswordRecoveryStatus
+  attemptsCount?: number
+  maxAttempts?: number
+  requestIpHash?: string | null
+  reviewedByUserId?: string | null
+  reviewedAt?: Date | string | null
+  rejectionReason?: string | null
+  issuedAt?: Date | string | null
   expiresAt: Date | string
   usedAt?: Date | string | null
   createdAt?: Date | string
+  updatedAt?: Date | string
 }
 
 export type PasswordResetTokenUpdateWithoutUserInput = {
   id?: Prisma.StringFieldUpdateOperationsInput | string
-  tokenHash?: Prisma.StringFieldUpdateOperationsInput | string
+  tokenHash?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  purpose?: Prisma.StringFieldUpdateOperationsInput | string
+  status?: Prisma.EnumPasswordRecoveryStatusFieldUpdateOperationsInput | $Enums.PasswordRecoveryStatus
+  attemptsCount?: Prisma.IntFieldUpdateOperationsInput | number
+  maxAttempts?: Prisma.IntFieldUpdateOperationsInput | number
+  requestIpHash?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  reviewedByUserId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  reviewedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  rejectionReason?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  issuedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   expiresAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   usedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   createdAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
+  updatedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
 }
 
 export type PasswordResetTokenUncheckedUpdateWithoutUserInput = {
   id?: Prisma.StringFieldUpdateOperationsInput | string
-  tokenHash?: Prisma.StringFieldUpdateOperationsInput | string
+  tokenHash?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  purpose?: Prisma.StringFieldUpdateOperationsInput | string
+  status?: Prisma.EnumPasswordRecoveryStatusFieldUpdateOperationsInput | $Enums.PasswordRecoveryStatus
+  attemptsCount?: Prisma.IntFieldUpdateOperationsInput | number
+  maxAttempts?: Prisma.IntFieldUpdateOperationsInput | number
+  requestIpHash?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  reviewedByUserId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  reviewedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  rejectionReason?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  issuedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   expiresAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   usedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   createdAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
+  updatedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
 }
 
 export type PasswordResetTokenUncheckedUpdateManyWithoutUserInput = {
   id?: Prisma.StringFieldUpdateOperationsInput | string
-  tokenHash?: Prisma.StringFieldUpdateOperationsInput | string
+  tokenHash?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  purpose?: Prisma.StringFieldUpdateOperationsInput | string
+  status?: Prisma.EnumPasswordRecoveryStatusFieldUpdateOperationsInput | $Enums.PasswordRecoveryStatus
+  attemptsCount?: Prisma.IntFieldUpdateOperationsInput | number
+  maxAttempts?: Prisma.IntFieldUpdateOperationsInput | number
+  requestIpHash?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  reviewedByUserId?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  reviewedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  rejectionReason?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
+  issuedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   expiresAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   usedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   createdAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
+  updatedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
 }
 
 
@@ -473,9 +817,19 @@ export type PasswordResetTokenSelect<ExtArgs extends runtime.Types.Extensions.In
   id?: boolean
   userId?: boolean
   tokenHash?: boolean
+  purpose?: boolean
+  status?: boolean
+  attemptsCount?: boolean
+  maxAttempts?: boolean
+  requestIpHash?: boolean
+  reviewedByUserId?: boolean
+  reviewedAt?: boolean
+  rejectionReason?: boolean
+  issuedAt?: boolean
   expiresAt?: boolean
   usedAt?: boolean
   createdAt?: boolean
+  updatedAt?: boolean
   user?: boolean | Prisma.UserDefaultArgs<ExtArgs>
 }, ExtArgs["result"]["passwordResetToken"]>
 
@@ -483,9 +837,19 @@ export type PasswordResetTokenSelectCreateManyAndReturn<ExtArgs extends runtime.
   id?: boolean
   userId?: boolean
   tokenHash?: boolean
+  purpose?: boolean
+  status?: boolean
+  attemptsCount?: boolean
+  maxAttempts?: boolean
+  requestIpHash?: boolean
+  reviewedByUserId?: boolean
+  reviewedAt?: boolean
+  rejectionReason?: boolean
+  issuedAt?: boolean
   expiresAt?: boolean
   usedAt?: boolean
   createdAt?: boolean
+  updatedAt?: boolean
   user?: boolean | Prisma.UserDefaultArgs<ExtArgs>
 }, ExtArgs["result"]["passwordResetToken"]>
 
@@ -493,9 +857,19 @@ export type PasswordResetTokenSelectUpdateManyAndReturn<ExtArgs extends runtime.
   id?: boolean
   userId?: boolean
   tokenHash?: boolean
+  purpose?: boolean
+  status?: boolean
+  attemptsCount?: boolean
+  maxAttempts?: boolean
+  requestIpHash?: boolean
+  reviewedByUserId?: boolean
+  reviewedAt?: boolean
+  rejectionReason?: boolean
+  issuedAt?: boolean
   expiresAt?: boolean
   usedAt?: boolean
   createdAt?: boolean
+  updatedAt?: boolean
   user?: boolean | Prisma.UserDefaultArgs<ExtArgs>
 }, ExtArgs["result"]["passwordResetToken"]>
 
@@ -503,12 +877,22 @@ export type PasswordResetTokenSelectScalar = {
   id?: boolean
   userId?: boolean
   tokenHash?: boolean
+  purpose?: boolean
+  status?: boolean
+  attemptsCount?: boolean
+  maxAttempts?: boolean
+  requestIpHash?: boolean
+  reviewedByUserId?: boolean
+  reviewedAt?: boolean
+  rejectionReason?: boolean
+  issuedAt?: boolean
   expiresAt?: boolean
   usedAt?: boolean
   createdAt?: boolean
+  updatedAt?: boolean
 }
 
-export type PasswordResetTokenOmit<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = runtime.Types.Extensions.GetOmit<"id" | "userId" | "tokenHash" | "expiresAt" | "usedAt" | "createdAt", ExtArgs["result"]["passwordResetToken"]>
+export type PasswordResetTokenOmit<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = runtime.Types.Extensions.GetOmit<"id" | "userId" | "tokenHash" | "purpose" | "status" | "attemptsCount" | "maxAttempts" | "requestIpHash" | "reviewedByUserId" | "reviewedAt" | "rejectionReason" | "issuedAt" | "expiresAt" | "usedAt" | "createdAt" | "updatedAt", ExtArgs["result"]["passwordResetToken"]>
 export type PasswordResetTokenInclude<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = {
   user?: boolean | Prisma.UserDefaultArgs<ExtArgs>
 }
@@ -527,10 +911,20 @@ export type $PasswordResetTokenPayload<ExtArgs extends runtime.Types.Extensions.
   scalars: runtime.Types.Extensions.GetPayloadResult<{
     id: string
     userId: string
-    tokenHash: string
+    tokenHash: string | null
+    purpose: string
+    status: $Enums.PasswordRecoveryStatus
+    attemptsCount: number
+    maxAttempts: number
+    requestIpHash: string | null
+    reviewedByUserId: string | null
+    reviewedAt: Date | null
+    rejectionReason: string | null
+    issuedAt: Date | null
     expiresAt: Date
     usedAt: Date | null
     createdAt: Date
+    updatedAt: Date
   }, ExtArgs["result"]["passwordResetToken"]>
   composites: {}
 }
@@ -958,9 +1352,19 @@ export interface PasswordResetTokenFieldRefs {
   readonly id: Prisma.FieldRef<"PasswordResetToken", 'String'>
   readonly userId: Prisma.FieldRef<"PasswordResetToken", 'String'>
   readonly tokenHash: Prisma.FieldRef<"PasswordResetToken", 'String'>
+  readonly purpose: Prisma.FieldRef<"PasswordResetToken", 'String'>
+  readonly status: Prisma.FieldRef<"PasswordResetToken", 'PasswordRecoveryStatus'>
+  readonly attemptsCount: Prisma.FieldRef<"PasswordResetToken", 'Int'>
+  readonly maxAttempts: Prisma.FieldRef<"PasswordResetToken", 'Int'>
+  readonly requestIpHash: Prisma.FieldRef<"PasswordResetToken", 'String'>
+  readonly reviewedByUserId: Prisma.FieldRef<"PasswordResetToken", 'String'>
+  readonly reviewedAt: Prisma.FieldRef<"PasswordResetToken", 'DateTime'>
+  readonly rejectionReason: Prisma.FieldRef<"PasswordResetToken", 'String'>
+  readonly issuedAt: Prisma.FieldRef<"PasswordResetToken", 'DateTime'>
   readonly expiresAt: Prisma.FieldRef<"PasswordResetToken", 'DateTime'>
   readonly usedAt: Prisma.FieldRef<"PasswordResetToken", 'DateTime'>
   readonly createdAt: Prisma.FieldRef<"PasswordResetToken", 'DateTime'>
+  readonly updatedAt: Prisma.FieldRef<"PasswordResetToken", 'DateTime'>
 }
     
 

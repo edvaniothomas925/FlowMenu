@@ -77,6 +77,11 @@ const SuperAdminUsersPanel = lazy(() =>
     default: m.SuperAdminUsersPanel,
   })),
 );
+const SuperAdminRecoveryPanel = lazy(() =>
+  import('../components/admin/SuperAdminRecoveryPanel.tsx').then((m) => ({
+    default: m.SuperAdminRecoveryPanel,
+  })),
+);
 const CategoriesPanel = lazy(() =>
   import('../components/dashboard/CategoriesPanel.tsx').then((m) => ({
     default: m.CategoriesPanel,
@@ -2041,17 +2046,20 @@ export function DashboardPage() {
             )}
 
             {section === 'admin_users' && isSuperAdmin && (
-              <SuperAdminUsersPanel
-                currentUserId={user.id}
-                users={adminUsers}
-                loading={loadingAdminUsers}
-                busyAction={busyAction}
-                search={adminUserSearch}
-                roleFilter={adminUserRoleFilter}
-                onSearchChange={setAdminUserSearch}
-                onRoleFilterChange={setAdminUserRoleFilter}
-                onToggleUserActive={handleToggleAdminUserActive}
-              />
+              <div className="space-y-8">
+                <SuperAdminUsersPanel
+                  currentUserId={user.id}
+                  users={adminUsers}
+                  loading={loadingAdminUsers}
+                  busyAction={busyAction}
+                  search={adminUserSearch}
+                  roleFilter={adminUserRoleFilter}
+                  onSearchChange={setAdminUserSearch}
+                  onRoleFilterChange={setAdminUserRoleFilter}
+                  onToggleUserActive={handleToggleAdminUserActive}
+                />
+                {token && <SuperAdminRecoveryPanel token={token} />}
+              </div>
             )}
 
             {section === 'admin_menus' && isSuperAdmin && (
