@@ -75,6 +75,8 @@ function createInMemoryPrisma() {
   const recoveries = new Map<string, FakeRecoveryRow>();
   const sessions = new Map<string, FakeSessionRow>();
   const auditLogs: FakeAuditRow[] = [];
+  const advisoryLocks = new Map<string, Promise<void>>();
+  let failAuditWrites = false;
 
   function matchesWhere(row: FakeRecoveryRow, where: Record<string, unknown> | undefined): boolean {
     if (!where) return true;
@@ -100,15 +102,16 @@ function createInMemoryPrisma() {
         }
       } else if (key === 'createdAt' && typeof cond === 'object' && cond !== null && 'gte' in cond) {
         if (row.createdAt < (cond as { gte: Date }).gte) return false;
-      } else if (key === 'expiresAt' && typeof cond === 'object' && cond !== null && 'gt' in cond) {
-        if (row.expiresAt <= (cond as { gt: Date }).gt) return false;
+      } else if (key === 'expiresAt' && typeof cond === 'object' && cond !== null) {
+        if ('gt' in cond && row.expiresAt <= (cond as { gt: Date }).gt) return false;
+        if ('lte' in cond && row.expiresAt > (cond as { lte: Date }).lte) return false;
       } else if (
         key === 'attemptsCount' &&
         typeof cond === 'object' &&
-        cond !== null &&
-        'lt' in cond
+        cond !== null
       ) {
-        if (row.attemptsCount >= (cond as { lt: number }).lt) return false;
+        if ('lt' in cond && row.attemptsCount >= (cond as { lt: number }).lt) return false;
+        if ('gte' in cond && row.attemptsCount < (cond as { gte: number }).gte) return false;
       }
     }
     return true;
@@ -212,12 +215,24 @@ function createInMemoryPrisma() {
       },
       updateMany: async (args: {
         where?: Record<string, unknown>;
-        data: Partial<FakeRecoveryRow>;
+        data: Record<string, unknown>;
       }) => {
         let count = 0;
         for (const row of recoveries.values()) {
           if (matchesWhere(row, args.where)) {
-            Object.assign(row, args.data, { updatedAt: new Date() });
+            const nextData = { ...args.data };
+            const attemptsUpdate = nextData.attemptsCount;
+            if (
+              typeof attemptsUpdate === 'object' &&
+              attemptsUpdate !== null &&
+              'increment' in attemptsUpdate
+            ) {
+              row.attemptsCount += Number(
+                (attemptsUpdate as { increment: number }).increment,
+              );
+              delete nextData.attemptsCount;
+            }
+            Object.assign(row, nextData, { updatedAt: new Date() });
             count += 1;
           }
         }
@@ -241,6 +256,7 @@ function createInMemoryPrisma() {
     },
     auditLog: {
       create: async (args: { data: Omit<FakeAuditRow, 'id' | 'createdAt'> }) => {
+        if (failAuditWrites) throw new Error('simulated audit insert failure');
         const row: FakeAuditRow = {
           id: randomUUID(),
           createdAt: new Date(),
@@ -251,7 +267,50 @@ function createInMemoryPrisma() {
       },
     },
   };
-  client.$transaction = async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => fn(client);
+
+  const cloneMap = <T extends object>(source: Map<string, T>) =>
+    new Map([...source.entries()].map(([key, value]) => [key, { ...value }]));
+  const restoreMap = <T extends object>(target: Map<string, T>, snapshot: Map<string, T>) => {
+    target.clear();
+    for (const [key, value] of snapshot) target.set(key, value);
+  };
+
+  client.$transaction = async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => {
+    const userSnapshot = cloneMap(users);
+    const recoverySnapshot = cloneMap(recoveries);
+    const sessionSnapshot = cloneMap(sessions);
+    const auditSnapshot = auditLogs.slice();
+    const releases: Array<() => void> = [];
+    const tx = {
+      ...client,
+      $queryRawUnsafe: async (_query: string, lockKey: string) => {
+        const previous = advisoryLocks.get(lockKey) ?? Promise.resolve();
+        let releaseLock = () => {};
+        const current = new Promise<void>((resolve) => {
+          releaseLock = resolve;
+        });
+        advisoryLocks.set(lockKey, current);
+        await previous;
+        releases.push(() => {
+          releaseLock();
+          if (advisoryLocks.get(lockKey) === current) advisoryLocks.delete(lockKey);
+        });
+        return [];
+      },
+    };
+
+    try {
+      return await fn(tx);
+    } catch (error) {
+      restoreMap(users, userSnapshot);
+      restoreMap(recoveries, recoverySnapshot);
+      restoreMap(sessions, sessionSnapshot);
+      auditLogs.splice(0, auditLogs.length, ...auditSnapshot);
+      throw error;
+    } finally {
+      for (const release of releases.reverse()) release();
+    }
+  };
 
   return {
     prisma: client as unknown as PrismaClient,
@@ -259,6 +318,9 @@ function createInMemoryPrisma() {
     recoveries,
     sessions,
     auditLogs,
+    setAuditFailure: (enabled: boolean) => {
+      failAuditWrites = enabled;
+    },
   };
 }
 
@@ -667,4 +729,333 @@ test('Throttling (60s/3h), expiração (10 min) e bloqueio após 5 tentativas in
     now: new Date(t0.getTime() + 2 * 60 * 60 * 1000 + 60 * 1000),
   });
   assert.deepEqual(afterLockout, { error: 'INVALID_OR_EXPIRED_CODE' });
+});
+
+
+test('Pedido PENDING expirado não pode ser aprovado e fica marcado EXPIRED', async () => {
+  const db = createInMemoryPrisma();
+  const user: FakeUser = {
+    id: randomUUID(),
+    name: 'Utilizador Expirado',
+    email: 'expirado@flowmenu.test',
+    phone: null,
+    passwordHash: await hashPassword('Inicial123!'),
+    authProvider: 'LOCAL',
+    globalRole: 'USER',
+    isActive: true,
+    sessionsRevokedAt: null,
+  };
+  db.users.set(user.id, user);
+
+  const now = new Date('2026-12-30T00:00:00.000Z');
+  const request = await requestPasswordRecovery(db.prisma, { email: user.email, now });
+  assert.equal(request.created, true);
+  const row = [...db.recoveries.values()][0];
+  row.expiresAt = new Date(now.getTime() - 1);
+
+  const approval = await approvePasswordRecovery(db.prisma, {
+    requestId: row.id,
+    adminUserId: 'admin-1',
+    adminEmail: 'super@flowbusiness.ao',
+    secret: TEST_SECRET,
+    now,
+  });
+
+  assert.deepEqual(approval, { error: 'INVALID_STATUS' });
+  assert.equal(row.status, 'EXPIRED');
+  assert.equal(row.tokenHash, null);
+  assert.equal(
+    db.auditLogs.filter((item) => item.action === 'PASSWORD_RECOVERY_REQUEST_EXPIRED').length,
+    1,
+  );
+});
+
+test('Aprovações concorrentes do mesmo pedido permitem apenas um vencedor', async () => {
+  const db = createInMemoryPrisma();
+  const user: FakeUser = {
+    id: randomUUID(),
+    name: 'Utilizador Aprovação Concorrente',
+    email: 'aprovacao-concorrente@flowmenu.test',
+    phone: null,
+    passwordHash: await hashPassword('Inicial123!'),
+    authProvider: 'LOCAL',
+    globalRole: 'USER',
+    isActive: true,
+    sessionsRevokedAt: null,
+  };
+  db.users.set(user.id, user);
+
+  const now = new Date('2026-12-30T00:00:00.000Z');
+  const request = await requestPasswordRecovery(db.prisma, { email: user.email, now });
+  assert.equal(request.created, true);
+
+  const selected = [...db.recoveries.values()][0];
+  const competing: FakeRecoveryRow = {
+    ...selected,
+    id: randomUUID(),
+    tokenHash: null,
+    status: 'PENDING',
+    attemptsCount: 0,
+    reviewedByUserId: null,
+    reviewedAt: null,
+    rejectionReason: null,
+    issuedAt: null,
+    usedAt: null,
+    createdAt: new Date(now.getTime() + 1),
+    updatedAt: new Date(now.getTime() + 1),
+  };
+  db.recoveries.set(competing.id, competing);
+
+  const approvals = await Promise.all([
+    approvePasswordRecovery(db.prisma, {
+      requestId: selected.id,
+      adminUserId: 'admin-1',
+      adminEmail: 'super@flowbusiness.ao',
+      secret: TEST_SECRET,
+      now,
+    }),
+    approvePasswordRecovery(db.prisma, {
+      requestId: selected.id,
+      adminUserId: 'admin-2',
+      adminEmail: 'super2@flowbusiness.ao',
+      secret: TEST_SECRET,
+      now,
+    }),
+  ]);
+
+  assert.equal(approvals.filter((result) => 'ok' in result).length, 1);
+  assert.equal(
+    approvals.filter(
+      (result) =>
+        'error' in result && (result.error === 'CONFLICT' || result.error === 'INVALID_STATUS'),
+    ).length,
+    1,
+  );
+  assert.equal(db.recoveries.get(selected.id)?.status, 'APPROVED');
+  // The winning approval is expected to invalidate other open requests.
+  assert.equal(db.recoveries.get(competing.id)?.status, 'INVALIDATED');
+  assert.equal(db.recoveries.get(competing.id)?.tokenHash, null);
+});
+
+test('Falha ao reclamar o pedido seleccionado não invalida outros pedidos', async () => {
+  const db = createInMemoryPrisma();
+  const user: FakeUser = {
+    id: randomUUID(),
+    name: 'Utilizador Claim Falhado',
+    email: 'claim-falhado@flowmenu.test',
+    phone: null,
+    passwordHash: await hashPassword('Inicial123!'),
+    authProvider: 'LOCAL',
+    globalRole: 'USER',
+    isActive: true,
+    sessionsRevokedAt: null,
+  };
+  db.users.set(user.id, user);
+
+  const now = new Date('2026-12-30T00:00:00.000Z');
+  const request = await requestPasswordRecovery(db.prisma, { email: user.email, now });
+  assert.equal(request.created, true);
+
+  const selected = [...db.recoveries.values()][0];
+  const competing: FakeRecoveryRow = {
+    ...selected,
+    id: randomUUID(),
+    tokenHash: null,
+    status: 'PENDING',
+    attemptsCount: 0,
+    reviewedByUserId: null,
+    reviewedAt: null,
+    rejectionReason: null,
+    issuedAt: null,
+    usedAt: null,
+    createdAt: new Date(now.getTime() + 1),
+    updatedAt: new Date(now.getTime() + 1),
+  };
+  db.recoveries.set(competing.id, competing);
+
+  const delegate = db.prisma.passwordResetToken as unknown as {
+    updateMany: (args: {
+      where?: Record<string, unknown>;
+      data: Record<string, unknown>;
+    }) => Promise<{ count: number }>;
+  };
+  const originalUpdateMany = delegate.updateMany.bind(delegate);
+  let peerInvalidationCalls = 0;
+  delegate.updateMany = async (args) => {
+    if (args.where?.id === selected.id) {
+      return { count: 0 };
+    }
+    peerInvalidationCalls += 1;
+    return originalUpdateMany(args);
+  };
+
+  const result = await approvePasswordRecovery(db.prisma, {
+    requestId: selected.id,
+    adminUserId: 'admin-1',
+    adminEmail: 'super@flowbusiness.ao',
+    secret: TEST_SECRET,
+    now,
+  });
+
+  assert.deepEqual(result, { error: 'CONFLICT' });
+  assert.equal(peerInvalidationCalls, 0);
+  assert.equal(db.recoveries.get(competing.id)?.status, 'PENDING');
+});
+
+test('Pedidos concorrentes para a mesma conta respeitam o cooldown de forma serializada', async () => {
+  const db = createInMemoryPrisma();
+  const user: FakeUser = {
+    id: randomUUID(),
+    name: 'Utilizador Concorrente',
+    email: 'concorrente@flowmenu.test',
+    phone: null,
+    passwordHash: await hashPassword('Inicial123!'),
+    authProvider: 'LOCAL',
+    globalRole: 'USER',
+    isActive: true,
+    sessionsRevokedAt: null,
+  };
+  db.users.set(user.id, user);
+
+  const now = new Date('2026-12-30T00:00:00.000Z');
+  const results = await Promise.all(
+    Array.from({ length: 12 }, () =>
+      requestPasswordRecovery(db.prisma, { email: user.email, now }),
+    ),
+  );
+
+  assert.equal(results.filter((result) => result.created).length, 1);
+  assert.equal(results.filter((result) => result.throttled).length, 11);
+  assert.equal(db.recoveries.size, 1);
+});
+
+test('Tentativas inválidas concorrentes incrementam atomicamente e param no limite', async () => {
+  const db = createInMemoryPrisma();
+  const user: FakeUser = {
+    id: randomUUID(),
+    name: 'Utilizador Tentativas',
+    email: 'tentativas@flowmenu.test',
+    phone: null,
+    passwordHash: await hashPassword('Inicial123!'),
+    authProvider: 'LOCAL',
+    globalRole: 'USER',
+    isActive: true,
+    sessionsRevokedAt: null,
+  };
+  db.users.set(user.id, user);
+
+  const now = new Date('2026-12-30T00:00:00.000Z');
+  const request = await requestPasswordRecovery(db.prisma, { email: user.email, now });
+  assert.equal(request.created, true);
+  const row = [...db.recoveries.values()][0];
+  const approved = await approvePasswordRecovery(db.prisma, {
+    requestId: row.id,
+    adminUserId: 'admin-1',
+    adminEmail: 'super@flowbusiness.ao',
+    secret: TEST_SECRET,
+    now,
+  });
+  assert.ok('ok' in approved);
+
+  const wrongCode = approved.recoveryCode === '00000000' ? '99999999' : '00000000';
+  await Promise.all(
+    Array.from({ length: 12 }, () =>
+      completePasswordRecovery(db.prisma, {
+        email: user.email,
+        code: wrongCode,
+        password: 'NovaPassword123!',
+        secret: TEST_SECRET,
+        now: new Date(now.getTime() + 30_000),
+      }),
+    ),
+  );
+
+  assert.equal(row.attemptsCount, 5);
+  assert.equal(row.status, 'INVALIDATED');
+  assert.equal(row.tokenHash, null);
+  assert.equal(
+    db.auditLogs.filter((item) => item.action === 'PASSWORD_RECOVERY_INVALID_CODE').length,
+    5,
+  );
+});
+
+test('Falhas de auditoria revertem pedido, aprovação e redefinição de palavra-passe', async () => {
+  const db = createInMemoryPrisma();
+  const user: FakeUser = {
+    id: randomUUID(),
+    name: 'Utilizador Auditoria',
+    email: 'auditoria-transacoes@flowmenu.test',
+    phone: null,
+    passwordHash: await hashPassword('Inicial123!'),
+    authProvider: 'LOCAL',
+    globalRole: 'USER',
+    isActive: true,
+    sessionsRevokedAt: null,
+  };
+  db.users.set(user.id, user);
+
+  const now = new Date('2026-12-30T00:00:00.000Z');
+  const request = await requestPasswordRecovery(db.prisma, { email: user.email, now });
+  assert.equal(request.created, true);
+  const row = [...db.recoveries.values()][0];
+  assert.equal(db.auditLogs.length, 1);
+
+  db.setAuditFailure(true);
+  await assert.rejects(
+    () =>
+      approvePasswordRecovery(db.prisma, {
+        requestId: row.id,
+        adminUserId: 'admin-1',
+        adminEmail: 'super@flowbusiness.ao',
+        secret: TEST_SECRET,
+        now,
+      }),
+    /simulated audit insert failure/,
+  );
+  assert.equal(db.recoveries.get(row.id)?.status, 'PENDING');
+  assert.equal(db.recoveries.get(row.id)?.tokenHash, null);
+  assert.equal(db.recoveries.get(row.id)?.reviewedAt, null);
+  assert.equal(db.auditLogs.length, 1);
+
+  db.setAuditFailure(false);
+  const approval = await approvePasswordRecovery(db.prisma, {
+    requestId: row.id,
+    adminUserId: 'admin-1',
+    adminEmail: 'super@flowbusiness.ao',
+    secret: TEST_SECRET,
+    now,
+  });
+  assert.ok('ok' in approval);
+
+  const approvedHash = db.recoveries.get(row.id)!.tokenHash;
+  const previousPasswordHash = db.users.get(user.id)!.passwordHash;
+  const sessionA = randomUUID();
+  const sessionB = randomUUID();
+  db.sessions.set(sessionA, { id: sessionA, userId: user.id, revokedAt: null });
+  db.sessions.set(sessionB, { id: sessionB, userId: user.id, revokedAt: null });
+
+  db.setAuditFailure(true);
+  await assert.rejects(
+    () =>
+      completePasswordRecovery(db.prisma, {
+        email: user.email,
+        code: approval.recoveryCode,
+        password: 'NovaPassword123!',
+        secret: TEST_SECRET,
+        now: new Date(now.getTime() + 30_000),
+      }),
+    /simulated audit insert failure/,
+  );
+
+  assert.equal(db.recoveries.get(row.id)?.status, 'APPROVED');
+  assert.equal(db.recoveries.get(row.id)?.tokenHash, approvedHash);
+  assert.equal(db.recoveries.get(row.id)?.usedAt, null);
+  assert.equal(db.users.get(user.id)?.passwordHash, previousPasswordHash);
+  assert.equal(db.users.get(user.id)?.sessionsRevokedAt, null);
+  assert.equal(db.sessions.get(sessionA)?.revokedAt, null);
+  assert.equal(db.sessions.get(sessionB)?.revokedAt, null);
+  assert.equal(
+    db.auditLogs.filter((item) => item.action === 'PASSWORD_RESET_COMPLETED').length,
+    0,
+  );
 });
