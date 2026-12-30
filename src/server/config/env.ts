@@ -229,12 +229,16 @@ export function parseServerEnv(rawEnv: Record<string, string | undefined>): Serv
   const googleAuthConfigured = Boolean(googleClientId);
 
   const explicitDemoFlag = (rawEnv.ENABLE_DEMO_ACCOUNTS ?? '').trim().toLowerCase();
+  // Production is an unconditional deny: a misconfigured or stale env var must
+  // never enable demo logins (and their seed routine) against the live database.
   const demoAccountsEnabled =
-    explicitDemoFlag === 'true'
-      ? true
-      : explicitDemoFlag === 'false'
-        ? false
-        : nodeEnv !== 'production' || vercelEnv === 'preview';
+    vercelEnv === 'production'
+      ? false
+      : explicitDemoFlag === 'true'
+        ? true
+        : explicitDemoFlag === 'false'
+          ? false
+          : nodeEnv !== 'production' || vercelEnv === 'preview';
 
   const explicitDevOrigins = (rawEnv.ALLOW_DEV_ORIGINS ?? '').trim().toLowerCase();
   const allowDevOrigins =
