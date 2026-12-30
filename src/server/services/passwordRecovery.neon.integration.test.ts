@@ -243,6 +243,59 @@ test('Neon real: pedido PENDING expirado não pode ser aprovado', async (t) => {
   );
 });
 
+test('Neon real: concurrent approvals for different requests of one account are serialized', async (t) => {
+  if (!(await requireStaging(t))) return;
+  const prisma = getPrismaClient();
+  const admin = await getAdmin(prisma);
+  const user = await createTargetUser(prisma, 'distinct-approval-race');
+  const first = await createPendingRequest(prisma, user.email);
+  const second = await prisma.passwordResetToken.create({
+    data: {
+      userId: user.id,
+      tokenHash: null,
+      purpose: 'PASSWORD_RECOVERY',
+      status: 'PENDING',
+      attemptsCount: 0,
+      maxAttempts: 5,
+      requestIpHash: null,
+      createdAt: new Date(Date.now() + 1),
+      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    },
+  });
+
+  const outcomes = await Promise.all([
+    approvePasswordRecovery(prisma, {
+      requestId: first.id,
+      adminUserId: admin.id,
+      adminEmail: admin.email,
+      secret: TEST_RECOVERY_SECRET,
+    }),
+    approvePasswordRecovery(prisma, {
+      requestId: second.id,
+      adminUserId: admin.id,
+      adminEmail: admin.email,
+      secret: TEST_RECOVERY_SECRET,
+    }),
+  ]);
+
+  assert.equal(outcomes.filter((item) => 'ok' in item).length, 1);
+  assert.equal(
+    outcomes.filter(
+      (item) => 'error' in item && (item.error === 'INVALID_STATUS' || item.error === 'CONFLICT'),
+    ).length,
+    1,
+  );
+
+  const stored = await prisma.passwordResetToken.findMany({
+    where: { userId: user.id, purpose: 'PASSWORD_RECOVERY' },
+    orderBy: { createdAt: 'asc' },
+  });
+  assert.equal(stored.length, 2);
+  assert.equal(stored.filter((item) => item.status === 'APPROVED').length, 1);
+  assert.equal(stored.filter((item) => item.status === 'INVALIDATED').length, 1);
+  assert.equal(stored.filter((item) => item.tokenHash !== null).length, 1);
+});
+
 test('Neon real: tentativas de código inválido concorrentes incrementam atomicamente até ao limite', async (t) => {
   if (!(await requireStaging(t))) return;
   const prisma = getPrismaClient();

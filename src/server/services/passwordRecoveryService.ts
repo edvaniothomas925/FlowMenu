@@ -217,7 +217,7 @@ export async function approvePasswordRecovery(
   const expiresAt = new Date(now.getTime() + RECOVERY_CODE_TTL_MS);
 
   const txResult = await prisma.$transaction(async (tx) => {
-    const record = await tx.passwordResetToken.findUnique({
+    let record = await tx.passwordResetToken.findUnique({
       where: { id: input.requestId },
       select: {
         id: true,
@@ -238,6 +238,44 @@ export async function approvePasswordRecovery(
 
     if (!record) {
       return { error: 'NOT_FOUND' as const };
+    }
+
+    const observedStatus = record.status;
+
+    // Serialize all approvals and successful redemptions for this account
+    // before taking any recovery-row locks. This gives multi-row updates one
+    // consistent lock order and prevents cross-request deadlocks.
+    await tx.$queryRawUnsafe(
+      'WITH lock_acquired AS MATERIALIZED (SELECT pg_advisory_xact_lock(hashtextextended($1, 0))) SELECT 1::integer AS locked FROM lock_acquired',
+      'flowmenu:password-recovery:' + record.userId,
+    );
+
+    // The row may have been approved/invalidated while this transaction
+    // waited for the account lock, so all decisions must use a fresh read.
+    record = await tx.passwordResetToken.findUnique({
+      where: { id: input.requestId },
+      select: {
+        id: true,
+        userId: true,
+        status: true,
+        purpose: true,
+        usedAt: true,
+        expiresAt: true,
+        user: {
+          select: {
+            id: true,
+            email: true,
+            isActive: true,
+          },
+        },
+      },
+    });
+
+    if (!record) {
+      return { error: 'NOT_FOUND' as const };
+    }
+    if (record.status !== observedStatus) {
+      return { error: 'CONFLICT' as const };
     }
     if (!record.user.isActive) {
       return { error: 'USER_INACTIVE' as const };
@@ -354,7 +392,7 @@ export async function approvePasswordRecovery(
       userId: record.userId,
       email: record.user.email,
     };
-  });
+  }, { maxWait: 15_000, timeout: 30_000 });
 
   if ('error' in txResult && txResult.error !== undefined) {
     return { error: txResult.error };
@@ -673,6 +711,13 @@ export async function completePasswordRecovery(
   const passwordHash = await hashPassword(input.password);
 
   const txOutcome = await prisma.$transaction(async (tx) => {
+    // Share the per-account lock with admin approvals before claiming this
+    // request and invalidating peers; this prevents cross-row lock cycles.
+    await tx.$queryRawUnsafe(
+      'WITH lock_acquired AS MATERIALIZED (SELECT pg_advisory_xact_lock(hashtextextended($1, 0))) SELECT 1::integer AS locked FROM lock_acquired',
+      'flowmenu:password-recovery:' + user.id,
+    );
+
     const claimed = await tx.passwordResetToken.updateMany({
       where: {
         id: tokenRecord.id,
@@ -735,7 +780,7 @@ export async function completePasswordRecovery(
     });
 
     return { ok: true as const };
-  });
+  }, { maxWait: 15_000, timeout: 30_000 });
 
   if ('error' in txOutcome && txOutcome.error !== undefined) {
     return { error: txOutcome.error };

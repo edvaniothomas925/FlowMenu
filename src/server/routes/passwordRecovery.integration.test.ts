@@ -824,7 +824,13 @@ test('Aprovações concorrentes do mesmo pedido permitem apenas um vencedor', as
   ]);
 
   assert.equal(approvals.filter((result) => 'ok' in result).length, 1);
-  assert.equal(approvals.filter((result) => 'error' in result && result.error === 'CONFLICT').length, 1);
+  assert.equal(
+    approvals.filter(
+      (result) =>
+        'error' in result && (result.error === 'CONFLICT' || result.error === 'INVALID_STATUS'),
+    ).length,
+    1,
+  );
   assert.equal(db.recoveries.get(selected.id)?.status, 'APPROVED');
   // The winning approval is expected to invalidate other open requests.
   assert.equal(db.recoveries.get(competing.id)?.status, 'INVALIDATED');
