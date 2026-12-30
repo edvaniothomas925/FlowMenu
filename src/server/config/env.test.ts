@@ -215,12 +215,28 @@ test('getJwtSecret enforces >= 32 char secret in production and disables demo ac
   });
   assert.equal(prodEnv.demoAccountsEnabled, false);
 
+  // An explicit true must never override the production deny.
+  const forcedProdDemo = parseServerEnv({
+    NODE_ENV: 'production',
+    VERCEL_ENV: 'production',
+    ENABLE_DEMO_ACCOUNTS: 'true',
+  });
+  assert.equal(forcedProdDemo.demoAccountsEnabled, false);
+
   const previewEnv = parseServerEnv({
     NODE_ENV: 'production',
     VERCEL_ENV: 'preview',
+    ENABLE_DEMO_ACCOUNTS: 'true',
   });
   assert.equal(previewEnv.demoAccountsEnabled, true);
   assert.equal(previewEnv.allowDevOrigins, false);
+
+  const disabledPreviewEnv = parseServerEnv({
+    NODE_ENV: 'production',
+    VERCEL_ENV: 'preview',
+    ENABLE_DEMO_ACCOUNTS: 'false',
+  });
+  assert.equal(disabledPreviewEnv.demoAccountsEnabled, false);
 });
 
 test('parseServerEnv and resolveAllowedOrigins ignore ephemeral VERCEL_URL/VERCEL_BRANCH_URL in Preview when fixed Staging APP_URL is configured', () => {
