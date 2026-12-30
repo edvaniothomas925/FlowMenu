@@ -1,5 +1,5 @@
 import type { PlanTier, PrismaClient } from '../../generated/prisma/client.ts';
-import { DEMO_ACCOUNT_EMAILS } from '../../shared/demoAccounts.ts';
+import { DEMO_ACCOUNT_EMAILS, DEMO_RESTAURANT_ACCOUNTS } from '../../shared/demoAccounts.ts';
 import { ensureAuthSchemaOnce } from './authSchemaSync.ts';
 import { ensureCustomerExperienceSchemaOnce } from './customerSchemaSync.ts';
 import { hashPassword } from '../security/password.ts';
@@ -32,6 +32,15 @@ export const DEMO_CUSTOMER_ACCOUNT = {
 } as const;
 
 let demoSeedPromise: Promise<void> | null = null;
+
+export function shouldRunDemoSeed(existingRestaurantSlugs: readonly string[]): boolean {
+  const demoSlugs = new Set(
+    DEMO_RESTAURANT_ACCOUNTS.map((account) => account.publicMenuSlug).filter(
+      (slug): slug is string => slug !== null,
+    ),
+  );
+  return !existingRestaurantSlugs.some((slug) => demoSlugs.has(slug));
+}
 
 function addDays(base: Date, days: number): Date {
   return new Date(base.getTime() + days * 24 * 60 * 60 * 1000);
@@ -86,6 +95,25 @@ export async function attachAdminAndEnsureActiveDemoPlan(
 async function runDemoPlanSeed(prisma: PrismaClient): Promise<void> {
   await ensureAuthSchemaOnce(prisma);
   await ensureCustomerExperienceSchemaOnce(prisma);
+
+  // The entire demo dataset is one isolated fixture. If any well-known demo
+  // restaurant slug is already present, do not seed anything else: the row may
+  // belong to a real business or be a partially migrated fixture.
+  const demoRestaurantSlugs = DEMO_RESTAURANT_ACCOUNTS.map(
+    (account) => account.publicMenuSlug,
+  ).filter((slug): slug is string => slug !== null);
+  const existingDemoRestaurants = await prisma.restaurant.findMany({
+    where: { slug: { in: demoRestaurantSlugs } },
+    select: { slug: true },
+  });
+  const existingSlugs = existingDemoRestaurants.map((restaurant) => restaurant.slug);
+  if (!shouldRunDemoSeed(existingSlugs)) {
+    logServerWarn(
+      'demo_seed_existing_restaurant_skipped',
+      new Error(`Skipped demo fixture seeding; existing demo slugs: ${existingSlugs.join(', ')}`),
+    );
+    return;
+  }
 
   const existingUsers = await prisma.user.findMany({
     where: {
