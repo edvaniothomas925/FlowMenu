@@ -293,20 +293,8 @@ export async function approvePasswordRecovery(
       secret: input.secret,
     });
 
-    // Invalida quaisquer outros pedidos/códigos abertos da mesma conta antes de emitir o novo.
-    await tx.passwordResetToken.updateMany({
-      where: {
-        userId: record.userId,
-        id: { not: record.id },
-        status: { in: ['PENDING', 'APPROVED'] },
-        usedAt: null,
-      },
-      data: {
-        status: 'INVALIDATED',
-        tokenHash: null,
-      },
-    });
-
+    // Claim the selected request first. If another admin already changed it,
+    // return without invalidating any other pending/approved request.
     const updated = await tx.passwordResetToken.updateMany({
       where: {
         id: record.id,
@@ -330,6 +318,21 @@ export async function approvePasswordRecovery(
     if (updated.count === 0) {
       return { error: 'CONFLICT' as const };
     }
+
+    // Only the admin who successfully claimed this request may invalidate
+    // other open recovery requests for the same account.
+    await tx.passwordResetToken.updateMany({
+      where: {
+        userId: record.userId,
+        id: { not: record.id },
+        status: { in: ['PENDING', 'APPROVED'] },
+        usedAt: null,
+      },
+      data: {
+        status: 'INVALIDATED',
+        tokenHash: null,
+      },
+    });
 
     await recordAuditLogStrict(tx, {
       actorUserId: input.adminUserId,
