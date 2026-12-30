@@ -70,7 +70,7 @@ export async function requestPasswordRecovery(
   // advisory lock prevents concurrent requests from bypassing the 60s/3h limits.
   const outcome = await prisma.$transaction(async (tx) => {
     await tx.$queryRawUnsafe(
-      'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+      'WITH lock_acquired AS MATERIALIZED (SELECT pg_advisory_xact_lock(hashtextextended($1, 0))) SELECT 1::integer AS locked FROM lock_acquired',
       'flowmenu:password-recovery:' + user.id,
     );
 
@@ -123,7 +123,7 @@ export async function requestPasswordRecovery(
     });
 
     return { created: true, throttled: false };
-  });
+  }, { maxWait: 15_000, timeout: 30_000 });
 
   return {
     requested: true,
@@ -663,7 +663,7 @@ export async function completePasswordRecovery(
           invalidated: exhausted,
         },
       });
-    });
+    }, { maxWait: 15_000, timeout: 30_000 });
     return { error: 'INVALID_CODE' };
   }
 
