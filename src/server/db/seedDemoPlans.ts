@@ -45,7 +45,7 @@ function minutesAgo(base: Date, mins: number): Date {
   return new Date(base.getTime() - mins * 60 * 1000);
 }
 
-async function attachAdminAndEnsureActiveDemoPlan(
+export async function attachAdminAndEnsureActiveDemoPlan(
   prisma: PrismaClient,
   params: {
     restaurantSlug: string;
@@ -62,117 +62,25 @@ async function attachAdminAndEnsureActiveDemoPlan(
 ): Promise<boolean> {
   const existingRestaurant = await prisma.restaurant.findUnique({
     where: { slug: params.restaurantSlug },
-    select: {
-      id: true,
-      status: true,
-      subscriptions: {
-        orderBy: { createdAt: 'desc' },
-        take: 1,
-        select: {
-          id: true,
-          plan: true,
-          status: true,
-          setupFeeKz: true,
-          monthlyFeeKz: true,
-          expiresAt: true,
-        },
-      },
-    },
-  });
-
-  if (!existingRestaurant) {
-    return false;
-  }
-
-  let user = await prisma.user.findUnique({
-    where: { email: params.adminEmail },
     select: { id: true },
   });
 
-  if (!user) {
-    const passwordHash = await hashPassword(params.adminPassword);
-    user = await prisma.user.create({
-      data: {
-        name: params.adminName,
-        email: params.adminEmail,
-        phone: params.adminPhone,
-        passwordHash,
-        authProvider: 'LOCAL',
-        onboardingCompleted: true,
-        globalRole: 'USER',
-        isActive: true,
-      },
-      select: { id: true },
-    });
+  // A demo seed may only create a restaurant that does not already exist.
+  // Never attach a demo administrator, activate it, or rewrite its subscription.
+  // Returning true reserves the slug and prevents the caller from attempting
+  // a duplicate create; the demo login will remain unavailable unless the
+  // pre-existing record is already a dedicated demo account.
+  if (existingRestaurant) {
+    logServerWarn(
+      'demo_seed_existing_restaurant_skipped',
+      new Error(`Skipped existing restaurant slug: ${params.restaurantSlug}`),
+    );
+    return true;
   }
 
-  await prisma.membership.upsert({
-    where: {
-      userId_restaurantId: {
-        userId: user.id,
-        restaurantId: existingRestaurant.id,
-      },
-    },
-    update: {
-      role: 'RESTAURANT_ADMIN',
-      canManageOrders: true,
-      canManageAvailability: true,
-    },
-    create: {
-      userId: user.id,
-      restaurantId: existingRestaurant.id,
-      role: 'RESTAURANT_ADMIN',
-      canManageOrders: true,
-      canManageAvailability: true,
-    },
-  });
+  return false;
 
-  if (existingRestaurant.status !== 'ACTIVE') {
-    await prisma.restaurant.update({
-      where: { id: existingRestaurant.id },
-      data: { status: 'ACTIVE' },
-    });
-  }
 
-  const latestSub = existingRestaurant.subscriptions[0];
-  const needsFreshDemoSub =
-    !latestSub ||
-    latestSub.plan !== params.plan ||
-    latestSub.status !== 'ACTIVE' ||
-    Number(latestSub.setupFeeKz) !== Number(params.setupFeeKz) ||
-    Number(latestSub.monthlyFeeKz) !== Number(params.monthlyFeeKz) ||
-    (latestSub.expiresAt !== null && latestSub.expiresAt.getTime() < params.now.getTime());
-
-  if (needsFreshDemoSub) {
-    if (latestSub) {
-      await prisma.subscription.update({
-        where: { id: latestSub.id },
-        data: {
-          plan: params.plan,
-          status: 'ACTIVE',
-          setupFeeKz: params.setupFeeKz,
-          monthlyFeeKz: params.monthlyFeeKz,
-          expiresAt: params.expiresAt,
-        },
-      });
-    } else {
-      await prisma.subscription.create({
-        data: {
-          restaurantId: existingRestaurant.id,
-          plan: params.plan,
-          status: 'ACTIVE',
-          billingCycle: 'MONTHLY',
-          setupFeeKz: params.setupFeeKz,
-          monthlyFeeKz: params.monthlyFeeKz,
-          startsAt: params.now,
-          expiresAt: params.expiresAt,
-          notes: `Conta demo Plano ${params.plan} (FlowMenu).`,
-        },
-      });
-    }
-  }
-
-  return true;
 }
 
 async function runDemoPlanSeed(prisma: PrismaClient): Promise<void> {
