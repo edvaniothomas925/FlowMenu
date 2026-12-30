@@ -731,7 +731,12 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
                 canManageOrders: true,
                 canManageAvailability: true,
                 restaurant: {
-                  select: { slug: true },
+                  select: {
+                    id: true,
+                    name: true,
+                    slug: true,
+                    status: true,
+                  },
                 },
               },
             },
