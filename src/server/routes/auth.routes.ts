@@ -54,7 +54,7 @@ import {
   requestPasswordRecovery,
 } from '../services/passwordRecoveryService.ts';
 import { NEUTRAL_RECOVERY_REQUEST_MESSAGE } from '../security/passwordRecovery.ts';
-import { DEMO_ACCOUNT_EMAILS } from '../../shared/demoAccounts.ts';
+import { DEMO_ACCOUNT_EMAILS, matchesDemoAccountMembership } from '../../shared/demoAccounts.ts';
 import { FREE_TRIAL_DAYS, getCommercialPlanSpec } from '../../shared/health.ts';
 import {
   bootstrapSuperAdminSchema,
@@ -730,15 +730,17 @@ export function createAuthRouter(deps: AuthRouterDeps = {}): Router {
                 role: true,
                 canManageOrders: true,
                 canManageAvailability: true,
+                restaurant: {
+                  select: { slug: true },
+                },
               },
             },
           },
         });
 
-        const expectsRestaurant = parsed.data.accountKey !== 'CUSTOMER';
-        const hasMatchingRole = expectsRestaurant
-          ? Boolean(user && user.memberships.length > 0)
-          : Boolean(user && user.memberships.length === 0);
+        const hasMatchingRole = Boolean(
+          user && matchesDemoAccountMembership(parsed.data.accountKey, user.memberships),
+        );
 
         if (!user || !user.isActive || user.globalRole !== 'USER' || !hasMatchingRole) {
           res.status(403).json({
