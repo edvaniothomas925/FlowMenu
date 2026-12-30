@@ -74,3 +74,31 @@ export const DEMO_RESTAURANT_ACCOUNTS = DEMO_QUICK_ACCESS_ACCOUNTS.filter(
 export const DEMO_CUSTOMER_ACCOUNTS = DEMO_QUICK_ACCESS_ACCOUNTS.filter(
   (entry) => entry.category === 'CUSTOMER',
 );
+
+
+export interface DemoMembershipIdentity {
+  role: string;
+  restaurant?: { slug: string | null } | null;
+}
+
+/**
+ * A quick-access demo account must resolve to exactly its own seeded restaurant.
+ * Customer demos must not have restaurant memberships.
+ */
+export function matchesDemoAccountMembership(
+  accountKey: DemoAccountKey,
+  memberships: readonly DemoMembershipIdentity[],
+): boolean {
+  const account = DEMO_QUICK_ACCESS_ACCOUNTS.find((entry) => entry.accountKey === accountKey);
+  if (!account) return false;
+
+  if (account.category === 'CUSTOMER') {
+    return memberships.length === 0;
+  }
+
+  return (
+    memberships.length === 1 &&
+    memberships[0]?.role === 'RESTAURANT_ADMIN' &&
+    memberships[0]?.restaurant?.slug === account.publicMenuSlug
+  );
+}
