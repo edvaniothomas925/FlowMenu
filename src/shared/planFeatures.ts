@@ -23,6 +23,7 @@ export type PlanFeatureKey =
 export interface PlanEntitlements {
   plan: PlanTierId;
   maxTeamMembers: number | null;
+  maxRestaurants: number;
   productImages: boolean;
   brandImages: boolean;
   themeBasicColors: boolean;
@@ -166,6 +167,7 @@ export const PLAN_ENTITLEMENTS_MAP: Record<PlanTierId, PlanEntitlements> = {
   START: {
     plan: 'START',
     maxTeamMembers: 1,
+    maxRestaurants: 1,
     productImages: false,
     brandImages: false,
     themeBasicColors: false,
@@ -187,6 +189,7 @@ export const PLAN_ENTITLEMENTS_MAP: Record<PlanTierId, PlanEntitlements> = {
   PRO: {
     plan: 'PRO',
     maxTeamMembers: 3,
+    maxRestaurants: 3,
     productImages: true,
     brandImages: true,
     themeBasicColors: true,
@@ -208,6 +211,7 @@ export const PLAN_ENTITLEMENTS_MAP: Record<PlanTierId, PlanEntitlements> = {
   PREMIUM: {
     plan: 'PREMIUM',
     maxTeamMembers: null,
+    maxRestaurants: 10,
     productImages: true,
     brandImages: true,
     themeBasicColors: true,

@@ -29,8 +29,11 @@ import {
   UtensilsCrossed,
   XCircle,
 } from 'lucide-react';
+import { OfflineAccessCard } from '../components/OfflineAccessCard.tsx';
+import { OfflineSessionBanner } from '../components/OfflineSessionBanner.tsx';
 import { PWAInstallButton } from '../components/PWAInstallButton.tsx';
 import { LazyQrScannerModal } from '../components/LazyQrScannerModal.tsx';
+import { Modal } from '../components/Modal.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import {
   ApiError,
@@ -48,6 +51,7 @@ import {
   postCreateCustomerAddress,
   postCreateOrderReview,
 } from '../services/api.ts';
+import { prewarmOfflineImages } from '../services/offlineMediaCache.ts';
 import {
   CUSTOMER_PAYMENT_LABELS,
   canCustomerCancelOrder,
@@ -127,11 +131,15 @@ export function CustomerOrdersPage() {
     token,
     user,
     isAuthenticated,
+    isOfflineSession,
+    offlineSnapshot,
     initializingSession,
     notifications,
     unreadNotificationsCount,
     markNotificationsRead,
     refreshNotifications,
+    updateOfflineSnapshot,
+    updateAccessToken,
     refreshMe,
     logout,
   } = useAuth();
@@ -160,6 +168,7 @@ export function CustomerOrdersPage() {
   const [profileName, setProfileName] = useState('');
   const [profilePhone, setProfilePhone] = useState('');
   const [profilePin, setProfilePin] = useState('');
+  const [profileCurrentCredential, setProfileCurrentCredential] = useState('');
   const [defaultFulfillment, setDefaultFulfillment] = useState<FulfillmentType>('ENTREGA');
   const [defaultPaymentMethod, setDefaultPaymentMethod] = useState<string>('');
   const [defaultOrderNotes, setDefaultOrderNotes] = useState('');
@@ -197,13 +206,20 @@ export function CustomerOrdersPage() {
     setProfile(p);
     setProfileName(p.name);
     setProfilePhone(p.phone ?? '');
+    setProfileCurrentCredential('');
     setDefaultFulfillment(p.defaultFulfillment ?? 'ENTREGA');
     setDefaultPaymentMethod(p.defaultPaymentMethod ?? '');
     setDefaultOrderNotes(p.defaultOrderNotes ?? '');
   }, []);
 
   const loadWorkspace = useCallback(async () => {
-    if (!token) return;
+    if (!token) {
+      if (isOfflineSession && offlineSnapshot?.customerOrders) {
+        setOrders(offlineSnapshot.customerOrders);
+      }
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -222,12 +238,19 @@ export function CustomerOrdersPage() {
         hydrateProfileFields(profileRes.profile);
         setAddresses(profileRes.addresses);
       }
+      const logoUrls = ordersRes.orders
+        .map((o) => optimizeImageUrl(o.restaurant?.logoUrl, { width: 128 }))
+        .filter((u): u is string => Boolean(u));
+      if (logoUrls.length > 0) {
+        void prewarmOfflineImages(logoUrls);
+      }
+      void updateOfflineSnapshot({ customerOrders: ordersRes.orders });
     } catch (err: unknown) {
       setError(err instanceof ApiError ? err.message : 'Erro ao carregar o seu espaço de cliente.');
     } finally {
       setLoading(false);
     }
-  }, [token, hydrateProfileFields]);
+  }, [token, isOfflineSession, offlineSnapshot, hydrateProfileFields, updateOfflineSnapshot]);
 
   useEffect(() => {
     void loadWorkspace();
@@ -402,6 +425,9 @@ export function CustomerOrdersPage() {
       name: profileName,
       phone: profilePhone.trim() || null,
       pin: profilePin.trim() || '',
+      ...(profile?.hasPin && profilePin.trim() && profileCurrentCredential.trim()
+        ? { currentCredential: profileCurrentCredential.trim() }
+        : {}),
       defaultFulfillment,
       defaultPaymentMethod: defaultPaymentMethod
         ? (defaultPaymentMethod as CustomerPreferredPaymentMethod)
@@ -414,20 +440,38 @@ export function CustomerOrdersPage() {
       return;
     }
 
+    if (profile?.hasPin && parsed.data.pin && !profileCurrentCredential.trim()) {
+      setProfileError('Introduza o PIN actual ou a palavra-passe para alterar o PIN.');
+      return;
+    }
+
     setProfileSaving(true);
     try {
       const res = await patchCustomerProfile(token, {
         name: parsed.data.name,
         phone: parsed.data.phone ?? null,
-        ...(parsed.data.pin ? { pin: parsed.data.pin } : {}),
+        ...(parsed.data.pin
+          ? {
+              pin: parsed.data.pin,
+              ...(profileCurrentCredential.trim()
+                ? { currentCredential: profileCurrentCredential.trim() }
+                : {}),
+            }
+          : {}),
         defaultFulfillment: parsed.data.defaultFulfillment,
         defaultPaymentMethod: parsed.data.defaultPaymentMethod ?? null,
         defaultOrderNotes: parsed.data.defaultOrderNotes ?? null,
       });
+      if (res.token) {
+        updateAccessToken(res.token);
+      }
       hydrateProfileFields(res.profile);
       setProfilePin('');
+      setProfileCurrentCredential('');
       setProfileFeedback('Preferências e dados guardados na sua conta.');
-      void refreshMe();
+      if (!res.token) {
+        void refreshMe();
+      }
     } catch (err: unknown) {
       setProfileError(err instanceof ApiError ? err.message : 'Erro ao guardar o perfil.');
     } finally {
@@ -614,6 +658,8 @@ export function CustomerOrdersPage() {
       </header>
 
       <main className="max-w-5xl mx-auto px-4 sm:px-6 py-7 space-y-6">
+        <OfflineSessionBanner />
+
         {/* Welcome + Quick Actions */}
         <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
@@ -892,7 +938,7 @@ export function CustomerOrdersPage() {
           <button
             type="button"
             onClick={() => setActiveTab('active')}
-            className={`min-h-[42px] px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+            className={`min-h-[44px] px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
               activeTab === 'active'
                 ? 'bg-white text-[#0B3B2B]'
                 : 'text-[#475850] hover:text-[#0F1F18]'
@@ -910,7 +956,7 @@ export function CustomerOrdersPage() {
           <button
             type="button"
             onClick={() => setActiveTab('history')}
-            className={`min-h-[42px] px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+            className={`min-h-[44px] px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
               activeTab === 'history'
                 ? 'bg-white text-[#0B3B2B]'
                 : 'text-[#475850] hover:text-[#0F1F18]'
@@ -923,7 +969,7 @@ export function CustomerOrdersPage() {
           <button
             type="button"
             onClick={() => setActiveTab('loyalty')}
-            className={`min-h-[42px] px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+            className={`min-h-[44px] px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
               activeTab === 'loyalty'
                 ? 'bg-white text-[#0B3B2B]'
                 : 'text-[#475850] hover:text-[#0F1F18]'
@@ -939,7 +985,7 @@ export function CustomerOrdersPage() {
           <button
             type="button"
             onClick={() => setActiveTab('profile')}
-            className={`min-h-[42px] px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+            className={`min-h-[44px] px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
               activeTab === 'profile'
                 ? 'bg-white text-[#0B3B2B]'
                 : 'text-[#475850] hover:text-[#0F1F18]'
@@ -988,7 +1034,7 @@ export function CustomerOrdersPage() {
                     </button>
                   ) : (
                     <Link
-                      to="/"
+                      to="/explorar"
                       className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-[#0B3B2B] bg-[#F4F6F5] border border-[#DDE4E0] rounded-lg"
                     >
                       <span>Explorar Cardápios</span>
@@ -1748,6 +1794,26 @@ export function CustomerOrdersPage() {
                   />
                 </div>
 
+                {profile?.hasPin && profilePin.trim().length > 0 && (
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="customer-current-credential"
+                      className="block text-xs font-semibold text-[#2A3B33]"
+                    >
+                      PIN actual ou palavra-passe *
+                    </label>
+                    <input
+                      id="customer-current-credential"
+                      type="password"
+                      required
+                      value={profileCurrentCredential}
+                      onChange={(e) => setProfileCurrentCredential(e.target.value)}
+                      placeholder="Confirme a sua credencial actual"
+                      className="w-full px-3 py-2 text-sm border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
+                    />
+                  </div>
+                )}
+
                 <div className="space-y-1">
                   <label
                     htmlFor="prof-fulfillment"
@@ -1806,12 +1872,21 @@ export function CustomerOrdersPage() {
 
                 <button
                   type="submit"
-                  disabled={profileSaving}
+                  disabled={profileSaving || isOfflineSession}
                   className="w-full min-h-[42px] px-4 py-2 text-xs font-bold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-xl cursor-pointer disabled:opacity-60"
                 >
                   {profileSaving ? 'A guardar...' : 'Guardar Preferências'}
                 </button>
               </form>
+
+              <div className="pt-2 border-t border-[#EEF2F0]">
+                <OfflineAccessCard
+                  compact
+                  snapshotProvider={() => ({
+                    customerOrders: orders,
+                  })}
+                />
+              </div>
             </section>
 
             {/* Saved Address Book */}
@@ -1841,26 +1916,49 @@ export function CustomerOrdersPage() {
                 )}
               </div>
 
-              {addressFormOpen && (
-                <form
-                  onSubmit={(e) => void handleSaveAddress(e)}
-                  className="bg-[#F8FAF9] border border-[#DDE4E0] rounded-xl p-4 space-y-3"
-                >
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-bold text-[#0F1F18]">
-                      {addressForm.editingId ? 'Editar Morada' : 'Adicionar Nova Morada'}
-                    </h3>
+              <Modal
+                open={addressFormOpen}
+                onClose={() => {
+                  setAddressFormOpen(false);
+                  setAddressForm(EMPTY_ADDRESS_FORM);
+                }}
+                title={addressForm.editingId ? 'Editar Morada' : 'Adicionar Nova Morada'}
+                subtitle="Guarde moradas e localização GPS para entregas mais rápidas."
+                size="md"
+                backdropClassName="bg-black/55"
+                closeLabel="Fechar formulário de morada"
+                closeDisabled={addressSaving}
+                closeOnBackdrop={!addressSaving}
+                closeOnEscape={!addressSaving}
+                footer={
+                  <div className="flex items-center justify-end gap-2">
                     <button
                       type="button"
+                      disabled={addressSaving}
                       onClick={() => {
                         setAddressFormOpen(false);
                         setAddressForm(EMPTY_ADDRESS_FORM);
                       }}
-                      className="text-xs font-semibold text-[#556960] hover:text-[#0F1F18] cursor-pointer"
+                      className="px-4 py-2 text-xs font-semibold text-[#2A3B33] bg-[#F4F6F5] hover:bg-[#E7ECEA] rounded-lg cursor-pointer disabled:opacity-60"
                     >
-                      Fechar
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      form="customer-address-form"
+                      disabled={addressSaving}
+                      className="px-4 py-2 text-xs font-bold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-lg cursor-pointer disabled:opacity-60"
+                    >
+                      {addressSaving ? 'A guardar...' : 'Guardar Morada'}
                     </button>
                   </div>
+                }
+              >
+                <form
+                  id="customer-address-form"
+                  onSubmit={(e) => void handleSaveAddress(e)}
+                  className="space-y-4"
+                >
 
                   {addressError && (
                     <p
@@ -1972,27 +2070,8 @@ export function CustomerOrdersPage() {
                     <p className="text-[11px] text-[#B45309]">{addressGpsError}</p>
                   )}
 
-                  <div className="flex items-center gap-2 pt-1">
-                    <button
-                      type="submit"
-                      disabled={addressSaving}
-                      className="px-4 py-2 text-xs font-bold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-lg cursor-pointer disabled:opacity-60"
-                    >
-                      {addressSaving ? 'A guardar...' : 'Guardar Morada'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAddressFormOpen(false);
-                        setAddressForm(EMPTY_ADDRESS_FORM);
-                      }}
-                      className="px-3 py-2 text-xs font-semibold text-[#556960] hover:text-[#0F1F18] cursor-pointer"
-                    >
-                      Cancelar
-                    </button>
-                  </div>
                 </form>
-              )}
+              </Modal>
 
               {addresses.length === 0 ? (
                 <div className="py-6 text-center space-y-2">

@@ -5,6 +5,7 @@ import {
   buildSessionCookieHeader,
   generateRefreshToken,
   hashSessionToken,
+  isAllowedCorsOrigin,
   isAllowedSessionOrigin,
   parseCookieHeader,
   SESSION_COOKIE_NAME,
@@ -65,7 +66,7 @@ test('shouldUseCrossSiteSecureCookie handles HTTPS, Vercel, AI Studio iframes, a
   );
 });
 
-test('isAllowedSessionOrigin allows configured, localhost, run.app, and vercel.app origins while rejecting foreign sites', () => {
+test('isAllowedSessionOrigin allows configured, localhost, and run.app origins while rejecting foreign sites and unconfigured vercel.app hosts', () => {
   assert.equal(
     isAllowedSessionOrigin({
       originOrReferer: 'https://flowmenu-ao.vercel.app/entrar',
@@ -76,9 +77,84 @@ test('isAllowedSessionOrigin allows configured, localhost, run.app, and vercel.a
   );
   assert.equal(
     isAllowedSessionOrigin({
+      originOrReferer: 'https://ais-dev-demo.europe-west2.run.app/entrar',
+      requestOrigin: 'https://flowmenu-ao.vercel.app',
+      allowedOrigins: ['https://flowmenu-ao.vercel.app'],
+    }),
+    true,
+  );
+  assert.equal(
+    isAllowedSessionOrigin({
+      originOrReferer: 'https://evil-attacker.run.app/entrar',
+      requestOrigin: 'https://flowmenu-ao.vercel.app',
+      allowedOrigins: ['https://flowmenu-ao.vercel.app'],
+    }),
+    false,
+  );
+  assert.equal(
+    isAllowedSessionOrigin({
+      originOrReferer: 'https://attacker-123.a.run.app',
+      requestOrigin: 'https://flowmenu-ao.vercel.app',
+      allowedOrigins: ['https://flowmenu-ao.vercel.app'],
+    }),
+    false,
+  );
+  assert.equal(
+    isAllowedSessionOrigin({
+      originOrReferer: 'https://evil-attacker.vercel.app',
+      requestOrigin: 'https://flowmenu-ao.vercel.app',
+      allowedOrigins: ['https://flowmenu-ao.vercel.app'],
+    }),
+    false,
+  );
+  assert.equal(
+    isAllowedSessionOrigin({
       originOrReferer: 'https://evil-attacker.example.com',
       requestOrigin: 'https://flowmenu-ao.vercel.app',
       allowedOrigins: ['https://flowmenu-ao.vercel.app'],
+    }),
+    false,
+  );
+});
+
+test('isAllowedCorsOrigin enforces strict dev/preview origin patterns even when allowDevOrigins is true', () => {
+  assert.equal(
+    isAllowedCorsOrigin({
+      origin: undefined,
+      allowedOrigins: ['https://flowmenu.ao'],
+      allowDevOrigins: true,
+    }),
+    true,
+  );
+  assert.equal(
+    isAllowedCorsOrigin({
+      origin: 'http://localhost:3000',
+      allowedOrigins: ['https://flowmenu.ao'],
+      allowDevOrigins: true,
+    }),
+    true,
+  );
+  assert.equal(
+    isAllowedCorsOrigin({
+      origin: 'https://ais-pre-flowmenu.europe-west2.run.app',
+      allowedOrigins: ['https://flowmenu.ao'],
+      allowDevOrigins: true,
+    }),
+    true,
+  );
+  assert.equal(
+    isAllowedCorsOrigin({
+      origin: 'https://evil-cors-site.example.com',
+      allowedOrigins: ['https://flowmenu.ao'],
+      allowDevOrigins: true,
+    }),
+    false,
+  );
+  assert.equal(
+    isAllowedCorsOrigin({
+      origin: 'https://evil-attacker.run.app',
+      allowedOrigins: ['https://flowmenu.ao'],
+      allowDevOrigins: true,
     }),
     false,
   );

@@ -38,6 +38,23 @@ export const safeOptionalUrlSchema = z
   .nullable()
   .optional();
 
+const SAFE_LOCAL_DEMO_MEDIA_REGEX = /^\/demo\/[a-z0-9-]+\.(?:jpg|jpeg|png|webp)$/i;
+
+export function isSafeMediaUrl(value: string): boolean {
+  return SAFE_LOCAL_DEMO_MEDIA_REGEX.test(value) || isSafeHttpUrl(value);
+}
+
+export const safeOptionalMediaUrlSchema = z
+  .string()
+  .trim()
+  .max(500, 'O endereço da imagem é demasiado longo.')
+  .refine(
+    (val) => val === '' || isSafeMediaUrl(val),
+    'URL de imagem inválido. Utilize https://, http:// ou caminho /demo/.',
+  )
+  .nullable()
+  .optional();
+
 export const safeProofOrUrlSchema = z
   .string()
   .trim()
@@ -108,6 +125,13 @@ export const loginSchema = z.object({
   rememberMe: z.boolean().optional(),
 });
 
+export const demoAccountKeySchema = z.enum(['START', 'PRO', 'PREMIUM', 'CUSTOMER']);
+
+export const demoLoginSchema = z.object({
+  accountKey: demoAccountKeySchema,
+  rememberMe: z.boolean().optional(),
+});
+
 export const googleIdTokenVerifySchema = z.object({
   idToken: z.string().trim().min(20, 'Token Google inválido.').max(8192),
   state: z.string().trim().min(10, 'Estado de autenticação inválido.').max(2048),
@@ -146,6 +170,7 @@ export const customerProfileUpdateSchema = z.object({
   name: z.string().trim().min(2, 'O nome deve ter pelo menos 2 caracteres.').max(120),
   phone: z.string().trim().max(30, 'O telefone é demasiado longo.').nullable().optional(),
   pin: pinSchema.optional().or(z.literal('')),
+  currentCredential: z.string().trim().min(1).max(128).optional().or(z.literal('')),
   defaultFulfillment: z.enum(['MESA', 'RETIRADA', 'ENTREGA']).default('ENTREGA'),
   defaultPaymentMethod: z
     .enum(['MULTICAIXA_EXPRESS', 'TPA', 'TRANSFERENCIA', 'NUMERARIO'])
@@ -157,6 +182,48 @@ export const customerProfileUpdateSchema = z.object({
     .max(240, 'A nota padrão não pode exceder 240 caracteres.')
     .nullable()
     .optional(),
+});
+
+export const forgotPasswordSchema = z.object({
+  email: emailSchema,
+});
+
+export const resetPasswordSchema = z.object({
+  email: emailSchema,
+  code: z
+    .string()
+    .trim()
+    .transform((value) => value.replace(/\s+/g, ''))
+    .refine((value) => /^\d{8}$/.test(value), 'Introduza o código numérico de 8 dígitos.'),
+  password: passwordSchema,
+});
+
+export const approvePasswordRecoverySchema = z.object({
+  identityConfirmed: z.literal(true, {
+    message: 'Confirme primeiro a validação da identidade do titular da conta.',
+  }),
+});
+
+export const rejectPasswordRecoverySchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .max(240, 'O motivo da rejeição não pode exceder 240 caracteres.')
+    .optional(),
+});
+
+export const diagnosticLeadSchema = z.object({
+  businessType: z.string().trim().min(1, 'Seleccione o tipo de estabelecimento.').max(80),
+  orderChannel: z.string().trim().min(1, 'Seleccione o canal principal de pedidos.').max(80),
+  dailyOrdersBucket: z.string().trim().min(1, 'Seleccione o volume diário de pedidos.').max(60),
+  hasDigitalMenu: z.string().trim().min(1, 'Indique se já possui menu digital.').max(60),
+  painPoints: z.array(z.string().trim().min(1).max(80)).max(10).default([]),
+  recommendedPlan: z.enum(['START', 'PRO', 'PREMIUM']),
+  contactName: z.string().trim().max(120).nullable().optional(),
+  contactPhone: z.string().trim().max(40).nullable().optional(),
+  restaurantName: z.string().trim().max(120).nullable().optional(),
+  city: z.string().trim().max(80).nullable().optional(),
+  sourcePage: z.string().trim().max(120).nullable().optional(),
 });
 
 export const customerAddressSchema = z.object({
@@ -205,8 +272,8 @@ export const updateRestaurantSchema = z.object({
   name: z.string().trim().min(2, 'O nome deve ter pelo menos 2 caracteres.').max(120).optional(),
   slug: slugSchema.optional(),
   description: z.string().trim().max(500).nullable().optional(),
-  logoUrl: safeOptionalUrlSchema,
-  coverUrl: safeOptionalUrlSchema,
+  logoUrl: safeOptionalMediaUrlSchema,
+  coverUrl: safeOptionalMediaUrlSchema,
   whatsappNumber: z.string().trim().max(30).nullable().optional(),
   phone: z.string().trim().max(30).nullable().optional(),
   address: z.string().trim().max(240).nullable().optional(),
@@ -320,7 +387,7 @@ export const createProductSchema = z.object({
     .optional(),
   promoLabel: z.string().trim().max(40, 'Etiqueta promocional demasiado longa.').nullable().optional(),
   optionsJson: z.array(productOptionGroupSchema).max(12).nullable().optional(),
-  imageUrl: safeOptionalUrlSchema,
+  imageUrl: safeOptionalMediaUrlSchema,
   isAvailable: z.boolean().default(true),
   isFeatured: z.boolean().default(false),
   sortOrder: z.number().int().min(0).max(9999).default(0),
@@ -345,7 +412,7 @@ export const updateProductSchema = z.object({
     .optional(),
   promoLabel: z.string().trim().max(40, 'Etiqueta promocional demasiado longa.').nullable().optional(),
   optionsJson: z.array(productOptionGroupSchema).max(12).nullable().optional(),
-  imageUrl: safeOptionalUrlSchema,
+  imageUrl: safeOptionalMediaUrlSchema,
   isAvailable: z.boolean().optional(),
   isFeatured: z.boolean().optional(),
   sortOrder: z.number().int().min(0).max(9999).optional(),

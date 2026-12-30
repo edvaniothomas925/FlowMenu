@@ -10,13 +10,42 @@
   html {
     font-family: var(--font-sans);
     scroll-behavior: smooth;
+    -webkit-text-size-adjust: 100%;
   }
 
   h1, h2, h3, h4 {
     font-family: var(--font-display);
+  }
+
+  button,
+  a,
+  select,
+  summary,
+  [role='button'] {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
   }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
+
+.scrollbar-none {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+/* Prevent automatic browser zoom on mobile form focus (iOS Safari / mobile WebKit) */
+@media (max-width: 639px) {
+  input:not([type='checkbox']):not([type='radio']):not([type='range']),
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+

@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
   Bell,
   Check,
+  MessageCircle,
   QrCode,
   ShoppingBag,
   Sparkles,
@@ -13,10 +14,10 @@ import heroDiningImg from '../assets/images/hero_angola_dining_1795343852614.jpg
 import featureTableQrImg from '../assets/images/feature_table_qr_1795343852599.jpg';
 import featureKitchenTabletImg from '../assets/images/feature_kitchen_tablet_1795343852395.jpg';
 import { Navbar } from '../components/Navbar.tsx';
-import { PublicCatalogSection } from '../components/PublicCatalogSection.tsx';
-import { PWAInstallButton } from '../components/PWAInstallButton.tsx';
+import { ConversionExperience } from '../components/ConversionExperience.tsx';
 import { LazyQrScannerModal } from '../components/LazyQrScannerModal.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
+import { prewarmOfflineImages } from '../services/offlineMediaCache.ts';
 import {
   BILLING_CYCLES,
   COMMERCIAL_PLANS,
@@ -27,6 +28,10 @@ import {
 export function HomePage() {
   const { isAuthenticated, user } = useAuth();
   const [qrOpen, setQrOpen] = useState(false);
+
+  useEffect(() => {
+    void prewarmOfflineImages([heroDiningImg, featureTableQrImg, featureKitchenTabletImg]);
+  }, []);
 
   const isRestaurantOrAdmin = Boolean(
     user && (user.globalRole === 'SUPER_ADMIN' || user.memberships.length > 0),
@@ -45,37 +50,43 @@ export function HomePage() {
                 <span aria-hidden="true">·</span>
                 <span>Angola</span>
                 <span aria-hidden="true">·</span>
-                <span>Cardápios Digitais &amp; Pedidos</span>
+                <span>Para restaurantes, cafés, pastelarias e cantinas</span>
               </div>
 
               <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight leading-[1.08] [text-wrap:balance]">
-                O cardápio digital que transforma mesas e entregas em pedidos reais.
+                O cardápio do seu restaurante, sempre actualizado e pronto para partilhar.
               </h1>
 
               <p className="text-base sm:text-lg text-[#D1E3DC] leading-relaxed max-w-xl">
-                Leia o QR Code de qualquer mesa ou descubra restaurantes perto de si por bairro e GPS. Peça rapidamente sem registo ou acompanhe tudo com uma única conta de cliente.
+                Crie um menu digital com QR Code e link próprio. Apresente pratos e preços, actualize o cardápio em segundos e, no plano Pro, receba pedidos directamente no WhatsApp — sem comissão por pedido.
               </p>
 
               <div className="space-y-3 pt-1">
                 <div className="flex flex-wrap items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => setQrOpen(true)}
-                    className="inline-flex items-center gap-2 px-5 py-3 text-sm font-bold text-white bg-[#16A34A] hover:bg-[#15803D] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+                  <Link
+                    to="/entrar?modo=registar"
+                    className="inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-bold text-white bg-[#16A34A] hover:bg-[#15803D] rounded-xl transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
                   >
-                    <QrCode className="w-4 h-4" />
-                    <span>Ler / Carregar QR Code</span>
-                  </button>
+                    <span>Experimentar Pro por 14 dias</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </Link>
 
                   <a
-                    href="#cardapios"
-                    className="inline-flex items-center gap-2 px-5 py-3 text-sm font-bold text-[#0B3B2B] bg-white hover:bg-[#EFF3F1] rounded-xl transition-colors whitespace-nowrap shrink-0"
+                    href="https://wa.me/244962735965?text=Ol%C3%A1%21%20Gostaria%20de%20conhecer%20melhor%20o%20FlowMenu%20para%20o%20meu%20estabelecimento."
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 px-5 py-3 text-sm font-bold text-white bg-[#15803D] hover:bg-[#166534] rounded-xl transition-colors whitespace-nowrap shrink-0"
                   >
-                    <span>Explorar Cardápios</span>
-                    <ArrowRight className="w-4 h-4" />
+                    <MessageCircle className="w-4 h-4" />
+                    <span>Falar pelo WhatsApp</span>
                   </a>
 
-                  <PWAInstallButton variant="contrast" label="Instalar App" className="py-3" />
+                  <a
+                    href="#planos"
+                    className="inline-flex items-center gap-2 px-5 py-3 text-sm font-bold text-[#0B3B2B] bg-white hover:bg-[#EFF3F1] rounded-xl transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <span>Ver planos e preços</span>
+                  </a>
                 </div>
 
                 <p className="text-xs text-[#A9CEC0]">
@@ -85,35 +96,38 @@ export function HomePage() {
                       className="font-semibold text-white hover:underline underline-offset-4"
                     >
                       {isRestaurantOrAdmin
-                        ? 'Aceder ao Painel do Restaurante →'
-                        : 'Ver Os Meus Pedidos e Alertas →'}
+                        ? 'Já tem conta? Abrir painel →'
+                        : 'Já tem conta? Ver os meus pedidos →'}
                     </Link>
                   ) : (
                     <>
-                      Tem um restaurante ou cantina?{' '}
+                      Já tem conta?{' '}
                       <Link
-                        to="/entrar?modo=registar"
+                        to="/entrar"
                         className="font-semibold text-white hover:underline underline-offset-4"
                       >
-                        Registar estabelecimento →
+                        Entrar →
                       </Link>
                     </>
                   )}
+                  <span className="block mt-2 text-[#A9CEC0]">
+                    Sem comissão por pedido · Autogestão sem custo de implantação
+                  </span>
                 </p>
               </div>
 
               <div className="pt-5 border-t border-[#195440] grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
                 <div className="space-y-0.5">
-                  <p className="font-bold text-white">Preços em Kwanzas (Kz)</p>
-                  <p className="text-[#A9CEC0]">Sem comissões por cada pedido</p>
+                  <p className="font-bold text-white">A partir de 3 000 Kz/mês</p>
+                  <p className="text-[#A9CEC0]">Sem comissão por pedido</p>
                 </div>
                 <div className="space-y-0.5">
-                  <p className="font-bold text-white">QR Code &amp; Proximidade</p>
-                  <p className="text-[#A9CEC0]">Câmara, imagem ou busca por GPS</p>
+                  <p className="font-bold text-white">14 dias para testar o Pro</p>
+                  <p className="text-[#A9CEC0]">Experimente antes de escolher o plano</p>
                 </div>
                 <div className="space-y-0.5">
-                  <p className="font-bold text-white">Pedidos no WhatsApp</p>
-                  <p className="text-[#A9CEC0]">Com ou sem conta de cliente</p>
+                  <p className="font-bold text-white">Autogestão sem custo inicial</p>
+                  <p className="text-[#A9CEC0]">Implantação própria: 0 Kz</p>
                 </div>
               </div>
             </div>
@@ -144,8 +158,6 @@ export function HomePage() {
         </section>
 
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-12 sm:py-16 space-y-20">
-          <PublicCatalogSection onOpenQrScanner={() => setQrOpen(true)} />
-
           <section
             id="como-funciona"
             aria-labelledby="heading-how-it-works"
@@ -160,11 +172,11 @@ export function HomePage() {
                   id="heading-how-it-works"
                   className="text-2xl sm:text-3xl font-extrabold text-[#0F1F18] tracking-tight"
                 >
-                  Simples para quem pede, completo para o restaurante
+                  Do primeiro cardápio ao pedido, sem complicar
                 </h2>
               </div>
               <p className="text-sm text-[#475850] max-w-md">
-                Pensado para a realidade angolana: funciona com internet móvel, integra com WhatsApp e adapta-se ao ritmo da cozinha.
+                Comece com o essencial e acrescente ferramentas à medida que o seu estabelecimento cresce.
               </p>
             </div>
 
@@ -183,8 +195,7 @@ export function HomePage() {
                   </div>
                   <div className="p-6 sm:p-7 space-y-4">
                     <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#16A34A]">
-                      <QrCode className="w-4 h-4" />
-                      <span>Para Clientes</span>
+                      <QrCode className="w-4 h-4" />                      <span>Para Clientes</span>
                     </div>
                     <h3 className="text-xl font-extrabold text-[#0F1F18]">
                       Uma conta para vários restaurantes — ou pedido rápido sem registo
@@ -213,10 +224,16 @@ export function HomePage() {
                 </div>
 
                 <div className="px-6 sm:px-7 pb-6 flex flex-wrap gap-2.5">
+                  <Link
+                    to="/explorar"
+                    className="px-4 py-2.5 text-xs font-bold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-xl transition-colors"
+                  >
+                    Explorar Cardápios
+                  </Link>
                   <button
                     type="button"
                     onClick={() => setQrOpen(true)}
-                    className="px-4 py-2.5 text-xs font-bold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-xl cursor-pointer transition-colors"
+                    className="px-4 py-2.5 text-xs font-semibold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] border border-[#DDE4E0] rounded-xl cursor-pointer transition-colors"
                   >
                     Ler QR Code Agora
                   </button>
@@ -289,7 +306,11 @@ export function HomePage() {
               </article>
             </div>
           </section>
+        </div>
 
+        <ConversionExperience />
+
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-12 sm:py-16 space-y-20">
           <section
             id="planos"
             aria-labelledby="heading-plans"
@@ -304,11 +325,11 @@ export function HomePage() {
                   id="heading-plans"
                   className="text-2xl sm:text-3xl font-extrabold text-[#0F1F18] tracking-tight"
                 >
-                  Valores transparentes em Kwanzas, sem comissões por venda
+                  Escolha o plano certo para o seu estabelecimento
                 </h2>
               </div>
               <p className="text-sm text-[#475850] max-w-md">
-                Comece grátis em autogestão durante {FREE_TRIAL_DAYS} dias ou contrate a implantação chave-na-mão FlowBusiness.
+                Experimente o Pro durante {FREE_TRIAL_DAYS} dias. Depois, escolha entre autogestão ou configuração assistida pela FlowBusiness.
               </p>
             </div>
 
@@ -383,8 +404,7 @@ export function HomePage() {
                           {formatKz(plan.monthlyFeeKz)}
                           <span
                             className={`text-xs font-medium ml-1.5 ${
-                              isFeatured ? 'text-[#A9CEC0]' : 'text-[#556960]'
-                            }`}
+                              isFeatured ? 'text-[#A9CEC0]' : 'text-[#556960]'                            }`}
                           >
                             / mês
                           </span>
@@ -422,7 +442,7 @@ export function HomePage() {
                           : 'bg-[#F4F6F5] hover:bg-[#E7ECEA] text-[#0B3B2B] border border-[#DDE4E0]'
                       }`}
                     >
-                      Testar {FREE_TRIAL_DAYS} Dias Grátis
+                      Criar conta e escolher plano
                     </Link>
                   </article>
                 );
@@ -457,10 +477,10 @@ export function HomePage() {
                 FlowMenu por FlowBusiness
               </p>
               <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
-                Pronto para colocar o seu cardápio nas mãos dos clientes hoje?
+                Coloque o cardápio do seu estabelecimento online.
               </h2>
               <p className="text-sm text-[#D1E3DC]">
-                Crie a conta do restaurante gratuitamente para montar o cardápio e solicite a activação comercial quando estiver pronto para publicar.
+                Crie a sua conta, experimente o plano Pro durante {FREE_TRIAL_DAYS} dias e veja como o FlowMenu se adapta à sua operação.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3 shrink-0">
@@ -468,8 +488,17 @@ export function HomePage() {
                 to="/entrar?modo=registar"
                 className="px-5 py-3 text-sm font-bold text-white bg-[#16A34A] hover:bg-[#15803D] rounded-xl transition-colors whitespace-nowrap"
               >
-                Criar Cardápio Agora
+                Começar teste grátis
               </Link>
+              <a
+                href="https://wa.me/244962735965?text=Ol%C3%A1%21%20Quero%20uma%20demonstra%C3%A7%C3%A3o%20do%20FlowMenu%20e%20informa%C3%A7%C3%B5es%20sobre%20a%20configura%C3%A7%C3%A3o%20assistida."
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 px-5 py-3 text-sm font-bold text-white border border-[#4ADE80] hover:bg-[#104E3A] rounded-xl transition-colors whitespace-nowrap"
+              >
+                <MessageCircle className="w-4 h-4" />
+                Falar com a FlowBusiness
+              </a>
               <button
                 type="button"
                 onClick={() => setQrOpen(true)}
@@ -490,15 +519,18 @@ export function HomePage() {
             <span>Um produto FlowBusiness para restauração em Angola</span>
           </div>
           <nav aria-label="Links do rodapé" className="flex flex-wrap items-center gap-5 font-medium">
-            <a href="#cardapios" className="hover:text-[#0B3B2B]">
-              Cardápios
-            </a>
-            <a href="#como-funciona" className="hover:text-[#0B3B2B]">
+            <Link to="/explorar" className="hover:text-[#0B3B2B]">
+              Explorar Cardápios
+            </Link>
+            <Link to="/#como-funciona" className="hover:text-[#0B3B2B]">
               Como Funciona
-            </a>
-            <a href="#planos" className="hover:text-[#0B3B2B]">
+            </Link>
+            <Link to="/#diagnostico" className="hover:text-[#0B3B2B]">
+              Diagnóstico
+            </Link>
+            <Link to="/#planos" className="hover:text-[#0B3B2B]">
               Planos
-            </a>
+            </Link>
             <Link to="/entrar" className="text-[#0B3B2B] font-semibold hover:underline">
               Entrar
             </Link>

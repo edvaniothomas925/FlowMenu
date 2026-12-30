@@ -9,6 +9,7 @@ import {
   createRestaurantSchema,
   createSubscriptionSchema,
   isSafeHttpUrl,
+  isSafeMediaUrl,
   markNotificationsReadSchema,
   registerSchema,
   slugifyRestaurantName,
@@ -22,10 +23,13 @@ test('slugifyRestaurantName normalizes Portuguese accents and spaces', () => {
   assert.equal(slugifyRestaurantName('  Café Pão & Açúcar  '), 'cafe-pao-acucar');
 });
 
-test('isSafeHttpUrl blocks javascript and data URIs', () => {
+test('isSafeHttpUrl and isSafeMediaUrl block unsafe URIs and path traversal', () => {
   assert.equal(isSafeHttpUrl('https://res.cloudinary.com/demo/image/upload/sample.jpg'), true);
   assert.equal(isSafeHttpUrl('javascript:alert(1)'), false);
   assert.equal(isSafeHttpUrl('data:text/html,<script>alert(1)</script>'), false);
+  assert.equal(isSafeMediaUrl('/demo/mufete-cacusso.jpg'), true);
+  assert.equal(isSafeMediaUrl('/demo/../etc/passwd.jpg'), false);
+  assert.equal(isSafeMediaUrl('//evil.example.com/x.jpg'), false);
 });
 
 test('registerSchema enforces password length and valid email', () => {
@@ -420,3 +424,151 @@ test('verifyPinSchema validates 4 to 6 numeric digits strictly', async () => {
   assert.equal(verifyPinSchema.safeParse({ pin: '1234567' }).success, false);
   assert.equal(verifyPinSchema.safeParse({ pin: '12ab' }).success, false);
 });
+
+test('demoLoginSchema and demoAccounts catalog strictly accept START/PRO/PREMIUM/CUSTOMER only', async () => {
+  const { demoLoginSchema } = await import('./validation.ts');
+  const {
+    DEMO_ACCOUNT_KEYS,
+    DEMO_CUSTOMER_ACCOUNTS,
+    DEMO_QUICK_ACCESS_ACCOUNTS,
+    DEMO_RESTAURANT_ACCOUNTS,
+  } = await import('./demoAccounts.ts');
+
+  for (const key of DEMO_ACCOUNT_KEYS) {
+    assert.equal(demoLoginSchema.safeParse({ accountKey: key, rememberMe: true }).success, true);
+  }
+  assert.equal(demoLoginSchema.safeParse({ accountKey: 'SUPER_ADMIN' }).success, false);
+  assert.equal(demoLoginSchema.safeParse({ accountKey: '' }).success, false);
+
+  assert.equal(DEMO_RESTAURANT_ACCOUNTS.length, 3);
+  assert.deepEqual(
+    DEMO_RESTAURANT_ACCOUNTS.map((item) => item.accountKey),
+    ['START', 'PRO', 'PREMIUM'],
+  );
+  assert.deepEqual(
+    DEMO_RESTAURANT_ACCOUNTS.map((item) => item.priceLabel.replace(/\u00a0/g, ' ')),
+    ['3 000 Kz/mês', '5 000 Kz/mês', '10 000 Kz/mês'],
+  );
+  assert.equal(DEMO_CUSTOMER_ACCOUNTS.length, 1);
+  assert.equal(DEMO_CUSTOMER_ACCOUNTS[0]?.accountKey, 'CUSTOMER');
+  assert.equal(DEMO_QUICK_ACCESS_ACCOUNTS.length, 4);
+});
+
+test('forgotPasswordSchema, resetPasswordSchema, diagnosticLeadSchema, and optionsJson caps validate bounds', async () => {
+  const {
+    createProductSchema,
+    customerProfileUpdateSchema,
+    diagnosticLeadSchema,
+    forgotPasswordSchema,
+    resetPasswordSchema,
+  } = await import('./validation.ts');
+
+  assert.equal(forgotPasswordSchema.safeParse({ email: 'USER@FLOWMENU.AO' }).success, true);
+  assert.equal(forgotPasswordSchema.safeParse({ email: 'invalido' }).success, false);
+
+  const {
+    approvePasswordRecoverySchema,
+    rejectPasswordRecoverySchema,
+  } = await import('./validation.ts');
+
+  assert.equal(
+    resetPasswordSchema.safeParse({
+      email: 'USER@FLOWMENU.AO',
+      code: '1234 5678',
+      password: 'NovaPassword123',
+    }).success,
+    true,
+  );
+  assert.equal(
+    resetPasswordSchema.safeParse({
+      email: 'USER@FLOWMENU.AO',
+      code: '1234',
+      password: 'NovaPassword123',
+    }).success,
+    false,
+  );
+  assert.equal(
+    resetPasswordSchema.safeParse({
+      email: 'USER@FLOWMENU.AO',
+      code: '1234567a',
+      password: 'NovaPassword123',
+    }).success,
+    false,
+  );
+  assert.equal(
+    resetPasswordSchema.safeParse({
+      email: 'invalido',
+      code: '12345678',
+      password: 'NovaPassword123',
+    }).success,
+    false,
+  );
+  assert.equal(
+    resetPasswordSchema.safeParse({
+      email: 'user@flowmenu.ao',
+      code: '12345678',
+      password: '123',
+    }).success,
+    false,
+  );
+  assert.equal(approvePasswordRecoverySchema.safeParse({ identityConfirmed: true }).success, true);
+  assert.equal(approvePasswordRecoverySchema.safeParse({ identityConfirmed: false }).success, false);
+  assert.equal(rejectPasswordRecoverySchema.safeParse({ reason: 'Identidade não validada' }).success, true);
+  assert.equal(rejectPasswordRecoverySchema.safeParse({ reason: 'x'.repeat(241) }).success, false);
+
+  assert.equal(
+    customerProfileUpdateSchema.safeParse({
+      name: 'Maria João',
+      pin: '5678',
+      currentCredential: '1234',
+      defaultFulfillment: 'ENTREGA',
+    }).success,
+    true,
+  );
+
+  assert.equal(
+    diagnosticLeadSchema.safeParse({
+      businessType: 'Restaurante',
+      orderChannel: 'WhatsApp',
+      dailyOrdersBucket: '31 a 60',
+      hasDigitalMenu: 'Menu físico',
+      painPoints: ['pedidos', 'respostas'],
+      recommendedPlan: 'PRO',
+      contactName: 'Carlos',
+      contactPhone: '+244 923 000 000',
+    }).success,
+    true,
+  );
+  assert.equal(
+    diagnosticLeadSchema.safeParse({
+      businessType: 'Restaurante',
+      orderChannel: 'WhatsApp',
+      dailyOrdersBucket: '31 a 60',
+      hasDigitalMenu: 'Menu físico',
+      painPoints: ['pedidos'],
+      recommendedPlan: 'ENTERPRISE',
+    }).success,
+    false,
+  );
+
+  const validUuid = '11111111-1111-4111-8111-111111111111';
+  const tooManyGroups = Array.from({ length: 13 }, (_, idx) => ({
+    id: `grp-${idx}`,
+    name: `Grupo ${idx}`,
+    required: false,
+    maxSelect: 1,
+    choices: [{ id: `ch-${idx}`, name: 'Normal', priceDeltaKz: 0 }],
+  }));
+  assert.equal(
+    createProductSchema.safeParse({
+      restaurantId: validUuid,
+      categoryId: validUuid,
+      name: 'Prato Teste',
+      priceKz: 3000,
+      optionsJson: tooManyGroups,
+    }).success,
+    false,
+  );
+});
+
+

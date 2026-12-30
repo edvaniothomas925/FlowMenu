@@ -1,6 +1,9 @@
 import type { BillingCycleId, PlanTierId, SubscriptionStatusId } from '../shared/health.ts';
 import type { PlanEntitlements } from '../shared/planFeatures.ts';
+import type { AccountRestaurantQuotaSummary } from '../shared/restaurantQuota.ts';
 import type { SubscriptionEvaluationResult } from '../shared/subscription.ts';
+
+export type { AccountRestaurantQuotaSummary };
 
 export type GlobalRole = 'USER' | 'SUPER_ADMIN';
 export type RestaurantRole = 'RESTAURANT_ADMIN' | 'STAFF';
@@ -44,6 +47,7 @@ export interface BootstrapStatusResponse {
   hasSuperAdmin: boolean;
   canBootstrapSuperAdmin: boolean;
   googleAuthEnabled?: boolean;
+  demoAccountsEnabled?: boolean;
   schemaPending?: boolean;
 }
 

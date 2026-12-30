@@ -6,8 +6,10 @@ import {
   buildGoogleAuthorizationUrl,
   createSignedGoogleOAuthState,
   isAllowedOpenerOrigin,
+  isTrustedGoogleOrigin,
   renderGoogleFragmentBridgeHtml,
   resolveGoogleRedirectUri,
+  resolveStrictGoogleOAuthContext,
   verifyGoogleOAuthState,
   verifySignedGoogleJwtWithJwk,
 } from './googleOAuth.ts';
@@ -47,8 +49,32 @@ test('resolveGoogleRedirectUri prefers HTTPS requestOrigin when APP_URL is local
       appUrlEnv: 'http://localhost:3000',
       fallbackAppUrl: 'http://localhost:3000',
       requestOrigin: 'https://ais-dev-123.europe-west2.run.app',
+      allowDevOrigins: true,
     }),
     'https://ais-dev-123.europe-west2.run.app/api/auth/google/callback',
+  );
+
+  // Explicit GOOGLE_OAUTH_REDIRECT_URI overrides requestOrigin even in Staging/Preview
+  assert.equal(
+    resolveGoogleRedirectUri({
+      explicitRedirectUri: 'https://staging.flowmenu.ao/api/auth/google/callback/',
+      appUrlEnv: 'https://staging.flowmenu.ao',
+      fallbackAppUrl: 'https://staging.flowmenu.ao',
+      requestOrigin: 'https://flowmenu-git-feature-xyz.vercel.app',
+      allowDevOrigins: false,
+    }),
+    'https://staging.flowmenu.ao/api/auth/google/callback',
+  );
+
+  // Without explicitRedirectUri and with allowDevOrigins=false, dynamic requestOrigin is ignored
+  assert.equal(
+    resolveGoogleRedirectUri({
+      appUrlEnv: '',
+      fallbackAppUrl: 'https://staging.flowmenu.ao',
+      requestOrigin: 'https://flowmenu-git-feature-xyz.vercel.app',
+      allowDevOrigins: false,
+    }),
+    'https://staging.flowmenu.ao/api/auth/google/callback',
   );
 });
 
@@ -71,7 +97,7 @@ test('createSignedGoogleOAuthState and verifyGoogleOAuthState validate HMAC, non
   assert.equal(verifyGoogleOAuthState(`${state}tampered`, secret, 1_700_000_100), null);
 });
 
-test('isAllowedOpenerOrigin accepts AI Studio / Vercel / localhost and rejects untrusted origins', () => {
+test('isAllowedOpenerOrigin accepts AI Studio / configured / localhost origins and rejects untrusted and foreign vercel.app origins', () => {
   assert.equal(
     isAllowedOpenerOrigin({
       candidateOrigin: 'https://ais-dev-demo.europe-west2.run.app',
@@ -79,6 +105,42 @@ test('isAllowedOpenerOrigin accepts AI Studio / Vercel / localhost and rejects u
       allowedOrigins: ['http://localhost:3000'],
     }),
     'https://ais-dev-demo.europe-west2.run.app',
+  );
+
+  assert.equal(
+    isAllowedOpenerOrigin({
+      candidateOrigin: 'https://ais-pre-app.europe-west1.run.app',
+      requestOrigin: 'http://localhost:3000',
+      allowedOrigins: ['http://localhost:3000'],
+    }),
+    'https://ais-pre-app.europe-west1.run.app',
+  );
+
+  assert.equal(
+    isAllowedOpenerOrigin({
+      candidateOrigin: 'https://evil-attacker.run.app',
+      requestOrigin: 'https://flowmenu.vercel.app',
+      allowedOrigins: ['https://flowmenu.vercel.app'],
+    }),
+    'https://flowmenu.vercel.app',
+  );
+
+  assert.equal(
+    isAllowedOpenerOrigin({
+      candidateOrigin: 'https://attacker-123.a.run.app',
+      requestOrigin: 'https://flowmenu.vercel.app',
+      allowedOrigins: ['https://flowmenu.vercel.app'],
+    }),
+    'https://flowmenu.vercel.app',
+  );
+
+  assert.equal(
+    isAllowedOpenerOrigin({
+      candidateOrigin: 'https://evil-app.vercel.app',
+      requestOrigin: 'https://flowmenu.vercel.app',
+      allowedOrigins: ['https://flowmenu.vercel.app'],
+    }),
+    'https://flowmenu.vercel.app',
   );
 
   assert.equal(
@@ -185,4 +247,57 @@ test('renderGoogleFragmentBridgeHtml uses per-response CSP nonce and clears hash
   assert.match(cspHeader, /script-src 'nonce-[A-Za-z0-9+/=]+'/);
   assert.ok(html.includes('FLOWMENU_GOOGLE_ID_TOKEN'));
   assert.ok(html.includes('history.replaceState'));
+  assert.ok(!html.includes(".endsWith('.run.app')"));
+  assert.ok(html.includes('ais-(?:dev|pre)-'));
+  assert.ok(html.includes('isAuthorizedOrigin'));
+  assert.ok(html.includes('targetOrigin && window.opener'));
 });
+
+test('resolveStrictGoogleOAuthContext enforces exact fixed Staging origin match and rejects unknown preview origins', () => {
+  const allowed = ['https://staging.flowmenu.ao'];
+  const redirectUri = 'https://staging.flowmenu.ao/api/auth/google/callback';
+
+  // Valid request from fixed Staging domain
+  const validCtx = resolveStrictGoogleOAuthContext({
+    candidateOrigin: 'https://staging.flowmenu.ao',
+    requestOrigin: 'https://staging.flowmenu.ao',
+    redirectUri,
+    allowedOrigins: allowed,
+    allowDevOrigins: false,
+  });
+  assert.deepEqual(validCtx, {
+    openerOrigin: 'https://staging.flowmenu.ao',
+    redirectOrigin: 'https://staging.flowmenu.ao',
+  });
+
+  // Unknown dynamic Vercel Preview origin is rejected (fail-closed -> null)
+  const previewRejected = resolveStrictGoogleOAuthContext({
+    candidateOrigin: 'https://flowmenu-git-feat-abc.vercel.app',
+    requestOrigin: 'https://staging.flowmenu.ao',
+    redirectUri,
+    allowedOrigins: allowed,
+    allowDevOrigins: false,
+  });
+  assert.equal(previewRejected, null);
+
+  // Even an allowed secondary origin that differs from redirectUri origin is rejected in non-dev mode
+  const mismatchRejected = resolveStrictGoogleOAuthContext({
+    candidateOrigin: 'https://other.flowmenu.ao',
+    requestOrigin: 'https://other.flowmenu.ao',
+    redirectUri,
+    allowedOrigins: ['https://staging.flowmenu.ao', 'https://other.flowmenu.ao'],
+    allowDevOrigins: false,
+  });
+  assert.equal(mismatchRejected, null);
+
+  // isTrustedGoogleOrigin rejects AI Studio preview URLs when allowDevOrigins=false
+  assert.equal(
+    isTrustedGoogleOrigin('https://ais-pre-demo.europe-west2.run.app', allowed, false),
+    null,
+  );
+  assert.equal(
+    isTrustedGoogleOrigin('https://ais-pre-demo.europe-west2.run.app', allowed, true),
+    'https://ais-pre-demo.europe-west2.run.app',
+  );
+});
+

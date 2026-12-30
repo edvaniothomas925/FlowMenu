@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { Printer, X } from 'lucide-react';
+import { Printer } from 'lucide-react';
 import { formatKz } from '../../shared/health.ts';
 import { FULFILLMENT_LABELS } from '../../shared/order.ts';
 import type { OrderRecord } from '../../types/menu.ts';
+import { Modal } from '../Modal.tsx';
 
 interface ThermalReceiptPrintProps {
   order: OrderRecord | null;
@@ -102,32 +103,19 @@ export function ThermalReceiptPrint({
 
   return (
     <>
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="thermal-receipt-title"
-        className="print:hidden fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4"
-      >
-        <div className="w-full max-w-md bg-white border border-[#DDE4E0] rounded-2xl shadow-xl overflow-hidden flex flex-col max-h-[90dvh]">
-          <div className="px-5 py-3.5 border-b border-[#E9EEEC] flex items-center justify-between gap-3 bg-[#F8FAF9]">
-            <div>
-              <h3 id="thermal-receipt-title" className="text-sm font-bold text-[#0F1F18]">
-                Talão Térmico · Pedido #{order.orderNumber}
-              </h3>
-              <p className="text-[11px] text-[#556960]">
-                Formato optimizado para impressoras térmicas 80mm e 58mm.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Fechar pré-visualização do talão"
-              className="p-1.5 rounded-lg text-[#556960] hover:bg-[#E7ECEA] cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
+      <Modal
+        open={Boolean(order)}
+        onClose={onClose}
+        title={`Talão Térmico · Pedido #${order.orderNumber}`}
+        subtitle="Formato optimizado para impressoras térmicas 80mm e 58mm."
+        size="sm"
+        containerClassName="print:hidden"
+        backdropClassName="bg-black/55"
+        headerClassName="py-3.5 bg-[#F8FAF9] border-[#E9EEEC]"
+        bodyClassName="p-5 bg-[#F4F6F5]"
+        footerClassName="py-3.5 bg-white border-[#E9EEEC]"
+        closeLabel="Fechar pré-visualização do talão"
+        subHeader={
           <div className="px-5 py-2.5 border-b border-[#EEF2F0] flex items-center justify-between gap-2 bg-white">
             <span className="text-xs font-semibold text-[#475850]">Largura do rolo:</span>
             <div className="inline-flex items-center gap-1 p-0.5 bg-[#E7ECEA] rounded-lg">
@@ -147,10 +135,9 @@ export function ThermalReceiptPrint({
               ))}
             </div>
           </div>
-
-          <div className="flex-1 overflow-y-auto p-5 bg-[#F4F6F5]">{receiptBody}</div>
-
-          <div className="px-5 py-3.5 border-t border-[#E9EEEC] flex items-center justify-end gap-2.5 bg-white">
+        }
+        footer={
+          <div className="flex items-center justify-end gap-2.5">
             <button
               type="button"
               onClick={onClose}
@@ -167,8 +154,10 @@ export function ThermalReceiptPrint({
               <span>Imprimir Agora</span>
             </button>
           </div>
-        </div>
-      </div>
+        }
+      >
+        {receiptBody}
+      </Modal>
 
       <div className="hidden print:block">{receiptBody}</div>
     </>

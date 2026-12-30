@@ -1,5 +1,5 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import type { PrismaClient } from '@prisma/client';
+import type { PrismaClient } from '../../generated/prisma/client.ts';
 
 export type GlobalRoleValue = 'USER' | 'SUPER_ADMIN';
 
@@ -158,6 +158,9 @@ export async function revokeTokenPersisted(
   try {
     await insertRow();
   } catch {
+    if (process.env.NODE_ENV === 'production') {
+      return;
+    }
     try {
       await prisma.$executeRawUnsafe(`
         CREATE TABLE IF NOT EXISTS "revoked_tokens" (
@@ -203,4 +206,70 @@ export async function isTokenRevokedPersisted(
   } catch {
     return false;
   }
+}
+
+export async function consumeOneTimeNoncePersisted(
+  key: string,
+  expSeconds: number,
+  prisma?: PrismaClient,
+  nowSeconds = Math.floor(Date.now() / 1000),
+): Promise<boolean> {
+  if (!key || expSeconds <= nowSeconds) {
+    return false;
+  }
+
+  if (isTokenRevoked(key, nowSeconds)) {
+    return false;
+  }
+
+  if (!prisma) {
+    revokeTokenId(key, expSeconds);
+    return true;
+  }
+
+  const expiresAt = new Date(expSeconds * 1000);
+  const tryAtomicConsume = async (): Promise<boolean> => {
+    await prisma.$executeRaw`
+      DELETE FROM "revoked_tokens" WHERE "expires_at" <= CURRENT_TIMESTAMP
+    `;
+    const inserted = await prisma.$queryRaw<Array<{ jti: string }>>`
+      INSERT INTO "revoked_tokens" ("jti", "expires_at")
+      VALUES (${key}, ${expiresAt})
+      ON CONFLICT ("jti") DO NOTHING
+      RETURNING "jti"
+    `;
+    return inserted.length > 0;
+  };
+
+  let firstUse: boolean;
+  try {
+    firstUse = await tryAtomicConsume();
+  } catch {
+    if (process.env.NODE_ENV !== 'production') {
+      try {
+        await prisma.$executeRawUnsafe(`
+          CREATE TABLE IF NOT EXISTS "revoked_tokens" (
+            "jti" TEXT NOT NULL,
+            "expires_at" TIMESTAMP(3) NOT NULL,
+            "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            CONSTRAINT "revoked_tokens_pkey" PRIMARY KEY ("jti")
+          )
+        `);
+        firstUse = await tryAtomicConsume();
+      } catch {
+        if (isTokenRevoked(key, nowSeconds)) {
+          return false;
+        }
+        revokeTokenId(key, expSeconds);
+        return true;
+      }
+    } else {
+      return false;
+    }
+  }
+
+  if (firstUse) {
+    revokeTokenId(key, expSeconds);
+  }
+  return firstUse;
 }

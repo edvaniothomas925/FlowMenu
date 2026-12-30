@@ -6,6 +6,7 @@ export interface DatabaseProbe {
   latencyMs: number | null;
   schemaReady: boolean;
   tableCount: number;
+  expectedTableCount?: number;
   message: string;
 }
 
@@ -61,7 +62,7 @@ export const COMMERCIAL_PLANS: readonly CommercialPlanSpec[] = [
     monthlyFeeKz: 3000,
     features: [
       'Cardápio digital público consultivo',
-      'App instalável (PWA) e funcionamento offline',
+      'App instalável (PWA) e consulta offline de cardápios já carregados',
       'Categorias e produtos ilimitados',
       'QR Code geral e filtro por localização',
       '1 administrador do estabelecimento',
@@ -108,7 +109,7 @@ export function evaluateSystemStatus(probe: DatabaseProbe): {
     return {
       overallReady: false,
       headline: 'API Express activa; base de dados PostgreSQL por configurar',
-      nextAction: 'Defina DATABASE_URL e DIRECT_URL (Neon PostgreSQL) nas variáveis de ambiente e execute npm run db:push.',
+      nextAction: 'Defina DATABASE_URL e DIRECT_URL (Neon PostgreSQL) nas variáveis de ambiente e execute npm run db:migrate.',
     };
   }
 
@@ -124,7 +125,7 @@ export function evaluateSystemStatus(probe: DatabaseProbe): {
     return {
       overallReady: false,
       headline: 'PostgreSQL ligado; tabelas Prisma ainda não aplicadas',
-      nextAction: 'Execute npm run db:push para criar os 12 modelos do FlowMenu na base de dados.',
+      nextAction: `Execute npm run db:migrate para aplicar os ${probe.expectedTableCount ?? 28} modelos do FlowMenu na base de dados.`,
     };
   }
 

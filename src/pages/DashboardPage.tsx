@@ -6,31 +6,51 @@ import {
   Building2,
   CheckCheck,
   CreditCard,
-  Crosshair,
   FolderTree,
   Globe,
   LayoutDashboard,
+  Lock,
   LogOut,
   Menu,
   Package,
   Palette,
   Plus,
   QrCode,
-  Search,
   Settings,
   ShieldCheck,
   ShoppingBag,
-  Trash2,
   Users,
   X,
 } from 'lucide-react';
 import { ConfirmModal } from '../components/ConfirmModal.tsx';
-import { ImageUploader } from '../components/ImageUploader.tsx';
+import { OfflineAccessCard } from '../components/OfflineAccessCard.tsx';
+import { OfflineSessionBanner } from '../components/OfflineSessionBanner.tsx';
 import { PWAInstallButton } from '../components/PWAInstallButton.tsx';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock.ts';
 import { BillingAlertBanner } from '../components/dashboard/BillingAlertBanner.tsx';
 import { OverviewPanel } from '../components/dashboard/OverviewPanel.tsx';
 import type { DashboardSectionKey } from '../components/dashboard/OverviewPanel.tsx';
-import { PlanUpgradeNotice } from '../components/dashboard/PlanUpgradeNotice.tsx';
+
+const CreateRestaurantModal = lazy(() =>
+  import('../components/dashboard/CreateRestaurantModal.tsx').then((m) => ({
+    default: m.CreateRestaurantModal,
+  })),
+);
+const MembershipsPanel = lazy(() =>
+  import('../components/dashboard/MembershipsPanel.tsx').then((m) => ({
+    default: m.MembershipsPanel,
+  })),
+);
+const RestaurantsPanel = lazy(() =>
+  import('../components/dashboard/RestaurantsPanel.tsx').then((m) => ({
+    default: m.RestaurantsPanel,
+  })),
+);
+const SettingsPanel = lazy(() =>
+  import('../components/dashboard/SettingsPanel.tsx').then((m) => ({
+    default: m.SettingsPanel,
+  })),
+);
 
 const SuperAdminMenusPanel = lazy(() =>
   import('../components/admin/SuperAdminMenusPanel.tsx').then((m) => ({
@@ -55,6 +75,11 @@ const SuperAdminSubscriptionsPanel = lazy(() =>
 const SuperAdminUsersPanel = lazy(() =>
   import('../components/admin/SuperAdminUsersPanel.tsx').then((m) => ({
     default: m.SuperAdminUsersPanel,
+  })),
+);
+const SuperAdminRecoveryPanel = lazy(() =>
+  import('../components/admin/SuperAdminRecoveryPanel.tsx').then((m) => ({
+    default: m.SuperAdminRecoveryPanel,
   })),
 );
 const CategoriesPanel = lazy(() =>
@@ -93,6 +118,8 @@ import {
   deleteCategory,
   deleteMembership,
   deleteProduct,
+  fetchAdminAuditLogs,
+  fetchAdminDiagnosticLeads,
   fetchAdminMenus,
   fetchAdminOrders,
   fetchAdminOverview,
@@ -113,16 +140,13 @@ import {
   patchAdminRestaurantSponsor,
   patchAdminUpdateSubscription,
   patchAdminUserActive,
-  patchMembership,
   patchOrderStatus,
   patchRestaurantStatus,
-  postAddMembership,
   postAdminCreatePayment,
   postAdminCreateSubscription,
   postApplyMenuTemplate,
   postCreateCategory,
   postCreateProduct,
-  postCreateRestaurant,
   putUpdateCategory,
   putUpdateMenu,
   putUpdateProduct,
@@ -130,7 +154,6 @@ import {
   putUpdateTheme,
 } from '../services/api.ts';
 import { ANGOLA_CITIES_SUGGESTIONS } from '../shared/geo.ts';
-import { PLAN_LABELS } from '../shared/health.ts';
 import type {
   BillingCycleId,
   PaymentMethodId,
@@ -142,29 +165,30 @@ import type { OrderStatusValue } from '../shared/order.ts';
 import { NOTIFICATION_CATEGORY_META } from '../shared/notifications.ts';
 import { getPlanEntitlements, resolveEffectivePlan } from '../shared/planFeatures.ts';
 import type { PlanEntitlements } from '../shared/planFeatures.ts';
+import {
+  collectDashboardImageUrls,
+  prewarmOfflineImages,
+} from '../services/offlineMediaCache.ts';
 import type { ProductOptionGroup } from '../shared/productOptions.ts';
+import { evaluateAccountRestaurantQuota } from '../shared/restaurantQuota.ts';
 import { evaluateSubscriptionAccess } from '../shared/subscription.ts';
 import type { SubscriptionEvaluationResult } from '../shared/subscription.ts';
-import {
-  addMembershipSchema,
-  createRestaurantSchema,
-  slugifyRestaurantName,
-  updateRestaurantSchema,
-} from '../shared/validation.ts';
 import type {
+  AdminAuditLogRecord,
   AdminMenuRecord,
   AdminOrderRecord,
   AdminOverviewResponse,
   AdminPaymentRecord,
   AdminSubscriptionRecord,
   AdminUserRecord,
+  CommercialDiagnosticLeadRecord,
   RenewalRequestRecord,
   RestaurantSubscriptionSummary,
 } from '../types/admin.ts';
 import type {
+  AccountRestaurantQuotaSummary,
   GlobalRole,
   PilotBillingInfo,
-  RestaurantRole,
   RestaurantStatus,
   RestaurantSummary,
   TeamMembership,
@@ -210,10 +234,13 @@ export function DashboardPage() {
     token,
     user,
     isAuthenticated,
+    isOfflineSession,
+    offlineSnapshot,
     initializingSession,
     notifications,
     unreadNotificationsCount,
     markNotificationsRead,
+    updateOfflineSnapshot,
     bootstrapSuperAdmin,
     logout,
   } = useAuth();
@@ -236,7 +263,30 @@ export function DashboardPage() {
   const notifContainerRef = useRef<HTMLDivElement | null>(null);
   const lastLiveNotifIdRef = useRef<string | null>(null);
 
+  useBodyScrollLock(mobileSidebarOpen);
+
+  useEffect(() => {
+    if (!mobileSidebarOpen) return;
+    function handleEscape(event: KeyboardEvent): void {
+      if (event.key === 'Escape') {
+        setMobileSidebarOpen(false);
+      }
+    }
+    function handleDesktopResize(): void {
+      if (window.innerWidth >= 1024) {
+        setMobileSidebarOpen(false);
+      }
+    }
+    document.addEventListener('keydown', handleEscape);
+    window.addEventListener('resize', handleDesktopResize);
+    return () => {
+      document.removeEventListener('keydown', handleEscape);
+      window.removeEventListener('resize', handleDesktopResize);
+    };
+  }, [mobileSidebarOpen]);
+
   const [restaurants, setRestaurants] = useState<RestaurantSummary[]>([]);
+  const [accountQuota, setAccountQuota] = useState<AccountRestaurantQuotaSummary | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loadingRestaurants, setLoadingRestaurants] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
@@ -270,6 +320,8 @@ export function DashboardPage() {
   const [loadingRestaurantSub, setLoadingRestaurantSub] = useState(false);
 
   const [adminOverview, setAdminOverview] = useState<AdminOverviewResponse | null>(null);
+  const [adminDiagnosticLeads, setAdminDiagnosticLeads] = useState<CommercialDiagnosticLeadRecord[]>([]);
+  const [adminAuditLogs, setAdminAuditLogs] = useState<AdminAuditLogRecord[]>([]);
   const [loadingAdminOverview, setLoadingAdminOverview] = useState(false);
   const [adminUsers, setAdminUsers] = useState<AdminUserRecord[]>([]);
   const [loadingAdminUsers, setLoadingAdminUsers] = useState(false);
@@ -286,46 +338,6 @@ export function DashboardPage() {
   const [adminOrderStatusFilter, setAdminOrderStatusFilter] = useState<OrderStatusValue | ''>('');
 
   const [showCreateForm, setShowCreateForm] = useState(false);
-  const [newName, setNewName] = useState('');
-  const [newSlug, setNewSlug] = useState('');
-  const [newNeighborhood, setNewNeighborhood] = useState('');
-  const [newCity, setNewCity] = useState('Luanda');
-  const [newWhatsapp, setNewWhatsapp] = useState('');
-  const [newOwnerEmail, setNewOwnerEmail] = useState('');
-
-  const [editName, setEditName] = useState('');
-  const [editSlug, setEditSlug] = useState('');
-  const [editDescription, setEditDescription] = useState('');
-  const [editLogoUrl, setEditLogoUrl] = useState('');
-  const [editCoverUrl, setEditCoverUrl] = useState('');
-  const [editWhatsapp, setEditWhatsapp] = useState('');
-  const [editPhone, setEditPhone] = useState('');
-  const [editAddress, setEditAddress] = useState('');
-  const [editNeighborhood, setEditNeighborhood] = useState('');
-  const [editCity, setEditCity] = useState('Luanda');
-  const [editLatitude, setEditLatitude] = useState('');
-  const [editLongitude, setEditLongitude] = useState('');
-  const [editGoogleMapsUrl, setEditGoogleMapsUrl] = useState('');
-  const [editHours, setEditHours] = useState('');
-  const [editEstimatedPrepMinutes, setEditEstimatedPrepMinutes] = useState('');
-  const [editDeliveryFeeKz, setEditDeliveryFeeKz] = useState('');
-  const [editIsOpenNow, setEditIsOpenNow] = useState(true);
-  const [editInstagramUrl, setEditInstagramUrl] = useState('');
-  const [editFacebookUrl, setEditFacebookUrl] = useState('');
-  const [editDelivery, setEditDelivery] = useState(true);
-  const [editLoyaltyEnabled, setEditLoyaltyEnabled] = useState(false);
-  const [editLoyaltyTargetOrders, setEditLoyaltyTargetOrders] = useState('8');
-  const [editLoyaltyRewardText, setEditLoyaltyRewardText] = useState('');
-  const [editPaymentBankName, setEditPaymentBankName] = useState('');
-  const [editPaymentIban, setEditPaymentIban] = useState('');
-  const [editPaymentAccountHolder, setEditPaymentAccountHolder] = useState('');
-  const [editPaymentExpressPhone, setEditPaymentExpressPhone] = useState('');
-  const [detectingGps, setDetectingGps] = useState(false);
-
-  const [memberEmail, setMemberEmail] = useState('');
-  const [memberRole, setMemberRole] = useState<RestaurantRole>('STAFF');
-  const [memberOrders, setMemberOrders] = useState(true);
-  const [memberAvailability, setMemberAvailability] = useState(true);
 
   const [busyAction, setBusyAction] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -429,15 +441,48 @@ export function DashboardPage() {
   }, []);
 
   const loadRestaurants = useCallback(async () => {
-    if (!token) return;
+    if (!token) {
+      if (isOfflineSession && offlineSnapshot?.restaurants) {
+        const cached = offlineSnapshot.restaurants;
+        setRestaurants(cached);
+        setMenus(offlineSnapshot.menus ?? []);
+        setCategories(offlineSnapshot.categories ?? []);
+        setProducts(offlineSnapshot.products ?? []);
+        setOrders(offlineSnapshot.orders ?? []);
+        setSelectedId((prev) => {
+          if (prev && cached.some((r) => r.id === prev)) return prev;
+          if (
+            offlineSnapshot.selectedRestaurantId &&
+            cached.some((r) => r.id === offlineSnapshot.selectedRestaurantId)
+          ) {
+            return offlineSnapshot.selectedRestaurantId;
+          }
+          return cached[0]?.id ?? null;
+        });
+      }
+      setLoadingRestaurants(false);
+      return;
+    }
     setLoadingRestaurants(true);
     try {
       const res = await fetchRestaurants(token, { search: searchQuery, status: statusFilter });
       setRestaurants(res.restaurants);
+      setAccountQuota(res.accountQuota ?? null);
+      const nextSelectedId =
+        selectedId && res.restaurants.some((r) => r.id === selectedId)
+          ? selectedId
+          : (res.restaurants[0]?.id ?? null);
       setSelectedId((prev) => {
         if (prev && res.restaurants.some((r) => r.id === prev)) return prev;
         return res.restaurants[0]?.id ?? null;
       });
+      if (!searchQuery && !statusFilter) {
+        void prewarmOfflineImages(collectDashboardImageUrls(res.restaurants, []));
+        void updateOfflineSnapshot({
+          restaurants: res.restaurants,
+          selectedRestaurantId: nextSelectedId,
+        });
+      }
     } catch (err: unknown) {
       setFeedback({
         type: 'error',
@@ -446,7 +491,7 @@ export function DashboardPage() {
     } finally {
       setLoadingRestaurants(false);
     }
-  }, [token, searchQuery, statusFilter]);
+  }, [token, isOfflineSession, offlineSnapshot, searchQuery, statusFilter, selectedId, updateOfflineSnapshot]);
 
   useEffect(() => {
     void loadRestaurants();
@@ -463,59 +508,22 @@ export function DashboardPage() {
     }
   }, [loadingRestaurants, restaurants.length, section, user?.globalRole]);
 
-  useEffect(() => {
-    if (!selectedRestaurant) return;
-    setEditName(selectedRestaurant.name);
-    setEditSlug(selectedRestaurant.slug);
-    setEditDescription(selectedRestaurant.description ?? '');
-    setEditLogoUrl(selectedRestaurant.logoUrl ?? '');
-    setEditCoverUrl(selectedRestaurant.coverUrl ?? '');
-    setEditWhatsapp(selectedRestaurant.settings?.whatsappNumber ?? '');
-    setEditPhone(selectedRestaurant.settings?.phone ?? '');
-    setEditAddress(selectedRestaurant.settings?.address ?? '');
-    setEditNeighborhood(selectedRestaurant.settings?.neighborhood ?? '');
-    setEditCity(selectedRestaurant.settings?.city ?? 'Luanda');
-    setEditLatitude(
-      selectedRestaurant.settings?.latitude != null
-        ? String(selectedRestaurant.settings.latitude)
-        : '',
-    );
-    setEditLongitude(
-      selectedRestaurant.settings?.longitude != null
-        ? String(selectedRestaurant.settings.longitude)
-        : '',
-    );
-    setEditGoogleMapsUrl(selectedRestaurant.settings?.googleMapsUrl ?? '');
-    setEditHours(selectedRestaurant.settings?.openingHours ?? '');
-    setEditEstimatedPrepMinutes(
-      selectedRestaurant.settings?.estimatedPrepMinutes != null
-        ? String(selectedRestaurant.settings.estimatedPrepMinutes)
-        : '',
-    );
-    setEditDeliveryFeeKz(
-      selectedRestaurant.settings?.deliveryFeeKz != null
-        ? String(selectedRestaurant.settings.deliveryFeeKz)
-        : '',
-    );
-    setEditIsOpenNow(selectedRestaurant.settings?.isOpenNow ?? true);
-    setEditInstagramUrl(selectedRestaurant.settings?.instagramUrl ?? '');
-    setEditFacebookUrl(selectedRestaurant.settings?.facebookUrl ?? '');
-    setEditDelivery(selectedRestaurant.settings?.acceptsDelivery ?? true);
-    setEditLoyaltyEnabled(Boolean(selectedRestaurant.settings?.loyaltyEnabled));
-    setEditLoyaltyTargetOrders(
-      String(selectedRestaurant.settings?.loyaltyTargetOrders ?? 8),
-    );
-    setEditLoyaltyRewardText(selectedRestaurant.settings?.loyaltyRewardText ?? '');
-    setEditPaymentBankName(selectedRestaurant.settings?.paymentBankName ?? '');
-    setEditPaymentIban(selectedRestaurant.settings?.paymentIban ?? '');
-    setEditPaymentAccountHolder(selectedRestaurant.settings?.paymentAccountHolder ?? '');
-    setEditPaymentExpressPhone(selectedRestaurant.settings?.paymentExpressPhone ?? '');
-  }, [selectedRestaurant]);
 
   const loadMenusAndCategories = useCallback(async () => {
-    if (!token || !selectedRestaurant) {
+    if (!selectedRestaurant) {
       setMenus([]);
       setCategories([]);
+      return;
+    }
+    if (!token) {
+      if (isOfflineSession && offlineSnapshot) {
+        setMenus(offlineSnapshot.menus ?? []);
+        setCategories(offlineSnapshot.categories ?? []);
+      } else {
+        setMenus([]);
+        setCategories([]);
+      }
+      setLoadingCategories(false);
       return;
     }
     setLoadingCategories(true);
@@ -526,6 +534,11 @@ export function DashboardPage() {
       ]);
       setMenus(menuRes.menus);
       setCategories(catRes.categories);
+      void updateOfflineSnapshot({
+        selectedRestaurantId: selectedRestaurant.id,
+        menus: menuRes.menus,
+        categories: catRes.categories,
+      });
     } catch (err: unknown) {
       setFeedback({
         type: 'error',
@@ -534,11 +547,20 @@ export function DashboardPage() {
     } finally {
       setLoadingCategories(false);
     }
-  }, [token, selectedRestaurant]);
+  }, [token, isOfflineSession, offlineSnapshot, selectedRestaurant, updateOfflineSnapshot]);
 
   const loadProducts = useCallback(async () => {
-    if (!token || !selectedRestaurant) {
+    if (!selectedRestaurant) {
       setProducts([]);
+      return;
+    }
+    if (!token) {
+      if (isOfflineSession && offlineSnapshot) {
+        setProducts(offlineSnapshot.products ?? []);
+      } else {
+        setProducts([]);
+      }
+      setLoadingProducts(false);
       return;
     }
     setLoadingProducts(true);
@@ -549,6 +571,10 @@ export function DashboardPage() {
         available: productAvailableFilter,
       });
       setProducts(res.products);
+      if (!productSearch && !productCategoryFilter && !productAvailableFilter) {
+        void prewarmOfflineImages(collectDashboardImageUrls([], res.products));
+        void updateOfflineSnapshot({ products: res.products });
+      }
     } catch (err: unknown) {
       setFeedback({
         type: 'error',
@@ -557,19 +583,30 @@ export function DashboardPage() {
     } finally {
       setLoadingProducts(false);
     }
-  }, [token, selectedRestaurant, productSearch, productCategoryFilter, productAvailableFilter]);
+  }, [
+    token,
+    isOfflineSession,
+    offlineSnapshot,
+    selectedRestaurant,
+    productSearch,
+    productCategoryFilter,
+    productAvailableFilter,
+    updateOfflineSnapshot,
+  ]);
+
+  const isAdminSection = section.startsWith('admin_');
 
   useEffect(() => {
-    if (!section.startsWith('admin_')) {
+    if (!isAdminSection) {
       void loadMenusAndCategories();
     }
-  }, [section, loadMenusAndCategories]);
+  }, [isAdminSection, loadMenusAndCategories]);
 
   useEffect(() => {
-    if (!section.startsWith('admin_')) {
+    if (!isAdminSection) {
       void loadProducts();
     }
-  }, [section, loadProducts]);
+  }, [isAdminSection, loadProducts]);
 
   const loadMemberships = useCallback(async () => {
     if (!token || !selectedRestaurant) {
@@ -597,19 +634,27 @@ export function DashboardPage() {
   }, [section, loadMemberships]);
 
   const loadOrders = useCallback(async () => {
-    if (
-      !token ||
-      !selectedRestaurant ||
-      !canManageOrdersSelected ||
-      !entitlements.whatsappCartOrders
-    ) {
+    if (!selectedRestaurant || !canManageOrdersSelected || !entitlements.whatsappCartOrders) {
       setOrders([]);
+      return;
+    }
+    if (!token) {
+      if (isOfflineSession && offlineSnapshot) {
+        setOrders(offlineSnapshot.orders ?? []);
+      } else {
+        setOrders([]);
+      }
+      setLoadingOrders(false);
       return;
     }
     setLoadingOrders(true);
     try {
       const res = await fetchOrders(token, selectedRestaurant.id, orderStatusFilter);
-      setOrders(Array.isArray(res.orders) ? res.orders : []);
+      const list = Array.isArray(res.orders) ? res.orders : [];
+      setOrders(list);
+      if (!orderStatusFilter) {
+        void updateOfflineSnapshot({ orders: list });
+      }
     } catch (err: unknown) {
       setFeedback({
         type: 'error',
@@ -620,10 +665,13 @@ export function DashboardPage() {
     }
   }, [
     token,
+    isOfflineSession,
+    offlineSnapshot,
     selectedRestaurant,
     canManageOrdersSelected,
     entitlements.whatsappCartOrders,
     orderStatusFilter,
+    updateOfflineSnapshot,
   ]);
 
   useEffect(() => {
@@ -690,8 +738,22 @@ export function DashboardPage() {
     if (!token || user?.globalRole !== 'SUPER_ADMIN') return;
     setLoadingAdminOverview(true);
     try {
-      const res = await fetchAdminOverview(token);
-      setAdminOverview(res);
+      const [overviewRes, leadsRes, auditRes] = await Promise.allSettled([
+        fetchAdminOverview(token),
+        fetchAdminDiagnosticLeads(token),
+        fetchAdminAuditLogs(token),
+      ]);
+      if (overviewRes.status === 'fulfilled') {
+        setAdminOverview(overviewRes.value);
+      } else {
+        throw overviewRes.reason;
+      }
+      if (leadsRes.status === 'fulfilled') {
+        setAdminDiagnosticLeads(leadsRes.value.leads);
+      }
+      if (auditRes.status === 'fulfilled') {
+        setAdminAuditLogs(auditRes.value.auditLogs);
+      }
     } catch (err: unknown) {
       setFeedback({
         type: 'error',
@@ -848,85 +910,12 @@ export function DashboardPage() {
           }
         }
       }
-      navigate(notif.actionPath);
+      if (notif.actionPath.startsWith('/') && !/^\/[\\/]/.test(notif.actionPath)) {
+        navigate(notif.actionPath);
+      }
     }
   }
 
-  async function handleCreateRestaurant(event: FormEvent): Promise<void> {
-    event.preventDefault();
-    if (!token) return;
-    setFeedback(null);
-
-    const parsed = createRestaurantSchema.safeParse({
-      name: newName,
-      slug: newSlug.trim() || undefined,
-      neighborhood: newNeighborhood.trim() || undefined,
-      city: newCity.trim() || 'Luanda',
-      whatsappNumber: newWhatsapp.trim() || undefined,
-      ownerEmail: newOwnerEmail.trim() || undefined,
-    });
-
-    if (!parsed.success) {
-      setFeedback({
-        type: 'error',
-        text: parsed.error.issues[0]?.message ?? 'Verifique os dados do estabelecimento.',
-      });
-      return;
-    }
-
-    setBusyAction(true);
-    try {
-      const res = await postCreateRestaurant(token, parsed.data);
-      setShowCreateForm(false);
-      setNewName('');
-      setNewSlug('');
-      setNewNeighborhood('');
-      setNewWhatsapp('');
-      setNewOwnerEmail('');
-      await loadRestaurants();
-      setSelectedId(res.restaurant.id);
-      setSection('overview');
-      setFeedback({ type: 'success', text: `Restaurante "${res.restaurant.name}" criado.` });
-    } catch (err: unknown) {
-      setFeedback({
-        type: 'error',
-        text: err instanceof ApiError ? err.message : 'Erro ao criar estabelecimento.',
-      });
-    } finally {
-      setBusyAction(false);
-    }
-  }
-
-  function handleDetectRestaurantGps(): void {
-    setFeedback(null);
-    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
-      setFeedback({
-        type: 'error',
-        text: 'O navegador não suporta GPS. Introduza as coordenadas ou link do Google Maps.',
-      });
-      return;
-    }
-    setDetectingGps(true);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setEditLatitude(pos.coords.latitude.toFixed(6));
-        setEditLongitude(pos.coords.longitude.toFixed(6));
-        setDetectingGps(false);
-        setFeedback({
-          type: 'success',
-          text: 'Coordenadas GPS capturadas. Clique em "Guardar Alterações" para publicar.',
-        });
-      },
-      () => {
-        setDetectingGps(false);
-        setFeedback({
-          type: 'error',
-          text: 'Não foi possível capturar o GPS automaticamente. Verifique a permissão de localização.',
-        });
-      },
-      { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 },
-    );
-  }
 
   async function handleToggleOpenNow(nextOpen: boolean): Promise<void> {
     if (!token || !selectedRestaurant) return;
@@ -951,100 +940,6 @@ export function DashboardPage() {
     }
   }
 
-  async function handleUpdateRestaurant(event: FormEvent): Promise<void> {
-    event.preventDefault();
-    if (!token || !selectedRestaurant) return;
-    setFeedback(null);
-
-    const latTrimmed = editLatitude.trim();
-    const lngTrimmed = editLongitude.trim();
-    const prepTrimmed = editEstimatedPrepMinutes.trim();
-    const feeTrimmed = editDeliveryFeeKz.trim();
-
-    const parsedLat = latTrimmed ? Number(latTrimmed.replace(',', '.')) : null;
-    const parsedLng = lngTrimmed ? Number(lngTrimmed.replace(',', '.')) : null;
-    const parsedPrep = prepTrimmed ? Number.parseInt(prepTrimmed, 10) : null;
-    const parsedFee = feeTrimmed ? Number(feeTrimmed.replace(',', '.')) : null;
-
-    if ((latTrimmed && !Number.isFinite(parsedLat)) || (lngTrimmed && !Number.isFinite(parsedLng))) {
-      setFeedback({ type: 'error', text: 'Latitude e longitude devem ser números válidos.' });
-      return;
-    }
-    if (prepTrimmed && !Number.isFinite(parsedPrep)) {
-      setFeedback({ type: 'error', text: 'O tempo de preparação deve ser um número inteiro.' });
-      return;
-    }
-    if (feeTrimmed && !Number.isFinite(parsedFee)) {
-      setFeedback({ type: 'error', text: 'A taxa de entrega deve ser um valor numérico válido.' });
-      return;
-    }
-
-    const parsedLoyaltyTarget = Number.parseInt(editLoyaltyTargetOrders.trim() || '8', 10);
-
-    const parsed = updateRestaurantSchema.safeParse({
-      name: editName,
-      slug: editSlug,
-      description: editDescription.trim() || null,
-      logoUrl: entitlements.brandImages
-        ? editLogoUrl.trim() || null
-        : (selectedRestaurant.logoUrl ?? null),
-      coverUrl: entitlements.brandImages
-        ? editCoverUrl.trim() || null
-        : (selectedRestaurant.coverUrl ?? null),
-      whatsappNumber: editWhatsapp.trim() || null,
-      phone: editPhone.trim() || null,
-      address: editAddress.trim() || null,
-      neighborhood: editNeighborhood.trim() || null,
-      city: editCity.trim() || 'Luanda',
-      latitude: parsedLat,
-      longitude: parsedLng,
-      googleMapsUrl: editGoogleMapsUrl.trim() || null,
-      openingHours: editHours.trim() || null,
-      estimatedPrepMinutes: parsedPrep,
-      deliveryFeeKz: parsedFee,
-      isOpenNow: editIsOpenNow,
-      instagramUrl: editInstagramUrl.trim() || null,
-      facebookUrl: editFacebookUrl.trim() || null,
-      acceptsDelivery: editDelivery,
-      loyaltyEnabled: entitlements.loyaltyProgram ? editLoyaltyEnabled : false,
-      loyaltyTargetOrders: Number.isFinite(parsedLoyaltyTarget) ? parsedLoyaltyTarget : 8,
-      loyaltyRewardText: editLoyaltyRewardText.trim() || null,
-      paymentBankName: entitlements.paymentCoordinates
-        ? editPaymentBankName.trim() || null
-        : (selectedRestaurant.settings?.paymentBankName ?? null),
-      paymentIban: entitlements.paymentCoordinates
-        ? editPaymentIban.trim() || null
-        : (selectedRestaurant.settings?.paymentIban ?? null),
-      paymentAccountHolder: entitlements.paymentCoordinates
-        ? editPaymentAccountHolder.trim() || null
-        : (selectedRestaurant.settings?.paymentAccountHolder ?? null),
-      paymentExpressPhone: entitlements.paymentCoordinates
-        ? editPaymentExpressPhone.trim() || null
-        : (selectedRestaurant.settings?.paymentExpressPhone ?? null),
-    });
-
-    if (!parsed.success) {
-      setFeedback({
-        type: 'error',
-        text: parsed.error.issues[0]?.message ?? 'Dados inválidos para actualização.',
-      });
-      return;
-    }
-
-    setBusyAction(true);
-    try {
-      await putUpdateRestaurant(token, selectedRestaurant.id, parsed.data);
-      await loadRestaurants();
-      setFeedback({ type: 'success', text: 'Dados do estabelecimento guardados.' });
-    } catch (err: unknown) {
-      setFeedback({
-        type: 'error',
-        text: err instanceof ApiError ? err.message : 'Erro ao actualizar estabelecimento.',
-      });
-    } finally {
-      setBusyAction(false);
-    }
-  }
 
   async function handleApplyMenuTemplate(
     templateId: MenuTemplateId,
@@ -1259,62 +1154,6 @@ export function DashboardPage() {
     }
   }
 
-  async function handleAddMember(event: FormEvent): Promise<void> {
-    event.preventDefault();
-    if (!token || !selectedRestaurant) return;
-    setFeedback(null);
-
-    const parsed = addMembershipSchema.safeParse({
-      email: memberEmail,
-      role: memberRole,
-      canManageOrders: memberOrders,
-      canManageAvailability: memberAvailability,
-    });
-
-    if (!parsed.success) {
-      setFeedback({
-        type: 'error',
-        text: parsed.error.issues[0]?.message ?? 'Dados do colaborador inválidos.',
-      });
-      return;
-    }
-
-    setBusyAction(true);
-    try {
-      await postAddMembership(token, selectedRestaurant.id, parsed.data);
-      setMemberEmail('');
-      await loadMemberships();
-      setFeedback({ type: 'success', text: 'Colaborador adicionado à equipa.' });
-    } catch (err: unknown) {
-      setFeedback({
-        type: 'error',
-        text: err instanceof ApiError ? err.message : 'Erro ao adicionar colaborador.',
-      });
-    } finally {
-      setBusyAction(false);
-    }
-  }
-
-  async function handleTogglePermission(
-    membership: TeamMembership,
-    field: 'canManageOrders' | 'canManageAvailability',
-  ): Promise<void> {
-    if (!token || !selectedRestaurant) return;
-    setBusyAction(true);
-    try {
-      await patchMembership(token, selectedRestaurant.id, membership.id, {
-        [field]: !membership[field],
-      });
-      await loadMemberships();
-    } catch (err: unknown) {
-      setFeedback({
-        type: 'error',
-        text: err instanceof ApiError ? err.message : 'Erro ao actualizar permissão.',
-      });
-    } finally {
-      setBusyAction(false);
-    }
-  }
 
   async function handleConfirmModal(): Promise<void> {
     if (!token || !confirmState) return;
@@ -1648,13 +1487,34 @@ export function DashboardPage() {
     { key: 'qrcode', label: 'QR Code', icon: QrCode, requiresRestaurant: true },
     { key: 'settings', label: 'Dados do Restaurante', icon: Settings, requiresRestaurant: true },
     { key: 'memberships', label: 'Equipa e Acessos', icon: Users, requiresRestaurant: true },
-    { key: 'billing', label: 'Plano Mensal', icon: CreditCard, requiresRestaurant: true },
+    ...(canAdminSelected
+      ? [{ key: 'billing' as const, label: 'Plano Mensal', icon: CreditCard, requiresRestaurant: true }]
+      : []),
     ...(!isSuperAdmin
       ? [{ key: 'restaurants' as const, label: 'Estabelecimentos', icon: Building2, requiresRestaurant: false }]
       : []),
   ];
 
   const primaryMenu = menus[0] ?? null;
+
+  const effectiveAccountQuota: AccountRestaurantQuotaSummary | null = user
+    ? (accountQuota ??
+      (!searchQuery && !statusFilter
+        ? evaluateAccountRestaurantQuota({
+            globalRole: user.globalRole,
+            ownedRestaurants: restaurants
+              .filter((r) => r.myMembership?.role === 'RESTAURANT_ADMIN')
+              .map((r) => ({
+                restaurantId: r.id,
+                restaurantStatus: r.status,
+                subscription: r.currentSubscription ?? null,
+              })),
+          })
+        : null))
+    : null;
+
+  const canOpenCreateRestaurant =
+    isSuperAdmin || (effectiveAccountQuota ? effectiveAccountQuota.canCreate : true);
 
   const selectedBillingStatus: SubscriptionEvaluationResult | null = selectedRestaurant
     ? (selectedRestaurant.billingStatus ??
@@ -1713,7 +1573,7 @@ export function DashboardPage() {
         <div
           onClick={() => setMobileSidebarOpen(false)}
           aria-hidden="true"
-          className="print:hidden fixed inset-0 z-30 bg-black/45 lg:hidden"
+          className="print:hidden fixed inset-0 z-30 bg-black/45 lg:hidden touch-none overscroll-none"
         />
       )}
 
@@ -1732,7 +1592,7 @@ export function DashboardPage() {
               type="button"
               onClick={() => setMobileSidebarOpen(false)}
               aria-label="Fechar menu lateral"
-              className="lg:hidden p-1.5 rounded text-white/80 hover:text-white cursor-pointer"
+              className="lg:hidden min-w-[44px] min-h-[44px] -mr-2 inline-flex items-center justify-center rounded-lg text-white/80 hover:text-white cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -1740,7 +1600,7 @@ export function DashboardPage() {
 
           <nav
             aria-label="Menu do painel"
-            className={`flex-1 overflow-hidden ${
+            className={`flex-1 overflow-y-auto overscroll-contain touch-pan-y ${
               isSuperAdmin ? 'px-3 py-2.5 space-y-2' : 'p-3.5 space-y-3'
             }`}
           >
@@ -1803,15 +1663,15 @@ export function DashboardPage() {
                       setMobileSidebarOpen(false);
                     }}
                     disabled={disabled}
-                    className={`w-full flex items-center justify-between gap-2 font-medium rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                      isSuperAdmin
-                        ? 'px-3 py-1.5 text-[13px] leading-tight'
-                        : 'px-3.5 py-2 text-sm'
-                    } ${
-                      section === item.key
-                        ? 'bg-[#16A34A] text-white'
-                        : 'text-[#D1E3DC] hover:bg-white/10'
-                    }`}
+                      className={`w-full min-h-[44px] lg:min-h-0 flex items-center justify-between gap-2 font-medium rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                        isSuperAdmin
+                          ? 'px-3 py-1.5 text-[13px] leading-tight'
+                          : 'px-3.5 py-2 text-sm'
+                      } ${
+                        section === item.key
+                          ? 'bg-[#16A34A] text-white'
+                          : 'text-[#D1E3DC] hover:bg-white/10'
+                      }`}
                   >
                     <span className="flex items-center gap-2.5 min-w-0">
                       <Icon className="w-4 h-4 shrink-0" />
@@ -1867,25 +1727,36 @@ export function DashboardPage() {
       </aside>
 
       <div className="flex-1 flex flex-col min-w-0 lg:pl-64">
-        <header className="print:hidden h-16 bg-white border-b border-[#DDE4E0] px-4 sm:px-8 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="print:hidden sticky top-0 z-20 h-16 bg-white/95 backdrop-blur-sm border-b border-[#DDE4E0] px-3 sm:px-8 flex items-center justify-between gap-2 sm:gap-4">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileSidebarOpen(true)}
               aria-label="Abrir menu lateral"
-              className="lg:hidden p-2 rounded-lg text-[#0B3B2B] hover:bg-[#F4F6F5] cursor-pointer"
+              className="lg:hidden min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-[#0B3B2B] hover:bg-[#F4F6F5] cursor-pointer shrink-0"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="text-sm text-[#556960] truncate">
-              <span>Painel</span>
-              <span className="mx-2">/</span>
-              <span className="font-semibold text-[#0F1F18]">{SECTION_TITLES[section]}</span>
+            <div className="min-w-0 truncate">
+              <div className="text-sm text-[#556960] truncate">
+                <span className="hidden sm:inline">Painel</span>
+                <span className="hidden sm:inline mx-2">/</span>
+                <span className="font-bold sm:font-semibold text-[#0F1F18]">
+                  {SECTION_TITLES[section]}
+                </span>
+                {selectedRestaurant && section !== 'restaurants' && (
+                  <>
+                    <span className="hidden md:inline mx-2">/</span>
+                    <span className="hidden md:inline text-[#0B3B2B] font-medium">
+                      {selectedRestaurant.name}
+                    </span>
+                  </>
+                )}
+              </div>
               {selectedRestaurant && section !== 'restaurants' && (
-                <>
-                  <span className="mx-2">/</span>
-                  <span className="text-[#0B3B2B] font-medium">{selectedRestaurant.name}</span>
-                </>
+                <p className="md:hidden text-[11px] font-medium text-[#556960] truncate leading-tight">
+                  {selectedRestaurant.name}
+                </p>
               )}
             </div>
           </div>
@@ -1916,7 +1787,7 @@ export function DashboardPage() {
                 aria-label={`Notificações${unreadNotificationsCount > 0 ? ` (${unreadNotificationsCount} não lidas)` : ''}`}
                 aria-expanded={notifPopoverOpen}
                 data-testid="dashboard-notifications-bell"
-                className="relative inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] border border-[#DDE4E0] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="relative min-w-[44px] min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] border border-[#DDE4E0] rounded-xl sm:rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Bell className="w-4 h-4" />
                 <span className="hidden md:inline">Alertas</span>
@@ -1959,7 +1830,7 @@ export function DashboardPage() {
                       Ainda não existem alertas para esta conta. Novos pedidos, chamadas de mesa e renovações aparecerão aqui em tempo real.
                     </div>
                   ) : (
-                    <ul className="max-h-96 overflow-y-auto divide-y divide-[#EEF2F0]">
+                    <ul className="max-h-96 overflow-y-auto overscroll-contain divide-y divide-[#EEF2F0]">
                       {notifications.slice(0, 14).map((notif) => {
                         const catMeta =
                           NOTIFICATION_CATEGORY_META[notif.category] ??
@@ -2011,17 +1882,42 @@ export function DashboardPage() {
 
             <button
               type="button"
-              onClick={() => setShowCreateForm((prev) => !prev)}
-              className="inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              data-testid="header-create-restaurant-button"
+              onClick={() => {
+                if (!canOpenCreateRestaurant) {
+                  setSection('restaurants');
+                  if (effectiveAccountQuota?.message) {
+                    setFeedback({ type: 'error', text: effectiveAccountQuota.message });
+                  }
+                  return;
+                }
+                setShowCreateForm((prev) => !prev);
+              }}
+              title={
+                !canOpenCreateRestaurant && effectiveAccountQuota?.headline
+                  ? effectiveAccountQuota.headline
+                  : undefined
+              }
+              className={`min-h-[44px] sm:min-h-0 inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold rounded-xl sm:rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                canOpenCreateRestaurant
+                  ? 'text-white bg-[#0B3B2B] hover:bg-[#104E3A]'
+                  : 'text-[#475850] bg-[#F4F6F5] hover:bg-[#E7ECEA] border border-[#DDE4E0]'
+              }`}
             >
-              <Plus className="w-4 h-4" />
+              {canOpenCreateRestaurant ? (
+                <Plus className="w-4 h-4" />
+              ) : (
+                <Lock className="w-3.5 h-3.5" />
+              )}
               <span className="hidden sm:inline">Novo Restaurante</span>
               <span className="sm:hidden">Novo</span>
             </button>
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-8 max-w-6xl w-full mx-auto space-y-6">
+        <main className="flex-1 p-4 sm:p-8 pb-24 lg:pb-8 max-w-6xl w-full mx-auto space-y-6">
+          <OfflineSessionBanner />
+
           {feedback && (
             <div
               role="status"
@@ -2109,130 +2005,26 @@ export function DashboardPage() {
             )}
 
           {showCreateForm && (
-            <section
-              aria-labelledby="heading-create-restaurant"
-              className="bg-white border border-[#DDE4E0] rounded-xl p-6 space-y-4"
-            >
-              <div className="flex items-center justify-between gap-4">
-                <h2 id="heading-create-restaurant" className="text-lg font-bold text-[#0F1F18]">
-                  Registar Novo Estabelecimento
-                </h2>
-                <button
-                  type="button"
-                  onClick={() => setShowCreateForm(false)}
-                  className="text-xs font-semibold text-[#556960] hover:text-[#0F1F18] cursor-pointer"
-                >
-                  Cancelar
-                </button>
-              </div>
-
-              <form
-                onSubmit={(e) => void handleCreateRestaurant(e)}
-                className="grid grid-cols-1 sm:grid-cols-2 gap-4"
-              >
-                <div className="space-y-1.5">
-                  <label htmlFor="create-name" className="block text-xs font-semibold text-[#2A3B33]">
-                    Nome comercial
-                  </label>
-                  <input
-                    id="create-name"
-                    type="text"
-                    required
-                    value={newName}
-                    onChange={(e) => {
-                      setNewName(e.target.value);
-                      if (!newSlug) {
-                        setNewSlug(slugifyRestaurantName(e.target.value));
-                      }
-                    }}
-                    placeholder="Ex.: Sabores de Benguela"
-                    className="w-full px-3.5 py-2 text-sm border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label htmlFor="create-slug" className="block text-xs font-semibold text-[#2A3B33]">
-                    Slug público (/menu/...)
-                  </label>
-                  <input
-                    id="create-slug"
-                    type="text"
-                    value={newSlug}
-                    onChange={(e) => setNewSlug(slugifyRestaurantName(e.target.value))}
-                    placeholder="sabores-de-benguela"
-                    className="w-full px-3.5 py-2 text-sm font-mono border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label htmlFor="create-whatsapp" className="block text-xs font-semibold text-[#2A3B33]">
-                    WhatsApp de pedidos
-                  </label>
-                  <input
-                    id="create-whatsapp"
-                    type="text"
-                    value={newWhatsapp}
-                    onChange={(e) => setNewWhatsapp(e.target.value)}
-                    placeholder="+244 923 000 000"
-                    className="w-full px-3.5 py-2 text-sm border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label htmlFor="create-city" className="block text-xs font-semibold text-[#2A3B33]">
-                    Cidade / Província
-                  </label>
-                  <input
-                    id="create-city"
-                    list="angola-cities-list"
-                    type="text"
-                    value={newCity}
-                    onChange={(e) => setNewCity(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label htmlFor="create-neighborhood" className="block text-xs font-semibold text-[#2A3B33]">
-                    Bairro / Zona (opcional)
-                  </label>
-                  <input
-                    id="create-neighborhood"
-                    type="text"
-                    value={newNeighborhood}
-                    onChange={(e) => setNewNeighborhood(e.target.value)}
-                    placeholder="Ex.: Maianga, Talatona, Restinga"
-                    className="w-full px-3.5 py-2 text-sm border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
-                  />
-                </div>
-
-                {user.globalRole === 'SUPER_ADMIN' && (
-                  <div className="sm:col-span-2 space-y-1.5">
-                    <label htmlFor="create-owner" className="block text-xs font-semibold text-[#2A3B33]">
-                      Email do administrador do restaurante (opcional · Modelo A)
-                    </label>
-                    <input
-                      id="create-owner"
-                      type="email"
-                      value={newOwnerEmail}
-                      onChange={(e) => setNewOwnerEmail(e.target.value)}
-                      placeholder="cliente@restaurante.ao"
-                      className="w-full px-3.5 py-2 text-sm border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
-                    />
-                  </div>
-                )}
-
-                <div className="sm:col-span-2 flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={busyAction}
-                    className="px-5 py-2 text-sm font-semibold text-white bg-[#16A34A] hover:bg-[#15803D] rounded-lg transition-colors cursor-pointer disabled:opacity-60"
-                  >
-                    {busyAction ? 'A criar...' : 'Guardar Estabelecimento'}
-                  </button>
-                </div>
-              </form>
-            </section>
+            <Suspense fallback={null}>
+              <CreateRestaurantModal
+                open={showCreateForm}
+                token={token}
+                userGlobalRole={user.globalRole}
+                busyAction={busyAction}
+                onBusyChange={setBusyAction}
+                onClose={() => setShowCreateForm(false)}
+                onCreated={async (restaurantId, restaurantName) => {
+                  setShowCreateForm(false);
+                  await loadRestaurants();
+                  setSelectedId(restaurantId);
+                  setSection('overview');
+                  setFeedback({ type: 'success', text: `Restaurante "${restaurantName}" criado.` });
+                }}
+                onNotify={(type, text) => setFeedback({ type, text })}
+                onRequestUpgrade={handleRequestUpgrade}
+                onOpenBilling={() => setSection('billing')}
+              />
+            </Suspense>
           )}
 
           <Suspense
@@ -2245,6 +2037,8 @@ export function DashboardPage() {
             {section === 'admin_overview' && isSuperAdmin && (
               <SuperAdminOverviewPanel
                 overview={adminOverview}
+                diagnosticLeads={adminDiagnosticLeads}
+                auditLogs={adminAuditLogs}
                 loading={loadingAdminOverview}
                 onRefresh={() => void loadAdminOverview()}
                 onNavigateTab={(tab) => setSection(tab)}
@@ -2252,17 +2046,20 @@ export function DashboardPage() {
             )}
 
             {section === 'admin_users' && isSuperAdmin && (
-              <SuperAdminUsersPanel
-                currentUserId={user.id}
-                users={adminUsers}
-                loading={loadingAdminUsers}
-                busyAction={busyAction}
-                search={adminUserSearch}
-                roleFilter={adminUserRoleFilter}
-                onSearchChange={setAdminUserSearch}
-                onRoleFilterChange={setAdminUserRoleFilter}
-                onToggleUserActive={handleToggleAdminUserActive}
-              />
+              <div className="space-y-8">
+                <SuperAdminUsersPanel
+                  currentUserId={user.id}
+                  users={adminUsers}
+                  loading={loadingAdminUsers}
+                  busyAction={busyAction}
+                  search={adminUserSearch}
+                  roleFilter={adminUserRoleFilter}
+                  onSearchChange={setAdminUserSearch}
+                  onRoleFilterChange={setAdminUserRoleFilter}
+                  onToggleUserActive={handleToggleAdminUserActive}
+                />
+                {token && <SuperAdminRecoveryPanel token={token} />}
+              </div>
             )}
 
             {section === 'admin_menus' && isSuperAdmin && (
@@ -2303,23 +2100,35 @@ export function DashboardPage() {
             )}
 
             {section === 'overview' && selectedRestaurant && (
-              <OverviewPanel
-                restaurant={selectedRestaurant}
-                menu={primaryMenu}
-                categories={categories}
-                products={products}
-                entitlements={entitlements}
-                canAdmin={canAdminSelected}
-                busyAction={busyAction}
-                onTogglePublish={handleToggleMenuPublish}
-                onToggleOpenNow={handleToggleOpenNow}
-                onApplyTemplate={handleApplyMenuTemplate}
-                onNavigateSection={(next) => setSection(next)}
-                onRequestUpgrade={handleRequestUpgrade}
-              />
+              <div className="space-y-6">
+                <OverviewPanel
+                  restaurant={selectedRestaurant}
+                  menu={primaryMenu}
+                  categories={categories}
+                  products={products}
+                  entitlements={entitlements}
+                  canAdmin={canAdminSelected && !isOfflineSession}
+                  busyAction={busyAction}
+                  onTogglePublish={handleToggleMenuPublish}
+                  onToggleOpenNow={handleToggleOpenNow}
+                  onApplyTemplate={handleApplyMenuTemplate}
+                  onNavigateSection={(next) => setSection(next)}
+                  onRequestUpgrade={handleRequestUpgrade}
+                />
+                <OfflineAccessCard
+                  snapshotProvider={() => ({
+                    restaurants,
+                    selectedRestaurantId: selectedRestaurant.id,
+                    menus,
+                    categories,
+                    products,
+                    orders,
+                  })}
+                />
+              </div>
             )}
 
-            {section === 'billing' && selectedRestaurant && token && (
+            {section === 'billing' && selectedRestaurant && (token ? (
               <SubscriptionStatusPanel
                 token={token}
                 restaurantId={selectedRestaurant.id}
@@ -2330,21 +2139,26 @@ export function DashboardPage() {
                 billingStatus={restaurantBillingStatus ?? selectedBillingStatus ?? undefined}
                 preferredPlan={preferredUpgradePlan}
                 billingInfo={billingInfo}
+                canAdmin={canAdminSelected && !isOfflineSession}
                 loading={loadingRestaurantSub}
                 onNotify={(type, text) => setFeedback({ type, text })}
               />
-            )}
+            ) : (
+              <div className="bg-white border border-[#DDE4E0] rounded-xl p-6 text-sm text-[#556960]">
+                Ligue-se à internet e sincronize a sessão para consultar pagamentos e enviar comprovativos.
+              </div>
+            ))}
 
-            {section === 'orders' && selectedRestaurant && token && (
+            {section === 'orders' && selectedRestaurant && (token || isOfflineSession) && (
               <OrdersPanel
-                token={token}
+                token={token ?? ''}
                 restaurantId={selectedRestaurant.id}
                 restaurantName={selectedRestaurant.name}
                 whatsappNumber={selectedRestaurant.settings?.whatsappNumber}
                 entitlements={entitlements}
                 orders={orders}
                 loading={loadingOrders}
-                canManageOrders={canManageOrdersSelected}
+                canManageOrders={canManageOrdersSelected && !isOfflineSession}
                 busyAction={busyAction}
                 statusFilter={orderStatusFilter}
                 onStatusFilterChange={setOrderStatusFilter}
@@ -2361,7 +2175,7 @@ export function DashboardPage() {
                 theme={theme}
                 entitlements={entitlements}
                 loading={loadingTheme}
-                canAdmin={canAdminSelected}
+                canAdmin={canAdminSelected && !isOfflineSession}
                 busyAction={busyAction}
                 onSaveTheme={handleSaveTheme}
                 onValidationError={(msg) => setFeedback({ type: 'error', text: msg })}
@@ -2385,7 +2199,7 @@ export function DashboardPage() {
                 categories={categories}
                 entitlements={entitlements}
                 loading={loadingCategories}
-                canAdmin={canAdminSelected}
+                canAdmin={canAdminSelected && !isOfflineSession}
                 busyAction={busyAction}
                 onCreateCategory={handleCreateCategory}
                 onUpdateCategory={handleUpdateCategory}
@@ -2397,9 +2211,9 @@ export function DashboardPage() {
               />
             )}
 
-            {section === 'products' && selectedRestaurant && token && (
+            {section === 'products' && selectedRestaurant && (token || isOfflineSession) && (
               <ProductsPanel
-                token={token}
+                token={token ?? ''}
                 restaurantId={selectedRestaurant.id}
                 restaurantName={selectedRestaurant.name}
                 restaurantSlug={selectedRestaurant.slug}
@@ -2409,8 +2223,8 @@ export function DashboardPage() {
                 products={products}
                 entitlements={entitlements}
                 loading={loadingProducts}
-                canAdmin={canAdminSelected}
-                canToggleAvailability={canToggleAvailabilitySelected}
+                canAdmin={canAdminSelected && !isOfflineSession}
+                canToggleAvailability={canToggleAvailabilitySelected && !isOfflineSession}
                 busyAction={busyAction}
                 searchQuery={productSearch}
                 categoryFilter={productCategoryFilter}
@@ -2426,853 +2240,165 @@ export function DashboardPage() {
                 onRequestUpgrade={handleRequestUpgrade}
               />
             )}
+            {section === 'restaurants' && (
+              <RestaurantsPanel
+                restaurants={restaurants}
+                accountQuota={effectiveAccountQuota}
+                selectedRestaurantId={selectedRestaurant?.id ?? null}
+                loading={loadingRestaurants}
+                userGlobalRole={user.globalRole}
+                searchQuery={searchQuery}
+                statusFilter={statusFilter}
+                onSearchQueryChange={setSearchQuery}
+                onStatusFilterChange={setStatusFilter}
+                onOpenCreateForm={() => setShowCreateForm(true)}
+                onSelectRestaurant={(restaurantId) => {
+                  setSelectedId(restaurantId);
+                  setProductCategoryFilter('');
+                  setSection('overview');
+                }}
+                onRequestToggleStatus={(restaurant, nextStatus) =>
+                  setConfirmState({
+                    kind: 'toggle_status',
+                    restaurant,
+                    nextStatus,
+                  })
+                }
+                onRequestUpgrade={handleRequestUpgrade}
+                onOpenBilling={() => setSection('billing')}
+              />
+            )}
+
+            {section === 'settings' && selectedRestaurant && (token || isOfflineSession) && (
+              <SettingsPanel
+                token={token}
+                isOfflineSession={isOfflineSession}
+                restaurant={selectedRestaurant}
+                entitlements={entitlements}
+                canAdmin={canAdminSelected}
+                busyAction={busyAction}
+                onBusyChange={setBusyAction}
+                onRestaurantUpdated={loadRestaurants}
+                onNotify={(type, text) => setFeedback({ type, text })}
+                onRequestUpgrade={handleRequestUpgrade}
+              />
+            )}
+
+            {section === 'memberships' && selectedRestaurant && (
+              <MembershipsPanel
+                token={token}
+                restaurant={selectedRestaurant}
+                memberships={memberships}
+                loading={loadingMemberships}
+                entitlements={entitlements}
+                canAdmin={canAdminSelected && !isOfflineSession}
+                busyAction={busyAction}
+                onBusyChange={setBusyAction}
+                onReloadMemberships={loadMemberships}
+                onRequestRemoveMember={(membership) =>
+                  setConfirmState({ kind: 'remove_member', membership })
+                }
+                onNotify={(type, text) => setFeedback({ type, text })}
+                onRequestUpgrade={handleRequestUpgrade}
+              />
+            )}
           </Suspense>
-
-          {section === 'restaurants' && (
-            <section className="space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="relative">
-                  <label htmlFor="restaurant-search" className="sr-only">
-                    Pesquisar restaurantes
-                  </label>
-                  <Search className="w-4 h-4 text-[#556960] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    id="restaurant-search"
-                    type="search"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Pesquisar por nome ou slug..."
-                    className="w-full sm:w-72 pl-9 pr-3 py-2 text-sm bg-white border border-[#DDE4E0] rounded-lg focus:outline-2 focus:outline-[#16A34A]"
-                  />
-                </div>
-
-                <div className="inline-flex items-center gap-1 p-1 bg-[#E7ECEA] rounded-lg">
-                  {(['', 'ACTIVE', 'DRAFT', 'SUSPENDED'] as const).map((statusVal) => (
-                    <button
-                      key={statusVal || 'ALL'}
-                      type="button"
-                      onClick={() => setStatusFilter(statusVal)}
-                      className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                        statusFilter === statusVal
-                          ? 'bg-white text-[#0B3B2B] shadow-xs'
-                          : 'text-[#475850] hover:text-[#0F1F18]'
-                      }`}
-                    >
-                      {statusVal === '' ? 'Todos' : STATUS_LABELS[statusVal].label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="bg-white border border-[#DDE4E0] rounded-xl overflow-hidden">
-                {loadingRestaurants ? (
-                  <div className="p-8 text-sm text-[#556960]">A carregar estabelecimentos...</div>
-                ) : restaurants.length === 0 ? (
-                  <div className="p-10 text-center space-y-3">
-                    <p className="text-base font-bold text-[#0F1F18]">Nenhum estabelecimento registado</p>
-                    <p className="text-sm text-[#556960]">
-                      Crie o primeiro restaurante para configurar o cardápio digital e a equipa.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => setShowCreateForm(true)}
-                      className="px-4 py-2 text-sm font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-lg cursor-pointer"
-                    >
-                      Criar Primeiro Restaurante
-                    </button>
-                  </div>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse">
-                      <thead>
-                        <tr className="border-b border-[#E9EEEC] bg-[#F8FAF9] text-xs font-semibold text-[#475850]">
-                          <th className="py-3 px-6">Restaurante</th>
-                          <th className="py-3 px-6">Slug</th>
-                          <th className="py-3 px-6">Estado</th>
-                          <th className="py-3 px-6 text-right">Produtos</th>
-                          <th className="py-3 px-6 text-right">Equipa</th>
-                          <th className="py-3 px-6 text-right">Acções</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#EEF2F0] text-sm">
-                        {restaurants.map((rest) => {
-                          const isSelected = selectedRestaurant?.id === rest.id;
-                          const statusMeta = STATUS_LABELS[rest.status];
-                          return (
-                            <tr
-                              key={rest.id}
-                              className={isSelected ? 'bg-[#F2F7F4]' : 'hover:bg-[#F8FAF9]'}
-                            >
-                              <td className="py-3.5 px-6 font-semibold text-[#0F1F18]">
-                                {rest.name}
-                              </td>
-                              <td className="py-3.5 px-6 font-mono text-xs text-[#475850]">
-                                /menu/{rest.slug}
-                              </td>
-                              <td className={`py-3.5 px-6 text-xs font-semibold ${statusMeta.className}`}>
-                                <span>{statusMeta.label}</span>
-                                {rest.billingStatus?.isSuspended && (
-                                  <p className="text-[11px] font-medium text-[#DC2626] mt-0.5">
-                                    {rest.billingStatus.isExpired
-                                      ? 'Mensalidade expirada'
-                                      : 'Renovação pendente'}
-                                  </p>
-                                )}
-                                {!rest.billingStatus?.isSuspended && rest.billingStatus?.needsRenewal && (
-                                  <p className="text-[11px] font-medium text-[#D97706] mt-0.5">
-                                    {rest.billingStatus.isExpiringSoon &&
-                                    rest.billingStatus.daysUntilExpiration !== null
-                                      ? `Expira em ${rest.billingStatus.daysUntilExpiration}d`
-                                      : 'Pagamento em atraso'}
-                                  </p>
-                                )}
-                              </td>
-                              <td className="py-3.5 px-6 text-right font-mono tabular-nums text-[#2A3B33]">
-                                {rest._count?.products ?? 0}
-                              </td>
-                              <td className="py-3.5 px-6 text-right font-mono tabular-nums text-[#2A3B33]">
-                                {rest._count?.memberships ?? 0}
-                              </td>
-                              <td className="py-3.5 px-6 text-right space-x-2 whitespace-nowrap">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setSelectedId(rest.id);
-                                    setProductCategoryFilter('');
-                                    setSection('overview');
-                                  }}
-                                  className="px-3 py-1.5 text-xs font-semibold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] rounded-md cursor-pointer"
-                                >
-                                  Gerir
-                                </button>
-                                {user.globalRole === 'SUPER_ADMIN' && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setConfirmState({
-                                        kind: 'toggle_status',
-                                        restaurant: rest,
-                                        nextStatus: rest.status === 'SUSPENDED' ? 'ACTIVE' : 'SUSPENDED',
-                                      })
-                                    }
-                                    className="px-3 py-1.5 text-xs font-semibold text-[#475850] hover:text-[#0F1F18] cursor-pointer"
-                                  >
-                                    {rest.status === 'SUSPENDED' ? 'Reactivar' : 'Suspender'}
-                                  </button>
-                                )}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            </section>
-          )}
-
-          {section === 'settings' && selectedRestaurant && token && (
-            <section className="bg-white border border-[#DDE4E0] rounded-xl p-6 sm:p-8 space-y-6">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-[#E9EEEC]">
-                <div>
-                  <h2 className="text-lg font-bold text-[#0F1F18]">{selectedRestaurant.name}</h2>
-                  <p className="text-xs text-[#556960] font-mono">
-                    ID: {selectedRestaurant.id} · /menu/{selectedRestaurant.slug}
-                  </p>
-                </div>
-                {!canAdminSelected && (
-                  <span className="text-xs font-medium text-[#556960]">
-                    Modo de consulta (Funcionário)
-                  </span>
-                )}
-              </div>
-
-              <form
-                onSubmit={(e) => void handleUpdateRestaurant(e)}
-                className="grid grid-cols-1 sm:grid-cols-2 gap-5"
-              >
-                <div className="space-y-1.5">
-                  <label htmlFor="edit-name" className="block text-xs font-semibold text-[#2A3B33]">
-                    Nome comercial
-                  </label>
-                  <input
-                    id="edit-name"
-                    type="text"
-                    disabled={!canAdminSelected}
-                    value={editName}
-                    onChange={(e) => setEditName(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label htmlFor="edit-slug" className="block text-xs font-semibold text-[#2A3B33]">
-                    Endereço público (slug)
-                  </label>
-                  <input
-                    id="edit-slug"
-                    type="text"
-                    disabled={!canAdminSelected}
-                    value={editSlug}
-                    onChange={(e) => setEditSlug(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm font-mono border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
-                  />
-                </div>
-
-                <div className="sm:col-span-2 space-y-1.5">
-                  <label htmlFor="edit-desc" className="block text-xs font-semibold text-[#2A3B33]">
-                    Descrição
-                  </label>
-                  <textarea
-                    id="edit-desc"
-                    rows={3}
-                    disabled={!canAdminSelected}
-                    value={editDescription}
-                    onChange={(e) => setEditDescription(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
-                  />
-                </div>
-
-                {entitlements.brandImages ? (
-                  <>
-                    <div className="sm:col-span-2">
-                      <ImageUploader
-                        token={token}
-                        restaurantId={selectedRestaurant.id}
-                        assetType="logo"
-                        label="Logótipo do estabelecimento"
-                        value={editLogoUrl}
-                        disabled={!canAdminSelected}
-                        onChange={setEditLogoUrl}
-                      />
-                    </div>
-
-                    <div className="sm:col-span-2">
-                      <ImageUploader
-                        token={token}
-                        restaurantId={selectedRestaurant.id}
-                        assetType="cover"
-                        label="Imagem de capa do cardápio"
-                        value={editCoverUrl}
-                        disabled={!canAdminSelected}
-                        onChange={setEditCoverUrl}
-                      />
-                    </div>
-                  </>
-                ) : (
-                  <div className="sm:col-span-2">
-                    <PlanUpgradeNotice
-                      compact
-                      feature="brandImages"
-                      currentPlan={entitlements.plan}
-                      onUpgrade={handleRequestUpgrade}
-                    />
-                  </div>
-                )}
-
-                <div className="space-y-1.5">
-                  <label htmlFor="edit-whatsapp" className="block text-xs font-semibold text-[#2A3B33]">
-                    Número WhatsApp
-                  </label>
-                  <input
-                    id="edit-whatsapp"
-                    type="text"
-                    disabled={!canAdminSelected}
-                    value={editWhatsapp}
-                    onChange={(e) => setEditWhatsapp(e.target.value)}
-                    placeholder="+244 923 000 000"
-                    className="w-full px-3.5 py-2 text-sm border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label htmlFor="edit-phone" className="block text-xs font-semibold text-[#2A3B33]">
-                    Telefone alternativo
-                  </label>
-                  <input
-                    id="edit-phone"
-                    type="text"
-                    disabled={!canAdminSelected}
-                    value={editPhone}
-                    onChange={(e) => setEditPhone(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label htmlFor="edit-address" className="block text-xs font-semibold text-[#2A3B33]">
-                    Endereço / Rua
-                  </label>
-                  <input
-                    id="edit-address"
-                    type="text"
-                    disabled={!canAdminSelected}
-                    value={editAddress}
-                    onChange={(e) => setEditAddress(e.target.value)}
-                    placeholder="Ex.: Rua Comandante Gika, n.º 12"
-                    className="w-full px-3.5 py-2 text-sm border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label htmlFor="edit-neighborhood" className="block text-xs font-semibold text-[#2A3B33]">
-                    Bairro / Zona
-                  </label>
-                  <input
-                    id="edit-neighborhood"
-                    type="text"
-                    disabled={!canAdminSelected}
-                    value={editNeighborhood}
-                    onChange={(e) => setEditNeighborhood(e.target.value)}
-                    placeholder="Ex.: Maianga, Alvalade, Restinga"
-                    className="w-full px-3.5 py-2 text-sm border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label htmlFor="edit-city" className="block text-xs font-semibold text-[#2A3B33]">
-                    Cidade / Província
-                  </label>
-                  <input
-                    id="edit-city"
-                    list="angola-cities-list"
-                    type="text"
-                    disabled={!canAdminSelected}
-                    value={editCity}
-                    onChange={(e) => setEditCity(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label htmlFor="edit-hours" className="block text-xs font-semibold text-[#2A3B33]">
-                    Horário de funcionamento
-                  </label>
-                  <input
-                    id="edit-hours"
-                    type="text"
-                    disabled={!canAdminSelected}
-                    value={editHours}
-                    onChange={(e) => setEditHours(e.target.value)}
-                    placeholder="Seg–Dom · 08:00 às 22:00"
-                    className="w-full px-3.5 py-2 text-sm border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label htmlFor="edit-prep-minutes" className="block text-xs font-semibold text-[#2A3B33]">
-                    Tempo médio de preparação (minutos)
-                  </label>
-                  <input
-                    id="edit-prep-minutes"
-                    type="number"
-                    min={1}
-                    max={300}
-                    disabled={!canAdminSelected}
-                    value={editEstimatedPrepMinutes}
-                    onChange={(e) => setEditEstimatedPrepMinutes(e.target.value)}
-                    placeholder="Ex.: 25"
-                    className="w-full px-3.5 py-2 text-sm font-mono border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label htmlFor="edit-delivery-fee" className="block text-xs font-semibold text-[#2A3B33]">
-                    Taxa de entrega base (Kz)
-                  </label>
-                  <input
-                    id="edit-delivery-fee"
-                    type="number"
-                    min={0}
-                    max={100000}
-                    step="50"
-                    disabled={!canAdminSelected}
-                    value={editDeliveryFeeKz}
-                    onChange={(e) => setEditDeliveryFeeKz(e.target.value)}
-                    placeholder="Ex.: 1000 (0 para grátis)"
-                    className="w-full px-3.5 py-2 text-sm font-mono border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
-                  />
-                </div>
-
-                <div className="sm:col-span-2 bg-[#F8FAF9] border border-[#E9EEEC] rounded-xl p-4 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="text-xs font-bold text-[#0F1F18]">
-                        Localização Exacta para Proximidade (GPS) e Mapa
-                      </p>
-                      <p className="text-[11px] text-[#556960]">
-                        Permite aos clientes encontrarem o seu restaurante em &ldquo;Perto de Mim&rdquo; e abrir direcções no Google Maps.
-                      </p>
-                    </div>
-                    {canAdminSelected && (
-                      <button
-                        type="button"
-                        disabled={detectingGps}
-                        onClick={handleDetectRestaurantGps}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-lg cursor-pointer disabled:opacity-60"
-                      >
-                        <Crosshair className="w-3.5 h-3.5" />
-                        <span>{detectingGps ? 'A capturar...' : 'Capturar GPS Actual'}</span>
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div className="space-y-1">
-                      <label htmlFor="edit-latitude" className="block text-xs font-semibold text-[#2A3B33]">
-                        Latitude
-                      </label>
-                      <input
-                        id="edit-latitude"
-                        type="text"
-                        disabled={!canAdminSelected}
-                        value={editLatitude}
-                        onChange={(e) => setEditLatitude(e.target.value)}
-                        placeholder="-8.838333"
-                        className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label htmlFor="edit-longitude" className="block text-xs font-semibold text-[#2A3B33]">
-                        Longitude
-                      </label>
-                      <input
-                        id="edit-longitude"
-                        type="text"
-                        disabled={!canAdminSelected}
-                        value={editLongitude}
-                        onChange={(e) => setEditLongitude(e.target.value)}
-                        placeholder="13.234444"
-                        className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label htmlFor="edit-maps-url" className="block text-xs font-semibold text-[#2A3B33]">
-                        Link Google Maps (opcional)
-                      </label>
-                      <input
-                        id="edit-maps-url"
-                        type="url"
-                        disabled={!canAdminSelected}
-                        value={editGoogleMapsUrl}
-                        onChange={(e) => setEditGoogleMapsUrl(e.target.value)}
-                        placeholder="https://maps.google.com/..."
-                        className="w-full px-3 py-2 text-xs bg-white border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label htmlFor="edit-instagram" className="block text-xs font-semibold text-[#2A3B33]">
-                    Instagram (URL)
-                  </label>
-                  <input
-                    id="edit-instagram"
-                    type="url"
-                    disabled={!canAdminSelected}
-                    value={editInstagramUrl}
-                    onChange={(e) => setEditInstagramUrl(e.target.value)}
-                    placeholder="https://instagram.com/seurestaurante"
-                    className="w-full px-3.5 py-2 text-sm border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label htmlFor="edit-facebook" className="block text-xs font-semibold text-[#2A3B33]">
-                    Facebook (URL)
-                  </label>
-                  <input
-                    id="edit-facebook"
-                    type="url"
-                    disabled={!canAdminSelected}
-                    value={editFacebookUrl}
-                    onChange={(e) => setEditFacebookUrl(e.target.value)}
-                    placeholder="https://facebook.com/seurestaurante"
-                    className="w-full px-3.5 py-2 text-sm border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
-                  />
-                </div>
-
-                {/* Loyalty Program Settings */}
-                {entitlements.loyaltyProgram ? (
-                  <div className="sm:col-span-2 bg-[#F8FAF9] border border-[#E9EEEC] rounded-xl p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <p className="text-xs font-bold text-[#0F1F18]">
-                          Programa de Fidelidade (Cartão de Carimbos)
-                        </p>
-                        <p className="text-[11px] text-[#556960]">
-                          Clientes com conta ganham +1 carimbo por cada pedido concluído para fidelização recorrente.
-                        </p>
-                      </div>
-                      <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#0B3B2B] cursor-pointer">
-                        <input
-                          id="edit-loyalty-enabled"
-                          type="checkbox"
-                          disabled={!canAdminSelected}
-                          checked={editLoyaltyEnabled}
-                          onChange={(e) => setEditLoyaltyEnabled(e.target.checked)}
-                          className="rounded border-[#DDE4E0]"
-                        />
-                        <span>Activar fidelidade</span>
-                      </label>
-                    </div>
-
-                    {editLoyaltyEnabled && (
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <div className="space-y-1">
-                          <label
-                            htmlFor="edit-loyalty-target"
-                            className="block text-xs font-semibold text-[#2A3B33]"
-                          >
-                            Pedidos para prémio (2–30)
-                          </label>
-                          <input
-                            id="edit-loyalty-target"
-                            type="number"
-                            min={2}
-                            max={30}
-                            disabled={!canAdminSelected}
-                            value={editLoyaltyTargetOrders}
-                            onChange={(e) => setEditLoyaltyTargetOrders(e.target.value)}
-                            className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
-                          />
-                        </div>
-                        <div className="sm:col-span-2 space-y-1">
-                          <label
-                            htmlFor="edit-loyalty-reward"
-                            className="block text-xs font-semibold text-[#2A3B33]"
-                          >
-                            Prémio oferecido ao cliente
-                          </label>
-                          <input
-                            id="edit-loyalty-reward"
-                            type="text"
-                            maxLength={160}
-                            disabled={!canAdminSelected}
-                            value={editLoyaltyRewardText}
-                            onChange={(e) => setEditLoyaltyRewardText(e.target.value)}
-                            placeholder="Ex.: 1 Hambúrguer Clássico ou Bebida Grátis"
-                            className="w-full px-3 py-2 text-xs bg-white border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className="sm:col-span-2">
-                    <PlanUpgradeNotice
-                      compact
-                      feature="loyaltyProgram"
-                      currentPlan={entitlements.plan}
-                      onUpgrade={handleRequestUpgrade}
-                    />
-                  </div>
-                )}
-
-                {entitlements.paymentCoordinates ? (
-                  <div className="sm:col-span-2 bg-[#F8FAF9] border border-[#E9EEEC] rounded-xl p-4 space-y-3">
-                    <div>
-                      <p className="text-xs font-bold text-[#0F1F18]">
-                        Coordenadas de Pagamento para Clientes (Multicaixa Express / IBAN)
-                      </p>
-                      <p className="text-[11px] text-[#556960]">
-                        Opcional: quando preenchidos, os clientes vêem estes dados para pagar ao finalizar o pedido ou ao pedir a conta na mesa.
-                      </p>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div className="space-y-1">
-                        <label htmlFor="edit-pay-express" className="block text-xs font-semibold text-[#2A3B33]">
-                          Telemóvel Multicaixa Express
-                        </label>
-                        <input
-                          id="edit-pay-express"
-                          type="text"
-                          maxLength={40}
-                          disabled={!canAdminSelected}
-                          value={editPaymentExpressPhone}
-                          onChange={(e) => setEditPaymentExpressPhone(e.target.value)}
-                          placeholder="+244 923 000 000"
-                          className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
-                        />
-                      </div>
-
-                      <div className="space-y-1">
-                        <label htmlFor="edit-pay-iban" className="block text-xs font-semibold text-[#2A3B33]">
-                          IBAN do Restaurante
-                        </label>
-                        <input
-                          id="edit-pay-iban"
-                          type="text"
-                          maxLength={50}
-                          disabled={!canAdminSelected}
-                          value={editPaymentIban}
-                          onChange={(e) => setEditPaymentIban(e.target.value)}
-                          placeholder="AO06 0040 0000 ..."
-                          className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
-                        />
-                      </div>
-
-                      <div className="space-y-1">
-                        <label htmlFor="edit-pay-bank" className="block text-xs font-semibold text-[#2A3B33]">
-                          Banco (opcional)
-                        </label>
-                        <input
-                          id="edit-pay-bank"
-                          type="text"
-                          maxLength={80}
-                          disabled={!canAdminSelected}
-                          value={editPaymentBankName}
-                          onChange={(e) => setEditPaymentBankName(e.target.value)}
-                          placeholder="Ex.: BAI, BFA, Atlântico"
-                          className="w-full px-3 py-2 text-xs bg-white border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
-                        />
-                      </div>
-
-                      <div className="space-y-1">
-                        <label htmlFor="edit-pay-holder" className="block text-xs font-semibold text-[#2A3B33]">
-                          Titular da Conta (opcional)
-                        </label>
-                        <input
-                          id="edit-pay-holder"
-                          type="text"
-                          maxLength={120}
-                          disabled={!canAdminSelected}
-                          value={editPaymentAccountHolder}
-                          onChange={(e) => setEditPaymentAccountHolder(e.target.value)}
-                          placeholder="Nome do restaurante ou proprietário"
-                          className="w-full px-3 py-2 text-xs bg-white border border-[#DDE4E0] rounded-lg disabled:bg-[#F4F6F5]"
-                        />
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="sm:col-span-2">
-                    <PlanUpgradeNotice
-                      compact
-                      feature="paymentCoordinates"
-                      currentPlan={entitlements.plan}
-                      onUpgrade={handleRequestUpgrade}
-                    />
-                  </div>
-                )}
-
-                <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-4 pt-2">
-                  <div className="flex flex-wrap items-center gap-5">
-                    <label className="inline-flex items-center gap-2 text-sm text-[#2A3B33] cursor-pointer">
-                      <input
-                        type="checkbox"
-                        disabled={!canAdminSelected}
-                        checked={editDelivery}
-                        onChange={(e) => setEditDelivery(e.target.checked)}
-                        className="rounded border-[#DDE4E0]"
-                      />
-                      <span>Aceitar entregas ao domicílio</span>
-                    </label>
-
-                    <label className="inline-flex items-center gap-2 text-sm text-[#2A3B33] cursor-pointer">
-                      <input
-                        id="edit-is-open-now"
-                        type="checkbox"
-                        disabled={!canAdminSelected}
-                        checked={editIsOpenNow}
-                        onChange={(e) => setEditIsOpenNow(e.target.checked)}
-                        className="rounded border-[#DDE4E0]"
-                      />
-                      <span>Aberto para receber pedidos agora</span>
-                    </label>
-                  </div>
-
-                  {canAdminSelected && (
-                    <button
-                      type="submit"
-                      disabled={busyAction}
-                      className="px-5 py-2 text-sm font-semibold text-white bg-[#16A34A] hover:bg-[#15803D] rounded-lg transition-colors cursor-pointer disabled:opacity-60"
-                    >
-                      {busyAction ? 'A guardar...' : 'Guardar Alterações'}
-                    </button>
-                  )}
-                </div>
-              </form>
-            </section>
-          )}
-
-          {section === 'memberships' && selectedRestaurant && (
-            <section className="space-y-6">
-              <div className="bg-white border border-[#DDE4E0] rounded-xl px-6 py-4 flex flex-wrap items-center justify-between gap-3">
-                <div className="space-y-0.5">
-                  <p className="text-xs font-bold text-[#0F1F18]">
-                    Quota de Equipa — Plano {PLAN_LABELS[entitlements.plan]}
-                  </p>
-                  <p className="text-xs text-[#556960]">
-                    {entitlements.maxTeamMembers === null
-                      ? 'Membros ilimitados disponíveis no seu plano.'
-                      : `O seu plano permite até ${entitlements.maxTeamMembers} ${
-                          entitlements.maxTeamMembers === 1 ? 'utilizador' : 'utilizadores'
-                        } na equipa.`}
-                  </p>
-                </div>
-                <span className="font-mono text-xs font-bold tabular-nums px-3 py-1 rounded-lg bg-[#F4F6F5] border border-[#DDE4E0] text-[#0B3B2B]">
-                  {memberships.length} /{' '}
-                  {entitlements.maxTeamMembers === null ? '∞' : entitlements.maxTeamMembers}
-                </span>
-              </div>
-
-              {canAdminSelected &&
-                (entitlements.maxTeamMembers !== null &&
-                memberships.length >= entitlements.maxTeamMembers ? (
-                  <PlanUpgradeNotice
-                    compact
-                    title="Limite de Membros na Equipa Atingido"
-                    description={`Atingiu o limite de ${entitlements.maxTeamMembers} ${
-                      entitlements.maxTeamMembers === 1 ? 'utilizador' : 'utilizadores'
-                    } do plano ${PLAN_LABELS[entitlements.plan]}. Actualize o plano para adicionar mais colaboradores.`}
-                    currentPlan={entitlements.plan}
-                    requiredPlan={entitlements.plan === 'START' ? 'PRO' : 'PREMIUM'}
-                    onUpgrade={handleRequestUpgrade}
-                  />
-                ) : (
-                <div className="bg-white border border-[#DDE4E0] rounded-xl p-6 space-y-4">
-                  <h2 className="text-base font-bold text-[#0F1F18]">
-                    Associar Utilizador a {selectedRestaurant.name}
-                  </h2>
-                  <form
-                    onSubmit={(e) => void handleAddMember(e)}
-                    className="grid grid-cols-1 sm:grid-cols-4 gap-4 items-end"
-                  >
-                    <div className="sm:col-span-2 space-y-1.5">
-                      <label htmlFor="member-email" className="block text-xs font-semibold text-[#2A3B33]">
-                        Email da conta existente
-                      </label>
-                      <input
-                        id="member-email"
-                        type="email"
-                        required
-                        value={memberEmail}
-                        onChange={(e) => setMemberEmail(e.target.value)}
-                        placeholder="colaborador@restaurante.ao"
-                        className="w-full px-3.5 py-2 text-sm border border-[#DDE4E0] rounded-lg"
-                      />
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label htmlFor="member-role" className="block text-xs font-semibold text-[#2A3B33]">
-                        Papel
-                      </label>
-                      <select
-                        id="member-role"
-                        value={memberRole}
-                        onChange={(e) => setMemberRole(e.target.value as RestaurantRole)}
-                        className="w-full px-3.5 py-2 text-sm bg-white border border-[#DDE4E0] rounded-lg"
-                      >
-                        <option value="STAFF">STAFF</option>
-                        <option value="RESTAURANT_ADMIN">RESTAURANT ADMIN</option>
-                      </select>
-                    </div>
-
-                    <button
-                      type="submit"
-                      disabled={busyAction}
-                      className="px-4 py-2 text-sm font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-lg cursor-pointer disabled:opacity-60"
-                    >
-                      Adicionar
-                    </button>
-
-                    <div className="sm:col-span-4 flex flex-wrap gap-6 text-xs text-[#2A3B33]">
-                      <label className="inline-flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={memberOrders}
-                          onChange={(e) => setMemberOrders(e.target.checked)}
-                        />
-                        <span>Pode gerir pedidos</span>
-                      </label>
-                      <label className="inline-flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={memberAvailability}
-                          onChange={(e) => setMemberAvailability(e.target.checked)}
-                        />
-                        <span>Pode gerir disponibilidade de produtos</span>
-                      </label>
-                    </div>
-                  </form>
-                </div>
-              ))}
-
-              <div className="bg-white border border-[#DDE4E0] rounded-xl overflow-hidden">
-                {loadingMemberships ? (
-                  <div className="p-6 text-sm text-[#556960]">A carregar equipa...</div>
-                ) : memberships.length === 0 ? (
-                  <div className="p-8 text-center text-sm text-[#556960]">
-                    Nenhum membro associado a este estabelecimento.
-                  </div>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse">
-                      <thead>
-                        <tr className="border-b border-[#E9EEEC] bg-[#F8FAF9] text-xs font-semibold text-[#475850]">
-                          <th className="py-3 px-6">Utilizador</th>
-                          <th className="py-3 px-6">Papel</th>
-                          <th className="py-3 px-6">Pedidos</th>
-                          <th className="py-3 px-6">Disponibilidade</th>
-                          {canAdminSelected && <th className="py-3 px-6 text-right">Acções</th>}
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#EEF2F0] text-sm">
-                        {memberships.map((m) => (
-                          <tr key={m.id} className="hover:bg-[#F8FAF9]">
-                            <td className="py-3 px-6">
-                              <p className="font-semibold text-[#0F1F18]">{m.user.name}</p>
-                              <p className="text-xs text-[#556960]">{m.user.email}</p>
-                            </td>
-                            <td className="py-3 px-6 font-mono text-xs text-[#0B3B2B]">{m.role}</td>
-                            <td className="py-3 px-6">
-                              <button
-                                type="button"
-                                disabled={!canAdminSelected || busyAction}
-                                onClick={() => void handleTogglePermission(m, 'canManageOrders')}
-                                className="text-xs font-medium text-[#2A3B33] hover:underline disabled:opacity-60 cursor-pointer"
-                              >
-                                {m.canManageOrders ? 'Permitido' : 'Restrito'}
-                              </button>
-                            </td>
-                            <td className="py-3 px-6">
-                              <button
-                                type="button"
-                                disabled={!canAdminSelected || busyAction}
-                                onClick={() => void handleTogglePermission(m, 'canManageAvailability')}
-                                className="text-xs font-medium text-[#2A3B33] hover:underline disabled:opacity-60 cursor-pointer"
-                              >
-                                {m.canManageAvailability ? 'Permitido' : 'Restrito'}
-                              </button>
-                            </td>
-                            {canAdminSelected && (
-                              <td className="py-3 px-6 text-right">
-                                <button
-                                  type="button"
-                                  aria-label={`Remover acesso de ${m.user.name}`}
-                                  onClick={() =>
-                                    setConfirmState({ kind: 'remove_member', membership: m })
-                                  }
-                                  className="p-2 text-[#DC2626] hover:bg-[#FEF2F2] rounded-lg cursor-pointer"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
-                              </td>
-                            )}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            </section>
-          )}
         </main>
+
+        {/* Mobile Thumb-Zone Bottom Navigation Bar */}
+        <nav
+          aria-label="Atalhos principais do painel"
+          className="print:hidden lg:hidden fixed bottom-0 left-0 right-0 z-20 bg-white/95 backdrop-blur-md border-t border-[#DDE4E0] pb-[env(safe-area-inset-bottom)]"
+        >
+          <div className="grid grid-cols-5 h-16 items-center px-1">
+            {(isSuperAdmin
+              ? ([
+                  { key: 'admin_overview', label: 'Global', icon: ShieldCheck, disabled: false, badge: 0 },
+                  { key: 'admin_menus', label: 'Menus', icon: Globe, disabled: false, badge: 0 },
+                  { key: 'admin_orders', label: 'Pedidos', icon: ShoppingBag, disabled: false, badge: 0 },
+                  {
+                    key: 'admin_subscriptions',
+                    label: 'Planos',
+                    icon: CreditCard,
+                    disabled: false,
+                    badge: unreadRenewalsAlertsCount,
+                  },
+                ] as const)
+              : ([
+                  {
+                    key: 'overview',
+                    label: 'Visão',
+                    icon: LayoutDashboard,
+                    disabled: !selectedRestaurant,
+                    badge: 0,
+                  },
+                  {
+                    key: 'orders',
+                    label: 'Pedidos',
+                    icon: ShoppingBag,
+                    disabled: !selectedRestaurant,
+                    badge: unreadOrdersAlertsCount,
+                  },
+                  {
+                    key: 'products',
+                    label: 'Produtos',
+                    icon: Package,
+                    disabled: !selectedRestaurant,
+                    badge: 0,
+                  },
+                  {
+                    key: 'categories',
+                    label: 'Categorias',
+                    icon: FolderTree,
+                    disabled: !selectedRestaurant,
+                    badge: 0,
+                  },
+                ] as const)
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const active = section === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  disabled={tab.disabled}
+                  onClick={() => {
+                    setSection(tab.key);
+                    setMobileSidebarOpen(false);
+                  }}
+                  className={`relative min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl px-1 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                    active ? 'text-[#0B3B2B]' : 'text-[#556960] hover:text-[#0F1F18]'
+                  }`}
+                >
+                  <div className="relative">
+                    <Icon className={`w-5 h-5 ${active ? 'stroke-[2.4]' : 'stroke-[1.9]'}`} />
+                    {tab.badge > 0 && (
+                      <span className="absolute -top-1.5 -right-2.5 px-1 min-w-[16px] h-4 flex items-center justify-center text-[9px] font-mono font-bold tabular-nums rounded-full bg-[#D97706] text-white">
+                        {tab.badge > 9 ? '9+' : tab.badge}
+                      </span>
+                    )}
+                  </div>
+                  <span
+                    className={`text-[10px] leading-tight truncate max-w-full ${
+                      active ? 'font-bold text-[#16A34A]' : 'font-medium'
+                    }`}
+                  >
+                    {tab.label}
+                  </span>
+                </button>
+              );
+            })}
+
+            <button
+              type="button"
+              onClick={() => setMobileSidebarOpen(true)}
+              className="min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[#556960] hover:text-[#0F1F18] cursor-pointer"
+            >
+              <Menu className="w-5 h-5" />
+              <span className="text-[10px] font-medium leading-tight">Mais</span>
+            </button>
+          </div>
+        </nav>
       </div>
 
       <datalist id="angola-cities-list">

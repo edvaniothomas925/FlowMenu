@@ -1,32 +1,56 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, ArrowLeft, CheckCircle2, Eye, EyeOff, KeyRound, LogOut, Shield } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Lock,
+  LogOut,
+  Shield,
+  Trash2,
+  WifiOff,
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
+import { useOnlineStatus } from '../hooks/usePWAInstall.ts';
 import {
   ApiError,
   fetchBootstrapStatus,
   fetchGoogleAuthUrl,
+  postForgotPassword,
+  postResetPassword,
   postVerifyGoogleIdToken,
 } from '../services/api.ts';
+import { OFFLINE_PIN_REGEX } from '../services/offlineAuthVault.ts';
+import {
+  DEMO_CUSTOMER_ACCOUNTS,
+  DEMO_RESTAURANT_ACCOUNTS,
+} from '../shared/demoAccounts.ts';
+import type { DemoAccountKey } from '../shared/demoAccounts.ts';
 import { ANGOLA_CITIES_SUGGESTIONS } from '../shared/geo.ts';
 import { FREE_TRIAL_DAYS } from '../shared/health.ts';
 import {
   bootstrapSuperAdminSchema,
   completeGoogleOnboardingSchema,
+  forgotPasswordSchema,
   loginSchema,
   registerSchema,
+  resetPasswordSchema,
 } from '../shared/validation.ts';
 import type { AuthUser, BootstrapStatusResponse } from '../types/auth.ts';
 
-type AuthTab = 'login' | 'register' | 'bootstrap';
+type AuthTab = 'login' | 'register' | 'bootstrap' | 'forgot' | 'reset';
 type AccountType = 'customer' | 'restaurant';
 
 function resolveRedirectTarget(
   user: AuthUser,
   redirectParam: string | null,
 ): string {
-  if (redirectParam && redirectParam.startsWith('/') && !redirectParam.startsWith('//')) {
+  if (redirectParam && redirectParam.startsWith('/') && !/^\/[\\/]/.test(redirectParam)) {
     return redirectParam;
   }
   if (user.globalRole === 'SUPER_ADMIN' || user.memberships.length > 0) {
@@ -61,21 +85,39 @@ function GoogleIcon() {
 export function AuthPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const isOnline = useOnlineStatus();
   const {
     user,
     isAuthenticated,
     initializingSession,
+    offlineVaultSummary,
+    offlineFallbackRecommended,
+    sessionSyncNotice,
     login,
+    loginDemo,
     register,
     loginWithGoogleResult,
     completeOnboarding,
     bootstrapSuperAdmin,
+    unlockOfflineSession,
+    disableOfflineAccess,
+    dismissSessionSyncNotice,
     logout,
   } = useAuth();
 
-  const initialTab: AuthTab = searchParams.get('modo') === 'registar' ? 'register' : 'login';
+  const modoParam = searchParams.get('modo');
+  const etapaParam = searchParams.get('etapa');
+  const initialTab: AuthTab =
+    modoParam === 'registar'
+      ? 'register'
+      : modoParam === 'recuperar'
+        ? etapaParam === 'codigo'
+          ? 'reset'
+          : 'forgot'
+        : 'login';
   const initialAccountType: AccountType =
     searchParams.get('tipo') === 'cliente' ? 'customer' : 'restaurant';
+  const offlineParam = searchParams.get('offline') === '1';
   const redirectParam = searchParams.get('redirect');
 
   const [activeTab, setActiveTab] = useState<AuthTab>(initialTab);
@@ -89,6 +131,16 @@ export function AuthPage() {
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [restaurantName, setRestaurantName] = useState('');
+  const [recoveryCode, setRecoveryCode] = useState('');
+
+  // Offline PIN unlock state
+  const [preferOfflineUnlock, setPreferOfflineUnlock] = useState(
+    () => offlineParam || !isOnline || offlineFallbackRecommended,
+  );
+  const [offlinePin, setOfflinePin] = useState('');
+  const [showOfflinePin, setShowOfflinePin] = useState(false);
+  const [unlockingOffline, setUnlockingOffline] = useState(false);
+  const [lockCountdownSec, setLockCountdownSec] = useState(0);
 
   // Post-Google account configuration (onboarding) state
   const [onboardingAccountType, setOnboardingAccountType] = useState<AccountType>('restaurant');
@@ -102,13 +154,36 @@ export function AuthPage() {
 
   const [submitting, setSubmitting] = useState(false);
   const [googleBusy, setGoogleBusy] = useState(false);
+  const [demoBusyKey, setDemoBusyKey] = useState<DemoAccountKey | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   const popupRef = useRef<Window | null>(null);
   const googleVerifyingRef = useRef(false);
   const rememberMeRef = useRef(rememberMe);
   rememberMeRef.current = rememberMe;
   const needsOnboarding = Boolean(isAuthenticated && user && user.onboardingCompleted === false);
+  const hasUsableOfflineVault = Boolean(offlineVaultSummary && !offlineVaultSummary.isExpired);
+
+  useEffect(() => {
+    if (hasUsableOfflineVault && (offlineParam || !isOnline || offlineFallbackRecommended)) {
+      setPreferOfflineUnlock(true);
+    }
+  }, [hasUsableOfflineVault, offlineParam, isOnline, offlineFallbackRecommended]);
+
+  useEffect(() => {
+    if (!offlineVaultSummary?.lockedUntil) {
+      setLockCountdownSec(0);
+      return;
+    }
+    const updateCountdown = () => {
+      const remainingMs = Date.parse(offlineVaultSummary.lockedUntil!) - Date.now();
+      setLockCountdownSec(remainingMs > 0 ? Math.ceil(remainingMs / 1000) : 0);
+    };
+    updateCountdown();
+    const timer = window.setInterval(updateCountdown, 1000);
+    return () => window.clearInterval(timer);
+  }, [offlineVaultSummary?.lockedUntil]);
 
   useEffect(() => {
     if (initializingSession) return;
@@ -125,6 +200,9 @@ export function AuthPage() {
   }, [user]);
 
   useEffect(() => {
+    if (!isOnline) {
+      return;
+    }
     let active = true;
     fetchBootstrapStatus()
       .then((status) => {
@@ -143,11 +221,14 @@ export function AuthPage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [isOnline]);
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) {
+        return;
+      }
+      if (!popupRef.current || event.source !== popupRef.current) {
         return;
       }
       const data = event.data as
@@ -237,6 +318,7 @@ export function AuthPage() {
   function switchTab(next: AuthTab): void {
     setActiveTab(next);
     setErrorMessage(null);
+    setSuccessMessage(null);
   }
 
   async function handleGoogleLogin(): Promise<void> {
@@ -274,9 +356,79 @@ export function AuthPage() {
     }
   }
 
+  async function handleDemoLogin(accountKey: DemoAccountKey): Promise<void> {
+    if (!isOnline || submitting || googleBusy || demoBusyKey !== null) return;
+    setErrorMessage(null);
+    setDemoBusyKey(accountKey);
+    try {
+      const loggedUser = await loginDemo({ accountKey, rememberMe });
+      navigate(resolveRedirectTarget(loggedUser, redirectParam), { replace: true });
+    } catch (err: unknown) {
+      setErrorMessage(
+        err instanceof ApiError
+          ? err.message
+          : 'Não foi possível iniciar a conta de demonstração.',
+      );
+    } finally {
+      setDemoBusyKey(null);
+    }
+  }
+
   async function handleSubmit(event: FormEvent): Promise<void> {
     event.preventDefault();
     setErrorMessage(null);
+    setSuccessMessage(null);
+
+    if (activeTab === 'forgot') {
+      const parsed = forgotPasswordSchema.safeParse({ email });
+      if (!parsed.success) {
+        setErrorMessage(parsed.error.issues[0]?.message ?? 'Introduza um email válido.');
+        return;
+      }
+      setSubmitting(true);
+      try {
+        const res = await postForgotPassword(parsed.data.email);
+        setSuccessMessage(res.message);
+      } catch (err: unknown) {
+        setErrorMessage(
+          err instanceof ApiError
+            ? err.message
+            : 'Não foi possível registar o pedido de recuperação.',
+        );
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    if (activeTab === 'reset') {
+      const parsed = resetPasswordSchema.safeParse({
+        email,
+        code: recoveryCode,
+        password,
+      });
+      if (!parsed.success) {
+        setErrorMessage(parsed.error.issues[0]?.message ?? 'Dados de recuperação inválidos.');
+        return;
+      }
+      setSubmitting(true);
+      try {
+        const res = await postResetPassword(parsed.data);
+        setPassword('');
+        setRecoveryCode('');
+        setActiveTab('login');
+        setSuccessMessage(res.message);
+      } catch (err: unknown) {
+        setErrorMessage(
+          err instanceof ApiError
+            ? err.message
+            : 'Não foi possível actualizar a palavra-passe.',
+        );
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
 
     if (activeTab === 'login') {
       const parsed = loginSchema.safeParse({ email, password, rememberMe });
@@ -384,6 +536,50 @@ export function AuthPage() {
       setSubmitting(false);
     }
   }
+
+  async function handleUnlockOffline(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    setErrorMessage(null);
+    dismissSessionSyncNotice();
+
+    const cleanPin = offlinePin.trim();
+    if (!OFFLINE_PIN_REGEX.test(cleanPin)) {
+      setErrorMessage('Introduza o seu PIN offline de 4 a 6 dígitos numéricos.');
+      return;
+    }
+
+    setUnlockingOffline(true);
+    try {
+      const res = await unlockOfflineSession(cleanPin);
+      if (res.ok) {
+        setOfflinePin('');
+        navigate(resolveRedirectTarget(res.payload.user, redirectParam), { replace: true });
+        return;
+      }
+      setOfflinePin('');
+      setErrorMessage(res.message);
+      if (res.reason === 'WIPED_MAX_ATTEMPTS' || res.reason === 'EXPIRED') {
+        setPreferOfflineUnlock(false);
+      }
+    } finally {
+      setUnlockingOffline(false);
+    }
+  }
+
+  async function handleForgetOfflineDevice(): Promise<void> {
+    setErrorMessage(null);
+    await disableOfflineAccess();
+    setOfflinePin('');
+    setPreferOfflineUnlock(false);
+  }
+
+  const showOfflineUnlockCard = Boolean(hasUsableOfflineVault && preferOfflineUnlock);
+  const offlineExpiresDateLabel = offlineVaultSummary
+    ? new Date(offlineVaultSummary.expiresAt).toLocaleDateString('pt-PT', {
+        day: '2-digit',
+        month: 'short',
+      })
+    : null;
 
   return (
     <div className="min-h-screen bg-[#F4F6F5] text-[#0F1F18] flex flex-col">
@@ -609,8 +805,152 @@ export function AuthPage() {
               </button>
             </div>
           </div>
+        ) : showOfflineUnlockCard && offlineVaultSummary ? (
+          <div
+            data-testid="offline-unlock-card"
+            className="w-full max-w-md bg-white border border-[#DDE4E0] rounded-xl p-6 sm:p-8 space-y-5"
+          >
+            <div className="space-y-1.5">
+              <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0B3B2B]">
+                {!isOnline ? (
+                  <>
+                    <WifiOff className="w-3.5 h-3.5 text-[#D97706]" />
+                    <span>Sem ligação à internet · Cofre Encriptado</span>
+                  </>
+                ) : (
+                  <>
+                    <Lock className="w-3.5 h-3.5 text-[#16A34A]" />
+                    <span>Acesso Rápido Offline com PIN</span>
+                  </>
+                )}
+              </div>
+              <h1 className="text-2xl font-bold text-[#0F1F18] tracking-tight">
+                Desbloquear Sessão
+              </h1>
+              <p className="text-xs text-[#556960] leading-relaxed">
+                Introduza o PIN de 4 a 6 dígitos configurado neste dispositivo para consultar os seus dados sem precisar de internet.
+              </p>
+            </div>
+
+            <div className="bg-[#F8FAF9] border border-[#DDE4E0] rounded-xl p-3.5 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-sm font-bold text-[#0F1F18] truncate">
+                  {offlineVaultSummary.accountHintName}
+                </p>
+                <span className="text-[11px] font-semibold text-[#0B3B2B] shrink-0">
+                  {offlineVaultSummary.accountRoleLabel}
+                </span>
+              </div>
+              <p className="text-xs font-mono text-[#556960] truncate">
+                {offlineVaultSummary.maskedEmail}
+              </p>
+              <p className="text-[11px] text-[#556960]">
+                Válido até {offlineExpiresDateLabel} · {offlineVaultSummary.remainingAttempts}{' '}
+                {offlineVaultSummary.remainingAttempts === 1
+                  ? 'tentativa restante'
+                  : 'tentativas restantes'}
+              </p>
+            </div>
+
+            {sessionSyncNotice && (
+              <div
+                role="status"
+                className="p-3 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] text-xs text-[#92400E]"
+              >
+                {sessionSyncNotice}
+              </div>
+            )}
+
+            {errorMessage && (
+              <div
+                role="alert"
+                data-testid="offline-unlock-error"
+                className="p-3.5 rounded-lg border border-[#FECACA] bg-[#FEF2F2] text-xs font-medium text-[#991B1B]"
+              >
+                {errorMessage}
+              </div>
+            )}
+
+            <form onSubmit={(e) => void handleUnlockOffline(e)} noValidate className="space-y-4">
+              <div className="space-y-1.5">
+                <label htmlFor="offline-unlock-pin" className="block text-xs font-semibold text-[#2A3B33]">
+                  PIN do dispositivo (4 a 6 dígitos)
+                </label>
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-[#556960] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="offline-unlock-pin"
+                    type={showOfflinePin ? 'text' : 'password'}
+                    inputMode="numeric"
+                    pattern="[0-9]{4,6}"
+                    maxLength={6}
+                    autoFocus
+                    required
+                    disabled={lockCountdownSec > 0 || unlockingOffline}
+                    value={offlinePin}
+                    onChange={(e) => setOfflinePin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="••••"
+                    className="w-full pl-9 pr-10 py-2.5 text-base font-mono tracking-[0.35em] bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A] disabled:bg-[#F4F6F5]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowOfflinePin((prev) => !prev)}
+                    aria-label={showOfflinePin ? 'Ocultar PIN' : 'Mostrar PIN'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#556960] hover:text-[#0F1F18] cursor-pointer"
+                  >
+                    {showOfflinePin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={unlockingOffline || lockCountdownSec > 0}
+                data-testid="offline-unlock-submit"
+                className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+              >
+                {lockCountdownSec > 0
+                  ? `Bloqueado temporariamente (${lockCountdownSec}s)`
+                  : unlockingOffline
+                    ? 'A desencriptar...'
+                    : 'Desbloquear Sessão Offline'}
+              </button>
+            </form>
+
+            <div className="pt-3 border-t border-[#EEF2F0] flex flex-wrap items-center justify-between gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setErrorMessage(null);
+                  setPreferOfflineUnlock(false);
+                }}
+                className="font-semibold text-[#0B3B2B] hover:underline cursor-pointer"
+              >
+                Entrar com email / Google
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleForgetOfflineDevice()}
+                className="inline-flex items-center gap-1 font-medium text-[#991B1B] hover:underline cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Esquecer dispositivo</span>
+              </button>
+            </div>
+          </div>
         ) : (
-          <div className="w-full max-w-md bg-white border border-[#DDE4E0] rounded-xl p-6 sm:p-8 space-y-6">
+          <div
+            className={
+              activeTab === 'login' && bootstrapStatus?.demoAccountsEnabled
+                ? 'w-full max-w-4xl grid grid-cols-1 lg:grid-cols-12 gap-6 items-start'
+                : 'w-full max-w-md'
+            }
+          >
+            <div
+              className={`${
+                activeTab === 'login' && bootstrapStatus?.demoAccountsEnabled ? 'lg:col-span-6' : 'w-full'
+              } bg-white border border-[#DDE4E0] rounded-xl p-6 sm:p-8 space-y-6`}
+            >
             <div className="space-y-1">
               <p className="text-xs font-medium text-[#556960]">FlowBusiness · Acesso Seguro</p>
               <h1 className="text-2xl font-bold text-[#0F1F18] tracking-tight">
@@ -620,11 +960,58 @@ export function AuthPage() {
                     ? accountType === 'customer'
                       ? 'Criar Conta de Cliente'
                       : 'Criar Conta de Restaurante'
-                    : 'Configurar Super Admin'}
+                    : activeTab === 'forgot'
+                      ? 'Recuperar Palavra-passe'
+                      : activeTab === 'reset'
+                        ? 'Definir Nova Palavra-passe'
+                        : 'Configurar Super Admin'}
               </h1>
             </div>
 
-            {bootstrapStatus && !bootstrapStatus.databaseConfigured && (
+            {sessionSyncNotice && (
+              <div
+                role="status"
+                className="p-3.5 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] text-xs text-[#92400E]"
+              >
+                {sessionSyncNotice}
+              </div>
+            )}
+
+            {hasUsableOfflineVault && offlineVaultSummary && (
+              <button
+                type="button"
+                onClick={() => {
+                  setErrorMessage(null);
+                  setPreferOfflineUnlock(true);
+                }}
+                data-testid="switch-to-offline-unlock-btn"
+                className="w-full px-3.5 py-3 rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] hover:bg-[#DCFCE7] text-left flex items-center justify-between gap-3 transition-colors cursor-pointer"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-[#0B3B2B]">
+                    Desbloquear com PIN Offline ({offlineVaultSummary.maskedEmail})
+                  </p>
+                  <p className="text-[11px] text-[#166534] truncate">
+                    Cofre encriptado pronto neste dispositivo {!isOnline ? '(sem internet)' : ''}
+                  </p>
+                </div>
+                <KeyRound className="w-4 h-4 text-[#16A34A] shrink-0" />
+              </button>
+            )}
+
+            {!isOnline && !hasUsableOfflineVault && (
+              <div className="p-3.5 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] text-xs text-[#92400E] flex items-start gap-2.5">
+                <WifiOff className="w-4 h-4 shrink-0 mt-0.5 text-[#D97706]" />
+                <div>
+                  <p className="font-semibold">Sem ligação à internet</p>
+                  <p className="mt-0.5 leading-relaxed">
+                    Para iniciar sessão pela primeira vez neste dispositivo é necessária ligação à internet. Depois pode activar o acesso rápido offline com PIN.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {bootstrapStatus && !bootstrapStatus.databaseConfigured && isOnline && (
               <div className="p-4 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] text-xs text-[#92400E] flex items-start gap-2.5">
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#D97706]" />
                 <div>
@@ -638,45 +1025,47 @@ export function AuthPage() {
               </div>
             )}
 
-            <div
-              role="tablist"
-              aria-label="Modo de autenticação"
-              className="grid grid-cols-2 gap-1 p-1 bg-[#E7ECEA] rounded-lg"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'login'}
-                onClick={() => switchTab('login')}
-                className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
-                  activeTab === 'login'
-                    ? 'bg-white text-[#0B3B2B] shadow-xs'
-                    : 'text-[#475850] hover:text-[#0F1F18]'
-                }`}
+            {(activeTab === 'login' || activeTab === 'register') && (
+              <div
+                role="tablist"
+                aria-label="Modo de autenticação"
+                className="grid grid-cols-2 gap-1 p-1 bg-[#E7ECEA] rounded-lg"
               >
-                Entrar
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'register'}
-                onClick={() => switchTab('register')}
-                className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
-                  activeTab === 'register'
-                    ? 'bg-white text-[#0B3B2B] shadow-xs'
-                    : 'text-[#475850] hover:text-[#0F1F18]'
-                }`}
-              >
-                Criar Conta
-              </button>
-            </div>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'login'}
+                  onClick={() => switchTab('login')}
+                  className={`min-h-[42px] sm:min-h-0 py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                    activeTab === 'login'
+                      ? 'bg-white text-[#0B3B2B] shadow-xs'
+                      : 'text-[#475850] hover:text-[#0F1F18]'
+                  }`}
+                >
+                  Entrar
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'register'}
+                  onClick={() => switchTab('register')}
+                  className={`min-h-[42px] sm:min-h-0 py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                    activeTab === 'register'
+                      ? 'bg-white text-[#0B3B2B] shadow-xs'
+                      : 'text-[#475850] hover:text-[#0F1F18]'
+                  }`}
+                >
+                  Criar Conta
+                </button>
+              </div>
+            )}
 
             {activeTab === 'register' && (
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => setAccountType('customer')}
-                  className={`px-3 py-2 text-xs font-semibold rounded-lg border text-center cursor-pointer transition-colors ${
+                  className={`min-h-[44px] px-3 py-2 text-xs font-semibold rounded-lg border text-center cursor-pointer transition-colors ${
                     accountType === 'customer'
                       ? 'border-[#0B3B2B] bg-[#F0FDF4] text-[#0B3B2B]'
                       : 'border-[#DDE4E0] bg-white text-[#475850] hover:bg-[#F8FAF9]'
@@ -687,7 +1076,7 @@ export function AuthPage() {
                 <button
                   type="button"
                   onClick={() => setAccountType('restaurant')}
-                  className={`px-3 py-2 text-xs font-semibold rounded-lg border text-center cursor-pointer transition-colors ${
+                  className={`min-h-[44px] px-3 py-2 text-xs font-semibold rounded-lg border text-center cursor-pointer transition-colors ${
                     accountType === 'restaurant'
                       ? 'border-[#0B3B2B] bg-[#F0FDF4] text-[#0B3B2B]'
                       : 'border-[#DDE4E0] bg-white text-[#475850] hover:bg-[#F8FAF9]'
@@ -717,6 +1106,15 @@ export function AuthPage() {
               </div>
             )}
 
+            {successMessage && (
+              <div
+                role="status"
+                className="p-3.5 rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] text-xs font-medium text-[#166534]"
+              >
+                {successMessage}
+              </div>
+            )}
+
             {errorMessage && (
               <div
                 role="alert"
@@ -726,13 +1124,13 @@ export function AuthPage() {
               </div>
             )}
 
-            {activeTab !== 'bootstrap' && (
+            {activeTab !== 'bootstrap' && activeTab !== 'forgot' && activeTab !== 'reset' && (
               <div className="space-y-3">
                 <button
                   type="button"
                   onClick={() => void handleGoogleLogin()}
                   disabled={googleBusy || submitting}
-                  className="w-full py-2.5 px-4 text-sm font-semibold text-[#0F1F18] bg-white hover:bg-[#F8FAF9] border border-[#DDE4E0] rounded-lg flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60 cursor-pointer"
+                  className="w-full min-h-[46px] py-2.5 px-4 text-sm font-semibold text-[#0F1F18] bg-white hover:bg-[#F8FAF9] border border-[#DDE4E0] rounded-xl flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60 cursor-pointer active:scale-[0.99]"
                 >
                   <GoogleIcon />
                   <span>{googleBusy ? 'A ligar ao Google...' : 'Continuar com Google'}</span>
@@ -749,7 +1147,7 @@ export function AuthPage() {
             )}
 
             <form onSubmit={(e) => void handleSubmit(e)} noValidate className="space-y-4">
-              {activeTab !== 'login' && (
+              {(activeTab === 'register' || activeTab === 'bootstrap') && (
                 <div className="space-y-1.5">
                   <label htmlFor="auth-name" className="block text-xs font-semibold text-[#2A3B33]">
                     Nome completo
@@ -767,9 +1165,16 @@ export function AuthPage() {
                 </div>
               )}
 
+              {activeTab === 'forgot' && (
+                <div className="p-3.5 rounded-lg border border-[#DDE4E0] bg-[#F8FAF9] text-xs text-[#2A3B33] leading-relaxed">
+                  Não enviamos emails automáticos. Após submeter o pedido, contacte o administrador da{' '}
+                  <strong>FlowBusiness</strong> pelos canais oficiais para validar a sua identidade e receber um código temporário de 8 dígitos (válido por 10 minutos).
+                </div>
+              )}
+
               <div className="space-y-1.5">
                 <label htmlFor="auth-email" className="block text-xs font-semibold text-[#2A3B33]">
-                  Endereço de email
+                  Endereço de email da conta
                 </label>
                 <input
                   id="auth-email"
@@ -782,6 +1187,29 @@ export function AuthPage() {
                   className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
                 />
               </div>
+
+              {activeTab === 'reset' && (
+                <div className="space-y-1.5">
+                  <label htmlFor="auth-recovery-code" className="block text-xs font-semibold text-[#2A3B33]">
+                    Código de verificação (8 dígitos)
+                  </label>
+                  <input
+                    id="auth-recovery-code"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={8}
+                    required
+                    value={recoveryCode}
+                    onChange={(e) => setRecoveryCode(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                    placeholder="00000000"
+                    className="w-full px-3.5 py-2.5 text-sm font-mono tracking-[0.22em] bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] placeholder:tracking-normal focus:outline-2 focus:outline-[#16A34A]"
+                  />
+                  <p className="text-[11px] text-[#556960]">
+                    Introduza o código emitido pelo administrador autorizado da FlowBusiness. Expira em 10 minutos e só pode ser usado uma vez.
+                  </p>
+                </div>
+              )}
 
               {activeTab === 'register' && (
                 <div className="space-y-1.5">
@@ -800,31 +1228,45 @@ export function AuthPage() {
                 </div>
               )}
 
-              <div className="space-y-1.5">
-                <label htmlFor="auth-password" className="block text-xs font-semibold text-[#2A3B33]">
-                  Palavra-passe
-                </label>
-                <div className="relative">
-                  <input
-                    id="auth-password"
-                    type={showPassword ? 'text' : 'password'}
-                    autoComplete={activeTab === 'login' ? 'current-password' : 'new-password'}
-                    required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder={activeTab === 'login' ? '••••••••' : 'Mínimo 8 caracteres'}
-                    className="w-full pl-3.5 pr-10 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label={showPassword ? 'Ocultar palavra-passe' : 'Mostrar palavra-passe'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#556960] hover:text-[#0F1F18] cursor-pointer"
-                  >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
+              {activeTab !== 'forgot' && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="auth-password" className="block text-xs font-semibold text-[#2A3B33]">
+                      {activeTab === 'reset' ? 'Nova palavra-passe' : 'Palavra-passe'}
+                    </label>
+                    {activeTab === 'login' && (
+                      <button
+                        type="button"
+                        onClick={() => switchTab('forgot')}
+                        data-testid="forgot-password-link"
+                        className="text-xs font-semibold text-[#0B3B2B] hover:underline cursor-pointer"
+                      >
+                        Esqueceu-se da palavra-passe?
+                      </button>
+                    )}
+                  </div>
+                  <div className="relative">
+                    <input
+                      id="auth-password"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete={activeTab === 'login' ? 'current-password' : 'new-password'}
+                      required
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder={activeTab === 'login' ? '••••••••' : 'Mínimo 8 caracteres'}
+                      className="w-full min-h-[44px] pl-3.5 pr-12 py-2.5 text-sm bg-white border border-[#DDE4E0] rounded-lg text-[#0F1F18] placeholder:text-[#86978E] focus:outline-2 focus:outline-[#16A34A]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'Ocultar palavra-passe' : 'Mostrar palavra-passe'}
+                      className="absolute right-0.5 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-[#556960] hover:text-[#0F1F18] cursor-pointer"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
 
               {activeTab === 'register' && accountType === 'restaurant' && (
                 <div className="space-y-1.5">
@@ -846,7 +1288,7 @@ export function AuthPage() {
                 </div>
               )}
 
-              {activeTab !== 'bootstrap' && (
+              {(activeTab === 'login' || activeTab === 'register') && (
                 <label className="flex items-start gap-2.5 text-xs text-[#2A3B33] cursor-pointer select-none">
                   <input
                     id="auth-remember-me"
@@ -866,8 +1308,8 @@ export function AuthPage() {
 
               <button
                 type="submit"
-                disabled={submitting || googleBusy}
-                className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+                disabled={submitting || googleBusy || demoBusyKey !== null}
+                className="w-full min-h-[46px] py-2.5 px-4 text-sm font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] disabled:opacity-60 rounded-xl transition-colors cursor-pointer active:scale-[0.99]"
               >
                 {submitting
                   ? 'A processar...'
@@ -875,9 +1317,155 @@ export function AuthPage() {
                     ? 'Iniciar Sessão'
                     : activeTab === 'register'
                       ? 'Criar Conta'
-                      : 'Criar Super Admin'}
+                      : activeTab === 'forgot'
+                        ? 'Solicitar código ao administrador'
+                        : activeTab === 'reset'
+                          ? 'Actualizar palavra-passe'
+                          : 'Criar Super Admin'}
               </button>
+
+              {(activeTab === 'forgot' || activeTab === 'reset') && (
+                <div className="flex items-center justify-between pt-1 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => switchTab('login')}
+                    className="font-semibold text-[#475850] hover:text-[#0B3B2B] cursor-pointer"
+                  >
+                    Voltar para entrar
+                  </button>
+                  {activeTab === 'forgot' ? (
+                    <button
+                      type="button"
+                      onClick={() => switchTab('reset')}
+                      data-testid="already-have-code-btn"
+                      className="font-semibold text-[#0B3B2B] hover:underline cursor-pointer"
+                    >
+                      Já tenho o código de 8 dígitos
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => switchTab('forgot')}
+                      className="font-semibold text-[#0B3B2B] hover:underline cursor-pointer"
+                    >
+                      Pedir novo código
+                    </button>
+                  )}
+                </div>
+              )}
             </form>
+            </div>
+
+            {activeTab === 'login' && Boolean(bootstrapStatus?.demoAccountsEnabled) && (
+              <section
+                aria-labelledby="demo-quick-access-heading"
+                data-testid="demo-quick-access-panel"
+                className="lg:col-span-6 bg-white border border-[#DDE4E0] rounded-xl p-6 sm:p-8 space-y-5"
+              >
+                <div className="space-y-1">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[#556960]">
+                    Modo Demonstração
+                  </p>
+                  <h2
+                    id="demo-quick-access-heading"
+                    className="text-lg font-bold text-[#0F1F18] tracking-tight"
+                  >
+                    Acesso rápido por perfil
+                  </h2>
+                  <p className="text-xs text-[#556960] leading-relaxed">
+                    Entre com um clique para mostrar cada plano de restaurante ou testar a experiência completa do cliente.
+                  </p>
+                </div>
+
+                <div className="space-y-2.5">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[#556960]">
+                    Restaurantes por plano
+                  </p>
+                  <div className="space-y-2">
+                    {DEMO_RESTAURANT_ACCOUNTS.map((entry) => {
+                      const isBusy = demoBusyKey === entry.accountKey;
+                      return (
+                        <button
+                          key={entry.accountKey}
+                          type="button"
+                          onClick={() => void handleDemoLogin(entry.accountKey)}
+                          disabled={!isOnline || submitting || googleBusy || demoBusyKey !== null}
+                          data-testid={`demo-login-${entry.accountKey.toLowerCase()}`}
+                          className="w-full text-left px-4 py-3 rounded-xl border border-[#DDE4E0] bg-white hover:border-[#0B3B2B] hover:bg-[#F8FAF9] disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center gap-1.5 text-xs font-semibold">
+                              <span className="text-[#0B3B2B]">{entry.planLabel}</span>
+                              <span className="text-[#8FA097]" aria-hidden="true">
+                                ·
+                              </span>
+                              <span className="text-[#556960]">{entry.priceLabel}</span>
+                            </div>
+                            <p className="text-sm font-bold text-[#0F1F18] truncate">
+                              {entry.title}
+                            </p>
+                            <p className="text-xs text-[#556960] leading-snug">
+                              {entry.summary}
+                            </p>
+                          </div>
+                          <span className="shrink-0 inline-flex items-center gap-1 text-xs font-semibold text-[#0B3B2B] whitespace-nowrap">
+                            <span>{isBusy ? 'A entrar...' : 'Entrar'}</span>
+                            <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="pt-4 border-t border-[#EEF2F0] space-y-2.5">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[#556960]">
+                    Experiência do cliente
+                  </p>
+                  <div className="space-y-2">
+                    {DEMO_CUSTOMER_ACCOUNTS.map((entry) => {
+                      const isBusy = demoBusyKey === entry.accountKey;
+                      return (
+                        <button
+                          key={entry.accountKey}
+                          type="button"
+                          onClick={() => void handleDemoLogin(entry.accountKey)}
+                          disabled={!isOnline || submitting || googleBusy || demoBusyKey !== null}
+                          data-testid={`demo-login-${entry.accountKey.toLowerCase()}`}
+                          className="w-full text-left px-4 py-3 rounded-xl border border-[#DDE4E0] bg-white hover:border-[#0B3B2B] hover:bg-[#F8FAF9] disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center gap-1.5 text-xs font-semibold">
+                              <span className="text-[#0B3B2B]">{entry.planLabel}</span>
+                              <span className="text-[#8FA097]" aria-hidden="true">
+                                ·
+                              </span>
+                              <span className="text-[#556960]">{entry.priceLabel}</span>
+                            </div>
+                            <p className="text-sm font-bold text-[#0F1F18] truncate">
+                              {entry.title}
+                            </p>
+                            <p className="text-xs text-[#556960] leading-snug">
+                              {entry.summary}
+                            </p>
+                          </div>
+                          <span className="shrink-0 inline-flex items-center gap-1 text-xs font-semibold text-[#0B3B2B] whitespace-nowrap">
+                            <span>{isBusy ? 'A entrar...' : 'Entrar'}</span>
+                            <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {!isOnline && (
+                  <p className="text-[11px] text-[#92400E] leading-relaxed">
+                    Ligue-se à internet para iniciar uma conta de demonstração pela primeira vez neste dispositivo.
+                  </p>
+                )}
+              </section>
+            )}
           </div>
         )}
       </main>

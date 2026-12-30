@@ -1,8 +1,10 @@
 import {
   Building2,
+  ClipboardList,
   CreditCard,
   Globe,
   RefreshCw,
+  ShieldCheck,
   ShoppingBag,
   Users,
 } from 'lucide-react';
@@ -13,10 +15,16 @@ import {
   formatKz,
 } from '../../shared/health.ts';
 import type { PaymentMethodId } from '../../shared/health.ts';
-import type { AdminOverviewResponse } from '../../types/admin.ts';
+import type {
+  AdminAuditLogRecord,
+  AdminOverviewResponse,
+  CommercialDiagnosticLeadRecord,
+} from '../../types/admin.ts';
 
 interface SuperAdminOverviewPanelProps {
   overview: AdminOverviewResponse | null;
+  diagnosticLeads?: CommercialDiagnosticLeadRecord[];
+  auditLogs?: AdminAuditLogRecord[];
   loading: boolean;
   onRefresh: () => void;
   onNavigateTab: (tab: 'admin_subscriptions' | 'admin_users' | 'admin_menus' | 'admin_orders' | 'restaurants') => void;
@@ -24,6 +32,8 @@ interface SuperAdminOverviewPanelProps {
 
 export function SuperAdminOverviewPanel({
   overview,
+  diagnosticLeads = [],
+  auditLogs = [],
   loading,
   onRefresh,
   onNavigateTab,
@@ -236,6 +246,88 @@ export function SuperAdminOverviewPanel({
               <span>Pedidos</span>
             </button>
           </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-6 bg-white border border-[#DDE4E0] rounded-xl p-6 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <ClipboardList className="w-4 h-4 text-[#0B3B2B]" />
+              <h3 className="text-sm font-bold text-[#0F1F18]">Leads de Diagnóstico</h3>
+            </div>
+            <span className="text-xs font-mono text-[#556960] tabular-nums">
+              {diagnosticLeads.length} recentes
+            </span>
+          </div>
+
+          {!diagnosticLeads.length ? (
+            <p className="text-sm text-[#556960] py-4 text-center">
+              Ainda não existem diagnósticos registados.
+            </p>
+          ) : (
+            <div className="divide-y divide-[#EEF2F0] max-h-72 overflow-y-auto pr-1">
+              {diagnosticLeads.slice(0, 12).map((lead) => (
+                <div key={lead.id} className="py-3 first:pt-0 last:pb-0 space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-bold text-[#0F1F18]">
+                      {lead.restaurantName || lead.contactName || lead.businessType}
+                    </span>
+                    <span className="font-mono font-semibold text-[#0B3B2B] bg-[#F0FDF4] px-2 py-0.5 rounded">
+                      {PLAN_LABELS[lead.recommendedPlan] ?? lead.recommendedPlan}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#556960]">
+                    {lead.businessType} · {lead.orderChannel} · {lead.dailyOrdersBucket}
+                  </p>
+                  {(lead.contactPhone || lead.city) && (
+                    <p className="text-[11px] font-medium text-[#166534]">
+                      {[lead.contactName, lead.contactPhone, lead.city].filter(Boolean).join(' · ')}
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="lg:col-span-6 bg-white border border-[#DDE4E0] rounded-xl p-6 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-[#0B3B2B]" />
+              <h3 className="text-sm font-bold text-[#0F1F18]">Registo de Auditoria</h3>
+            </div>
+            <span className="text-xs font-mono text-[#556960] tabular-nums">
+              {auditLogs.length} eventos
+            </span>
+          </div>
+
+          {!auditLogs.length ? (
+            <p className="text-sm text-[#556960] py-4 text-center">
+              Sem eventos de auditoria registados recentemente.
+            </p>
+          ) : (
+            <div className="divide-y divide-[#EEF2F0] max-h-72 overflow-y-auto pr-1">
+              {auditLogs.slice(0, 15).map((entry) => (
+                <div key={entry.id} className="py-2.5 first:pt-0 last:pb-0 space-y-0.5">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-mono font-semibold text-[#0B3B2B]">{entry.action}</span>
+                    <span className="text-[11px] text-[#556960] tabular-nums">
+                      {new Date(entry.createdAt).toLocaleString('pt-PT', {
+                        day: '2-digit',
+                        month: 'short',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#556960] truncate">
+                    {entry.actorEmail ?? 'Sistema'} · {entry.entityType}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </section>

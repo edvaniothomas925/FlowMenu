@@ -153,7 +153,7 @@ export function ConnectivityPanel({
                     <span>Schema Multi-Tenant</span>
                   </div>
                   <p className="mt-2 text-base font-bold text-[#0F1F18] tabular-nums">
-                    {health.database.tableCount} / 12 tabelas
+                    {health.database.tableCount} / {health.database.expectedTableCount ?? 12} tabelas
                   </p>
                   <p className="mt-1 text-xs text-[#556960]">
                     {health.database.schemaReady ? 'Schema sincronizado' : 'Migração necessária'}

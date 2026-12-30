@@ -1,9 +1,23 @@
 import { Router } from 'express';
-import type { Response } from 'express';
+import type { RequestHandler, Response } from 'express';
+import type { PrismaClient } from '../../generated/prisma/client.ts';
+import { resolveJwtSecret } from '../config/env.ts';
 import { getPrismaClient } from '../db/prisma.ts';
 import { requireAuth, requireSuperAdmin } from '../middleware/auth.ts';
 import type { AuthenticatedRequest } from '../middleware/auth.ts';
+import { logServerError } from '../security/logger.ts';
+import {
+  aggregateAdminOverviewMetrics,
+  buildSubscriptionPaymentTotalsMap,
+} from '../services/adminMetrics.ts';
+import { recordAuditLog } from '../services/auditLog.ts';
 import { notifyRestaurantMembers } from '../services/notifications.ts';
+import {
+  approvePasswordRecovery,
+  listPasswordRecoveries,
+  parseRecoveryStatusFilter,
+  rejectPasswordRecovery,
+} from '../services/passwordRecoveryService.ts';
 import { syncExpiredSubscriptions } from '../services/subscriptionEnforcement.ts';
 import {
   getBillingCycleSpec,
@@ -21,8 +35,10 @@ import {
   parseStartDateInput,
 } from '../../shared/subscription.ts';
 import {
+  approvePasswordRecoverySchema,
   createPaymentSchema,
   createSubscriptionSchema,
+  rejectPasswordRecoverySchema,
   reviewRenewalRequestSchema,
   toggleSponsorSchema,
   updateSubscriptionSchema,
@@ -30,49 +46,79 @@ import {
   uuidParamSchema,
 } from '../../shared/validation.ts';
 
-export function createAdminRouter(): Router {
+function isPrismaNotFoundError(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    (err as { code?: unknown }).code === 'P2025'
+  );
+}
+
+function parsePaginationQuery(
+  query: Record<string, unknown>,
+  defaultLimit: number,
+  maxLimit = 200,
+): { limit: number; offset: number } {
+  const rawLimit = Number(query.limit);
+  const rawOffset = Number(query.offset);
+  const limit = Number.isFinite(rawLimit)
+    ? Math.max(1, Math.min(maxLimit, Math.trunc(rawLimit)))
+    : defaultLimit;
+  const offset = Number.isFinite(rawOffset)
+    ? Math.max(0, Math.min(10000, Math.trunc(rawOffset)))
+    : 0;
+  return { limit, offset };
+}
+
+export interface AdminRouterDeps {
+  getPrisma?: () => PrismaClient;
+  authMiddleware?: RequestHandler;
+  superAdminMiddleware?: RequestHandler;
+  getRecoverySecret?: (prisma: PrismaClient) => Promise<string>;
+}
+
+export function createAdminRouter(deps: AdminRouterDeps = {}): Router {
+  const getPrisma = deps.getPrisma ?? getPrismaClient;
+  const authMiddleware = deps.authMiddleware ?? requireAuth;
+  const superAdminMiddleware = deps.superAdminMiddleware ?? requireSuperAdmin;
+  const getRecoverySecret = deps.getRecoverySecret ?? resolveJwtSecret;
   const router = Router();
 
-  router.use(requireAuth, requireSuperAdmin);
+  router.use(authMiddleware, superAdminMiddleware);
 
   router.get('/overview', async (_req: AuthenticatedRequest, res: Response) => {
     try {
       const prisma = getPrismaClient();
-      await syncExpiredSubscriptions(prisma, { force: true });
+      await syncExpiredSubscriptions(prisma);
       const [
-        totalRestaurants,
-        activeRestaurants,
-        draftRestaurants,
-        suspendedRestaurants,
-        totalMenus,
-        publishedMenus,
-        totalUsers,
-        activeUsers,
+        restaurantGroups,
+        menuGroups,
+        userGroups,
         totalOrders,
-        activeSubscriptions,
-        pastDueSubscriptions,
-        startSubs,
-        proSubs,
-        premiumSubs,
+        subscriptionGroups,
         pendingRenewalRequestsCount,
         sponsoredRestaurantsCount,
         paymentsAggregate,
         recentPayments,
       ] = await Promise.all([
-        prisma.restaurant.count(),
-        prisma.restaurant.count({ where: { status: 'ACTIVE' } }),
-        prisma.restaurant.count({ where: { status: 'DRAFT' } }),
-        prisma.restaurant.count({ where: { status: 'SUSPENDED' } }),
-        prisma.menu.count(),
-        prisma.menu.count({ where: { isPublished: true } }),
-        prisma.user.count(),
-        prisma.user.count({ where: { isActive: true } }),
+        prisma.restaurant.groupBy({
+          by: ['status'],
+          _count: { id: true },
+        }),
+        prisma.menu.groupBy({
+          by: ['isPublished'],
+          _count: { id: true },
+        }),
+        prisma.user.groupBy({
+          by: ['isActive'],
+          _count: { id: true },
+        }),
         prisma.order.count(),
-        prisma.subscription.count({ where: { status: 'ACTIVE' } }),
-        prisma.subscription.count({ where: { status: 'PAST_DUE' } }),
-        prisma.subscription.count({ where: { status: 'ACTIVE', plan: 'START' } }),
-        prisma.subscription.count({ where: { status: 'ACTIVE', plan: 'PRO' } }),
-        prisma.subscription.count({ where: { status: 'ACTIVE', plan: 'PREMIUM' } }),
+        prisma.subscription.groupBy({
+          by: ['status', 'plan'],
+          _count: { id: true },
+        }),
         prisma.renewalRequest.count({ where: { status: 'PENDING' } }),
         prisma.restaurant.count({
           where: {
@@ -103,36 +149,27 @@ export function createAdminRouter(): Router {
         }),
       ]);
 
+      const metrics = aggregateAdminOverviewMetrics({
+        restaurantGroups,
+        menuGroups,
+        userGroups,
+        subscriptionGroups,
+        totalOrders,
+        pendingRenewalRequestsCount,
+        sponsoredRestaurantsCount,
+        totalPaymentsCount: paymentsAggregate._count.id,
+        totalRevenueKz: Number(paymentsAggregate._sum.amountKz ?? 0),
+      });
+
       res.status(200).json({
-        metrics: {
-          totalRestaurants,
-          activeRestaurants,
-          draftRestaurants,
-          suspendedRestaurants,
-          totalMenus,
-          publishedMenus,
-          totalUsers,
-          activeUsers,
-          totalOrders,
-          activeSubscriptions,
-          pastDueSubscriptions,
-          pendingRenewalRequestsCount,
-          sponsoredRestaurantsCount,
-          totalPaymentsCount: paymentsAggregate._count.id,
-          totalRevenueKz: Number(paymentsAggregate._sum.amountKz ?? 0),
-          planDistribution: {
-            START: startSubs,
-            PRO: proSubs,
-            PREMIUM: premiumSubs,
-          },
-        },
+        metrics,
         recentPayments: recentPayments.map((p) => ({
           ...p,
           amountKz: Number(p.amountKz),
         })),
       });
     } catch (error: unknown) {
-      console.error('[FlowMenu Admin Overview] Erro:', error instanceof Error ? error.message : 'ERROR');
+      logServerError('admin_overview', error);
       res.status(503).json({
         error: 'DATABASE_ERROR',
         message: 'Não foi possível carregar as métricas globais da plataforma.',
@@ -143,6 +180,7 @@ export function createAdminRouter(): Router {
   router.get('/users', async (req: AuthenticatedRequest, res: Response) => {
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
     const role = typeof req.query.role === 'string' ? req.query.role.trim() : '';
+    const { limit, offset } = parsePaginationQuery(req.query as Record<string, unknown>, 200, 200);
 
     try {
       const prisma = getPrismaClient();
@@ -157,34 +195,47 @@ export function createAdminRouter(): Router {
         ];
       }
 
-      const users = await prisma.user.findMany({
-        where: whereClause,
-        orderBy: { createdAt: 'desc' },
-        take: 200,
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          phone: true,
-          globalRole: true,
-          isActive: true,
-          createdAt: true,
-          _count: {
-            select: {
-              memberships: true,
-              customerOrders: true,
+      const [total, users] = await Promise.all([
+        prisma.user.count({ where: whereClause }),
+        prisma.user.findMany({
+          where: whereClause,
+          orderBy: { createdAt: 'desc' },
+          take: limit,
+          skip: offset,
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            phone: true,
+            globalRole: true,
+            isActive: true,
+            createdAt: true,
+            _count: {
+              select: {
+                memberships: true,
+                customerOrders: true,
+              },
             },
           },
+        }),
+      ]);
+
+      res.status(200).json({
+        users,
+        pagination: {
+          total,
+          limit,
+          offset,
+          hasMore: offset + users.length < total,
         },
       });
-
-      res.status(200).json({ users });
-    } catch {
-      res.status(503).json({
-        error: 'DATABASE_ERROR',
-        message: 'Erro ao listar utilizadores da plataforma.',
-      });
-    }
+      } catch (error: unknown) {
+        logServerError('admin_users_list', error, { requestId: res.locals.requestId });
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Erro ao listar utilizadores da plataforma.',
+        });
+      }
   });
 
   router.patch('/users/:id', async (req: AuthenticatedRequest, res: Response) => {
@@ -210,23 +261,56 @@ export function createAdminRouter(): Router {
 
     try {
       const prisma = getPrismaClient();
-      const updated = await prisma.user.update({
-        where: { id: idCheck.data },
-        data: { isActive: parsed.data.isActive },
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          globalRole: true,
-          isActive: true,
+      const now = new Date();
+      const updated = await prisma.$transaction(async (tx) => {
+        const userRecord = await tx.user.update({
+          where: { id: idCheck.data },
+          data: {
+            isActive: parsed.data.isActive,
+            ...(parsed.data.isActive ? {} : { sessionsRevokedAt: now }),
+          },
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            globalRole: true,
+            isActive: true,
+          },
+        });
+        if (!parsed.data.isActive) {
+          await tx.userSession.updateMany({
+            where: { userId: idCheck.data, revokedAt: null },
+            data: { revokedAt: now },
+          });
+        }
+        return userRecord;
+      });
+
+      await recordAuditLog(prisma, {
+        actorUserId: req.auth!.userId,
+        actorEmail: req.auth!.email,
+        action: parsed.data.isActive ? 'USER_ACTIVATED' : 'USER_DEACTIVATED',
+        entityType: 'USER',
+        entityId: updated.id,
+        metadata: {
+          targetEmail: updated.email,
+          isActive: updated.isActive,
         },
       });
 
       res.status(200).json({ user: updated });
-    } catch {
-      res.status(404).json({
-        error: 'NOT_FOUND',
-        message: 'Utilizador não encontrado.',
+    } catch (error: unknown) {
+      if (isPrismaNotFoundError(error)) {
+        res.status(404).json({
+          error: 'NOT_FOUND',
+          message: 'Utilizador não encontrado.',
+        });
+        return;
+      }
+      logServerError('admin_update_user', error);
+      res.status(503).json({
+        error: 'DATABASE_ERROR',
+        message: 'Erro ao actualizar utilizador na base de dados.',
       });
     }
   });
@@ -234,7 +318,7 @@ export function createAdminRouter(): Router {
   router.get('/menus', async (_req: AuthenticatedRequest, res: Response) => {
     try {
       const prisma = getPrismaClient();
-      await syncExpiredSubscriptions(prisma, { force: true });
+      await syncExpiredSubscriptions(prisma);
       const menus = await prisma.menu.findMany({
         orderBy: { updatedAt: 'desc' },
         take: 200,
@@ -267,7 +351,8 @@ export function createAdminRouter(): Router {
       });
 
       res.status(200).json({ menus });
-    } catch {
+    } catch (error: unknown) {
+      logServerError('admin_menus_list', error, { requestId: res.locals.requestId });
       res.status(503).json({
         error: 'DATABASE_ERROR',
         message: 'Não foi possível carregar os cardápios da plataforma.',
@@ -312,16 +397,37 @@ export function createAdminRouter(): Router {
         },
       });
 
+      await recordAuditLog(prisma, {
+        actorUserId: req.auth!.userId,
+        actorEmail: req.auth!.email,
+        action: 'RESTAURANT_SPONSOR_UPDATED',
+        entityType: 'RESTAURANT',
+        entityId: updated.id,
+        restaurantId: updated.id,
+        metadata: {
+          isSponsoredFeature: updated.isSponsoredFeature,
+          sponsoredUntil: updated.sponsoredUntil?.toISOString() ?? null,
+        },
+      });
+
       res.status(200).json({
         restaurant: {
           ...updated,
           isSponsorActive: isSponsorActive(updated.isSponsoredFeature, updated.sponsoredUntil),
         },
       });
-    } catch {
-      res.status(404).json({
-        error: 'NOT_FOUND',
-        message: 'Restaurante não encontrado.',
+    } catch (error: unknown) {
+      if (isPrismaNotFoundError(error)) {
+        res.status(404).json({
+          error: 'NOT_FOUND',
+          message: 'Restaurante não encontrado.',
+        });
+        return;
+      }
+      logServerError('admin_toggle_sponsor', error);
+      res.status(503).json({
+        error: 'DATABASE_ERROR',
+        message: 'Erro ao actualizar destaque do restaurante.',
       });
     }
   });
@@ -365,12 +471,13 @@ export function createAdminRouter(): Router {
           amountKz: Number(item.amountKz),
         })),
       });
-    } catch {
-      res.status(503).json({
-        error: 'DATABASE_ERROR',
-        message: 'Erro ao carregar pedidos de renovação.',
-      });
-    }
+      } catch (error: unknown) {
+        logServerError('admin_renewal_requests_list', error, { requestId: res.locals.requestId });
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Erro ao carregar pedidos de renovação.',
+        });
+      }
   });
 
   router.patch('/renewal-requests/:id', async (req: AuthenticatedRequest, res: Response) => {
@@ -431,20 +538,52 @@ export function createAdminRouter(): Router {
 
       const now = new Date();
       if (parsed.data.action === 'REJECT') {
-        const rejected = await prisma.renewalRequest.update({
-          where: { id: requestRecord.id },
-          data: {
-            status: 'REJECTED',
-            reviewedAt: now,
-            ...(parsed.data.notes ? { notes: parsed.data.notes } : {}),
-          },
-          select: {
-            id: true,
-            status: true,
-            reviewedAt: true,
-            notes: true,
+        const rejected = await prisma.$transaction(async (tx) => {
+          const claimed = await tx.renewalRequest.updateMany({
+            where: { id: requestRecord.id, status: 'PENDING' },
+            data: {
+              status: 'REJECTED',
+              reviewedByUserId: req.auth!.userId,
+              reviewedAt: now,
+              ...(parsed.data.notes ? { notes: parsed.data.notes } : {}),
+            },
+          });
+          if (claimed.count === 0) {
+            return null;
+          }
+          return tx.renewalRequest.findUniqueOrThrow({
+            where: { id: requestRecord.id },
+            select: {
+              id: true,
+              status: true,
+              reviewedAt: true,
+              notes: true,
+            },
+          });
+        });
+
+        if (!rejected) {
+          res.status(409).json({
+            error: 'ALREADY_REVIEWED',
+            message: 'Este pedido de renovação já foi processado anteriormente.',
+          });
+          return;
+        }
+
+        await recordAuditLog(prisma, {
+          actorUserId: req.auth!.userId,
+          actorEmail: req.auth!.email,
+          action: 'RENEWAL_REJECTED',
+          entityType: 'RENEWAL_REQUEST',
+          entityId: rejected.id,
+          restaurantId: requestRecord.restaurantId,
+          metadata: {
+            plan: requestRecord.plan,
+            billingCycle: requestRecord.billingCycle,
+            amountKz: Number(requestRecord.amountKz),
           },
         });
+
         const rejectCopy = buildSubscriptionDecisionNotificationCopy({
           restaurantName: requestRecord.restaurant.name,
           approved: false,
@@ -471,6 +610,19 @@ export function createAdminRouter(): Router {
       const planSpec = getCommercialPlanSpec(requestRecord.plan);
 
       const outcome = await prisma.$transaction(async (tx) => {
+        const claimed = await tx.renewalRequest.updateMany({
+          where: { id: requestRecord.id, status: 'PENDING' },
+          data: {
+            status: 'APPROVED',
+            reviewedByUserId: req.auth!.userId,
+            reviewedAt: now,
+            ...(parsed.data.notes ? { notes: parsed.data.notes } : {}),
+          },
+        });
+        if (claimed.count === 0) {
+          return null;
+        }
+
         const latestSub = requestRecord.subscriptionId
           ? await tx.subscription.findUnique({
               where: { id: requestRecord.subscriptionId },
@@ -528,6 +680,7 @@ export function createAdminRouter(): Router {
             method: requestRecord.method,
             reference: requestRecord.reference,
             notes: `Renovação ${cycleSpec.label} aprovada`,
+            recordedByUserId: req.auth!.userId,
             paidAt: now,
           },
         });
@@ -535,10 +688,7 @@ export function createAdminRouter(): Router {
         const approved = await tx.renewalRequest.update({
           where: { id: requestRecord.id },
           data: {
-            status: 'APPROVED',
             subscriptionId: targetSub.id,
-            reviewedAt: now,
-            ...(parsed.data.notes ? { notes: parsed.data.notes } : {}),
           },
           select: {
             id: true,
@@ -549,6 +699,29 @@ export function createAdminRouter(): Router {
         });
 
         return { approved, subscription: targetSub };
+      });
+
+      if (!outcome) {
+        res.status(409).json({
+          error: 'ALREADY_REVIEWED',
+          message: 'Este pedido de renovação já foi processado anteriormente.',
+        });
+        return;
+      }
+
+      await recordAuditLog(prisma, {
+        actorUserId: req.auth!.userId,
+        actorEmail: req.auth!.email,
+        action: 'RENEWAL_APPROVED',
+        entityType: 'RENEWAL_REQUEST',
+        entityId: outcome.approved.id,
+        restaurantId: requestRecord.restaurantId,
+        metadata: {
+          plan: outcome.subscription.plan,
+          billingCycle: requestRecord.billingCycle,
+          amountKz: Number(requestRecord.amountKz),
+          subscriptionId: outcome.subscription.id,
+        },
       });
 
       const approveCopy = buildSubscriptionDecisionNotificationCopy({
@@ -571,7 +744,8 @@ export function createAdminRouter(): Router {
       });
 
       res.status(200).json(outcome);
-    } catch {
+    } catch (error: unknown) {
+      logServerError('admin_renewal_request_review', error, { requestId: res.locals.requestId });
       res.status(503).json({
         error: 'DATABASE_ERROR',
         message: 'Erro ao processar pedido de renovação.',
@@ -582,10 +756,11 @@ export function createAdminRouter(): Router {
   router.get('/subscriptions', async (req: AuthenticatedRequest, res: Response) => {
     const statusParam = typeof req.query.status === 'string' ? req.query.status.trim() : '';
     const planParam = typeof req.query.plan === 'string' ? req.query.plan.trim() : '';
+    const { limit, offset } = parsePaginationQuery(req.query as Record<string, unknown>, 200, 200);
 
     try {
       const prisma = getPrismaClient();
-      await syncExpiredSubscriptions(prisma, { force: true });
+      await syncExpiredSubscriptions(prisma);
       const whereClause: Record<string, unknown> = {};
       if (
         statusParam === 'ACTIVE' ||
@@ -599,67 +774,87 @@ export function createAdminRouter(): Router {
         whereClause.plan = planParam;
       }
 
-      const subscriptions = await prisma.subscription.findMany({
-        where: whereClause,
-        orderBy: { createdAt: 'desc' },
-        take: 200,
-        select: {
-          id: true,
-          restaurantId: true,
-          plan: true,
-          status: true,
-          billingCycle: true,
-          setupFeeKz: true,
-          monthlyFeeKz: true,
-          startsAt: true,
-          expiresAt: true,
-          notes: true,
-          createdAt: true,
-          updatedAt: true,
-          restaurant: {
-            select: {
-              id: true,
-              name: true,
-              slug: true,
-              status: true,
-              isSponsoredFeature: true,
-              sponsoredUntil: true,
+      const [total, subscriptions] = await Promise.all([
+        prisma.subscription.count({ where: whereClause }),
+        prisma.subscription.findMany({
+          where: whereClause,
+          orderBy: { createdAt: 'desc' },
+          take: limit,
+          skip: offset,
+          select: {
+            id: true,
+            restaurantId: true,
+            plan: true,
+            status: true,
+            billingCycle: true,
+            setupFeeKz: true,
+            monthlyFeeKz: true,
+            startsAt: true,
+            expiresAt: true,
+            notes: true,
+            createdAt: true,
+            updatedAt: true,
+            restaurant: {
+              select: {
+                id: true,
+                name: true,
+                slug: true,
+                status: true,
+                isSponsoredFeature: true,
+                sponsoredUntil: true,
+              },
             },
           },
-          payments: {
-            select: { amountKz: true },
-          },
-          _count: {
-            select: { payments: true },
-          },
-        },
-      });
+        }),
+      ]);
+
+      const subscriptionIds = subscriptions.map((sub) => sub.id);
+      const paymentAggregateRows =
+        subscriptionIds.length > 0
+          ? await prisma.payment.groupBy({
+              by: ['subscriptionId'],
+              where: { subscriptionId: { in: subscriptionIds } },
+              _sum: { amountKz: true },
+              _count: { id: true },
+            })
+          : [];
+      const paymentTotalsBySub = buildSubscriptionPaymentTotalsMap(paymentAggregateRows);
 
       res.status(200).json({
-        subscriptions: subscriptions.map((sub) => ({
-          id: sub.id,
-          restaurantId: sub.restaurantId,
-          plan: sub.plan,
-          status: sub.status,
-          billingCycle: sub.billingCycle,
-          setupFeeKz: Number(sub.setupFeeKz),
-          monthlyFeeKz: Number(sub.monthlyFeeKz),
-          startsAt: sub.startsAt,
-          expiresAt: sub.expiresAt,
-          notes: sub.notes,
-          createdAt: sub.createdAt,
-          updatedAt: sub.updatedAt,
-          restaurant: sub.restaurant,
-          paymentsCount: sub._count.payments,
-          totalPaidKz: sub.payments.reduce((acc, p) => acc + Number(p.amountKz), 0),
-        })),
+        subscriptions: subscriptions.map((sub) => {
+          const totals = paymentTotalsBySub.get(sub.id);
+          return {
+            id: sub.id,
+            restaurantId: sub.restaurantId,
+            plan: sub.plan,
+            status: sub.status,
+            billingCycle: sub.billingCycle,
+            setupFeeKz: Number(sub.setupFeeKz),
+            monthlyFeeKz: Number(sub.monthlyFeeKz),
+            startsAt: sub.startsAt,
+            expiresAt: sub.expiresAt,
+            notes: sub.notes,
+            createdAt: sub.createdAt,
+            updatedAt: sub.updatedAt,
+            restaurant: sub.restaurant,
+            paymentsCount: totals?.paymentsCount ?? 0,
+            totalPaidKz: totals?.totalPaidKz ?? 0,
+          };
+        }),
+        pagination: {
+          total,
+          limit,
+          offset,
+          hasMore: offset + subscriptions.length < total,
+        },
       });
-    } catch {
-      res.status(503).json({
-        error: 'DATABASE_ERROR',
-        message: 'Erro ao listar assinaturas comerciais.',
-      });
-    }
+      } catch (error: unknown) {
+        logServerError('admin_subscriptions_list', error, { requestId: res.locals.requestId });
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Erro ao listar assinaturas comerciais.',
+        });
+      }
   });
 
   router.post('/subscriptions', async (req: AuthenticatedRequest, res: Response) => {
@@ -757,6 +952,20 @@ export function createAdminRouter(): Router {
         return sub;
       });
 
+      await recordAuditLog(prisma, {
+        actorUserId: req.auth!.userId,
+        actorEmail: req.auth!.email,
+        action: 'SUBSCRIPTION_CREATED',
+        entityType: 'SUBSCRIPTION',
+        entityId: created.id,
+        restaurantId: created.restaurantId,
+        metadata: {
+          plan: created.plan,
+          status: created.status,
+          monthlyFeeKz: Number(created.monthlyFeeKz),
+        },
+      });
+
       const createdSubCopy = buildSubscriptionUpdatedNotificationCopy({
         restaurantName: created.restaurant.name,
         planLabel: PLAN_LABELS[created.plan],
@@ -785,12 +994,13 @@ export function createAdminRouter(): Router {
           totalPaidKz: 0,
         },
       });
-    } catch {
-      res.status(503).json({
-        error: 'DATABASE_ERROR',
-        message: 'Não foi possível criar a assinatura.',
-      });
-    }
+      } catch (error: unknown) {
+        logServerError('admin_subscription_create', error, { requestId: res.locals.requestId });
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Não foi possível criar a assinatura.',
+        });
+      }
   });
 
   router.patch('/subscriptions/:id', async (req: AuthenticatedRequest, res: Response) => {
@@ -850,6 +1060,13 @@ export function createAdminRouter(): Router {
         nextStatus = 'SUSPENDED';
       }
 
+      const resolvedMonthlyFeeKz =
+        data.monthlyFeeKz !== undefined
+          ? data.monthlyFeeKz.toFixed(2)
+          : data.plan !== undefined
+            ? getCommercialPlanSpec(data.plan).monthlyFeeKz.toFixed(2)
+            : undefined;
+
       const updated = await prisma.$transaction(async (tx) => {
         const sub = await tx.subscription.update({
           where: { id: existing.id },
@@ -858,7 +1075,7 @@ export function createAdminRouter(): Router {
             ...(data.billingCycle !== undefined ? { billingCycle: data.billingCycle } : {}),
             status: nextStatus,
             ...(data.setupFeeKz !== undefined ? { setupFeeKz: data.setupFeeKz.toFixed(2) } : {}),
-            ...(data.monthlyFeeKz !== undefined ? { monthlyFeeKz: data.monthlyFeeKz.toFixed(2) } : {}),
+            ...(resolvedMonthlyFeeKz !== undefined ? { monthlyFeeKz: resolvedMonthlyFeeKz } : {}),
             ...(data.startsAt !== undefined
               ? { startsAt: parseStartDateInput(data.startsAt) ?? now }
               : {}),
@@ -920,6 +1137,20 @@ export function createAdminRouter(): Router {
         return sub;
       });
 
+      await recordAuditLog(prisma, {
+        actorUserId: req.auth!.userId,
+        actorEmail: req.auth!.email,
+        action: 'SUBSCRIPTION_UPDATED',
+        entityType: 'SUBSCRIPTION',
+        entityId: updated.id,
+        restaurantId: updated.restaurantId,
+        metadata: {
+          plan: updated.plan,
+          status: updated.status,
+          monthlyFeeKz: Number(updated.monthlyFeeKz),
+        },
+      });
+
       const updatedSubCopy = buildSubscriptionUpdatedNotificationCopy({
         restaurantName: updated.restaurant.name,
         planLabel: PLAN_LABELS[updated.plan],
@@ -946,12 +1177,13 @@ export function createAdminRouter(): Router {
           monthlyFeeKz: Number(updated.monthlyFeeKz),
         },
       });
-    } catch {
-      res.status(503).json({
-        error: 'DATABASE_ERROR',
-        message: 'Não foi possível actualizar a assinatura.',
-      });
-    }
+      } catch (error: unknown) {
+        logServerError('admin_subscription_update', error, { requestId: res.locals.requestId });
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Não foi possível actualizar a assinatura.',
+        });
+      }
   });
 
   router.get('/payments', async (_req: AuthenticatedRequest, res: Response) => {
@@ -985,12 +1217,13 @@ export function createAdminRouter(): Router {
           amountKz: Number(p.amountKz),
         })),
       });
-    } catch {
-      res.status(503).json({
-        error: 'DATABASE_ERROR',
-        message: 'Erro ao carregar pagamentos registados.',
-      });
-    }
+      } catch (error: unknown) {
+        logServerError('admin_payments_list', error, { requestId: res.locals.requestId });
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Erro ao carregar pagamentos registados.',
+        });
+      }
   });
 
   router.post('/payments', async (req: AuthenticatedRequest, res: Response) => {
@@ -1066,6 +1299,7 @@ export function createAdminRouter(): Router {
             method: data.method,
             reference: data.reference ?? null,
             notes: data.notes ?? null,
+            recordedByUserId: req.auth!.userId,
             paidAt: paidAtDate,
           },
           select: {
@@ -1090,6 +1324,20 @@ export function createAdminRouter(): Router {
         return payment;
       });
 
+      await recordAuditLog(prisma, {
+        actorUserId: req.auth!.userId,
+        actorEmail: req.auth!.email,
+        action: 'PAYMENT_RECORDED',
+        entityType: 'PAYMENT',
+        entityId: result.id,
+        restaurantId: result.restaurantId,
+        metadata: {
+          amountKz: Number(result.amountKz),
+          method: result.method,
+          subscriptionRenewed: Boolean(data.renewSubscription),
+        },
+      });
+
       res.status(201).json({
         payment: {
           ...result,
@@ -1097,16 +1345,18 @@ export function createAdminRouter(): Router {
         },
         subscriptionRenewed: Boolean(data.renewSubscription),
       });
-    } catch {
-      res.status(503).json({
-        error: 'DATABASE_ERROR',
-        message: 'Não foi possível registar o pagamento manual.',
-      });
-    }
+      } catch (error: unknown) {
+        logServerError('admin_payment_create', error, { requestId: res.locals.requestId });
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Não foi possível registar o pagamento manual.',
+        });
+      }
   });
 
   router.get('/orders', async (req: AuthenticatedRequest, res: Response) => {
     const statusParam = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+    const { limit, offset } = parsePaginationQuery(req.query as Record<string, unknown>, 100, 200);
 
     try {
       const prisma = getPrismaClient();
@@ -1122,34 +1372,38 @@ export function createAdminRouter(): Router {
         whereClause.status = statusParam;
       }
 
-      const orders = await prisma.order.findMany({
-        where: whereClause,
-        orderBy: { createdAt: 'desc' },
-        take: 100,
-        select: {
-          id: true,
-          orderNumber: true,
-          customerName: true,
-          customerPhone: true,
-          fulfillmentType: true,
-          deliveryFeeKz: true,
-          totalKz: true,
-          status: true,
-          createdAt: true,
-          restaurant: {
-            select: { id: true, name: true, slug: true },
-          },
-          items: {
-            select: {
-              id: true,
-              productName: true,
-              selectedOptionsSummary: true,
-              quantity: true,
-              subtotalKz: true,
+      const [total, orders] = await Promise.all([
+        prisma.order.count({ where: whereClause }),
+        prisma.order.findMany({
+          where: whereClause,
+          orderBy: { createdAt: 'desc' },
+          take: limit,
+          skip: offset,
+          select: {
+            id: true,
+            orderNumber: true,
+            customerName: true,
+            customerPhone: true,
+            fulfillmentType: true,
+            deliveryFeeKz: true,
+            totalKz: true,
+            status: true,
+            createdAt: true,
+            restaurant: {
+              select: { id: true, name: true, slug: true },
+            },
+            items: {
+              select: {
+                id: true,
+                productName: true,
+                selectedOptionsSummary: true,
+                quantity: true,
+                subtotalKz: true,
+              },
             },
           },
-        },
-      });
+        }),
+      ]);
 
       res.status(200).json({
         orders: orders.map((order) => ({
@@ -1161,14 +1415,267 @@ export function createAdminRouter(): Router {
             subtotalKz: Number(item.subtotalKz),
           })),
         })),
+        pagination: {
+          total,
+          limit,
+          offset,
+          hasMore: offset + orders.length < total,
+        },
       });
-    } catch {
+      } catch (error: unknown) {
+        logServerError('admin_orders_list', error, { requestId: res.locals.requestId });
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Erro ao carregar os pedidos globais.',
+        });
+      }
+  });
+
+  router.get('/audit-logs', async (req: AuthenticatedRequest, res: Response) => {
+    const { limit, offset } = parsePaginationQuery(req.query as Record<string, unknown>, 100, 200);
+
+    try {
+      const prisma = getPrismaClient();
+      const [total, auditLogs] = await Promise.all([
+        prisma.auditLog.count(),
+        prisma.auditLog.findMany({
+          orderBy: { createdAt: 'desc' },
+          take: limit,
+          skip: offset,
+          select: {
+            id: true,
+            actorUserId: true,
+            actorEmail: true,
+            action: true,
+            entityType: true,
+            entityId: true,
+            restaurantId: true,
+            metadata: true,
+            createdAt: true,
+          },
+        }),
+      ]);
+
+      res.status(200).json({
+        auditLogs,
+        pagination: {
+          total,
+          limit,
+          offset,
+          hasMore: offset + auditLogs.length < total,
+        },
+      });
+    } catch (error: unknown) {
+      logServerError('admin_audit_logs', error);
       res.status(503).json({
         error: 'DATABASE_ERROR',
-        message: 'Erro ao carregar os pedidos globais.',
+        message: 'Erro ao carregar registos de auditoria.',
       });
     }
   });
+
+  router.get('/diagnostic-leads', async (req: AuthenticatedRequest, res: Response) => {
+    const { limit, offset } = parsePaginationQuery(req.query as Record<string, unknown>, 100, 200);
+
+    try {
+      const prisma = getPrismaClient();
+      const [total, leads] = await Promise.all([
+        prisma.commercialDiagnosticLead.count(),
+        prisma.commercialDiagnosticLead.findMany({
+          orderBy: { createdAt: 'desc' },
+          take: limit,
+          skip: offset,
+          select: {
+            id: true,
+            businessType: true,
+            orderChannel: true,
+            dailyOrdersBucket: true,
+            hasDigitalMenu: true,
+            painPointsJson: true,
+            recommendedPlan: true,
+            contactName: true,
+            contactPhone: true,
+            restaurantName: true,
+            city: true,
+            sourcePage: true,
+            status: true,
+            createdAt: true,
+          },
+        }),
+      ]);
+
+      res.status(200).json({
+        leads,
+        pagination: {
+          total,
+          limit,
+          offset,
+          hasMore: offset + leads.length < total,
+        },
+      });
+    } catch (error: unknown) {
+      logServerError('admin_diagnostic_leads', error);
+      res.status(503).json({
+        error: 'DATABASE_ERROR',
+        message: 'Erro ao carregar leads de diagnóstico comercial.',
+      });
+    }
+  });
+
+  router.get('/password-recovery', async (req: AuthenticatedRequest, res: Response) => {
+    const { limit, offset } = parsePaginationQuery(req.query as Record<string, unknown>, 50, 200);
+    const status = parseRecoveryStatusFilter(req.query.status);
+
+    try {
+      const prisma = getPrisma();
+      const data = await listPasswordRecoveries(prisma, { status, limit, offset });
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).json(data);
+    } catch (error: unknown) {
+      logServerError('admin_password_recovery_list', error);
+      res.status(503).json({
+        error: 'DATABASE_ERROR',
+        message: 'Erro ao carregar pedidos de recuperação de acesso.',
+      });
+    }
+  });
+
+  router.post(
+    '/password-recovery/:id/approve',
+    async (req: AuthenticatedRequest, res: Response) => {
+      const idParsed = uuidParamSchema.safeParse(req.params.id);
+      if (!idParsed.success) {
+        res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message: 'Identificador de pedido inválido.',
+        });
+        return;
+      }
+
+      const bodyParsed = approvePasswordRecoverySchema.safeParse(req.body);
+      if (!bodyParsed.success) {
+        res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message:
+            bodyParsed.error.issues[0]?.message ??
+            'Confirme primeiro a validação da identidade do titular.',
+        });
+        return;
+      }
+
+      try {
+        const prisma = getPrisma();
+        const secret = await getRecoverySecret(prisma);
+        const result = await approvePasswordRecovery(prisma, {
+          requestId: idParsed.data,
+          adminUserId: req.auth!.userId,
+          adminEmail: req.auth!.email ?? null,
+          secret,
+        });
+
+        if ('error' in result) {
+          if (result.error === 'NOT_FOUND') {
+            res.status(404).json({
+              error: 'NOT_FOUND',
+              message: 'Pedido de recuperação não encontrado.',
+            });
+            return;
+          }
+          if (result.error === 'USER_INACTIVE') {
+            res.status(409).json({
+              error: 'USER_INACTIVE',
+              message: 'A conta associada a este pedido está desactivada.',
+            });
+            return;
+          }
+          res.status(409).json({
+            error: 'INVALID_STATUS',
+            message: 'Este pedido já não se encontra aberto para emissão de código.',
+          });
+          return;
+        }
+
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(200).json({
+          requestId: result.requestId,
+          userId: result.userId,
+          email: result.email,
+          status: result.status,
+          issuedAt: result.issuedAt,
+          expiresAt: result.expiresAt,
+          recoveryCode: result.recoveryCode,
+          message:
+            'Código temporário emitido. Será exibido apenas esta vez e expira em 10 minutos.',
+        });
+      } catch (error: unknown) {
+        logServerError('admin_password_recovery_approve', error);
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Erro ao emitir código de recuperação.',
+        });
+      }
+    },
+  );
+
+  router.post(
+    '/password-recovery/:id/reject',
+    async (req: AuthenticatedRequest, res: Response) => {
+      const idParsed = uuidParamSchema.safeParse(req.params.id);
+      if (!idParsed.success) {
+        res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message: 'Identificador de pedido inválido.',
+        });
+        return;
+      }
+
+      const bodyParsed = rejectPasswordRecoverySchema.safeParse(req.body ?? {});
+      if (!bodyParsed.success) {
+        res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message: bodyParsed.error.issues[0]?.message ?? 'Motivo de rejeição inválido.',
+        });
+        return;
+      }
+
+      try {
+        const prisma = getPrisma();
+        const result = await rejectPasswordRecovery(prisma, {
+          requestId: idParsed.data,
+          adminUserId: req.auth!.userId,
+          adminEmail: req.auth!.email ?? null,
+          reason: bodyParsed.data.reason,
+        });
+
+        if ('error' in result) {
+          if (result.error === 'NOT_FOUND') {
+            res.status(404).json({
+              error: 'NOT_FOUND',
+              message: 'Pedido de recuperação não encontrado.',
+            });
+            return;
+          }
+          res.status(409).json({
+            error: 'INVALID_STATUS',
+            message: 'Este pedido já foi encerrado anteriormente.',
+          });
+          return;
+        }
+
+        res.status(200).json({
+          requestId: result.requestId,
+          status: result.status,
+          message: 'Pedido de recuperação rejeitado com sucesso.',
+        });
+      } catch (error: unknown) {
+        logServerError('admin_password_recovery_reject', error);
+        res.status(503).json({
+          error: 'DATABASE_ERROR',
+          message: 'Erro ao rejeitar pedido de recuperação.',
+        });
+      }
+    },
+  );
 
   return router;
 }

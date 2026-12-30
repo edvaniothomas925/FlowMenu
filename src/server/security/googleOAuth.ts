@@ -53,6 +53,12 @@ function base64UrlDecode(input: string): string {
   return base64UrlDecodeToBuffer(input).toString('utf8');
 }
 
+const AI_STUDIO_PREVIEW_HOST_REGEX = /^ais-(?:dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i;
+
+export function isAiStudioPreviewHostname(hostname: string): boolean {
+  return AI_STUDIO_PREVIEW_HOST_REGEX.test(hostname.trim());
+}
+
 function isLocalhostUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
@@ -62,34 +68,148 @@ function isLocalhostUrl(url: string): boolean {
   }
 }
 
+export function isTrustedGoogleOrigin(
+  candidateOrigin: string | undefined | null,
+  allowedOrigins: readonly string[],
+  allowDevOrigins: boolean,
+): string | null {
+  const raw = candidateOrigin?.trim();
+  if (!raw) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return null;
+  }
+
+  const normalized = parsed.origin;
+  if (allowedOrigins.includes(normalized)) {
+    return normalized;
+  }
+
+  if (
+    allowDevOrigins &&
+    (parsed.hostname === 'localhost' ||
+      parsed.hostname === '127.0.0.1' ||
+      (parsed.protocol === 'https:' && isAiStudioPreviewHostname(parsed.hostname)))
+  ) {
+    return normalized;
+  }
+
+  return null;
+}
+
 export function resolveGoogleRedirectUri(options: {
+  explicitRedirectUri?: string | null;
   appUrlEnv?: string;
   fallbackAppUrl: string;
   requestOrigin?: string | null;
+  allowDevOrigins?: boolean;
 }): string {
+  const explicitRedirect = options.explicitRedirectUri?.trim();
+  if (
+    explicitRedirect &&
+    (explicitRedirect.startsWith('https://') ||
+      (isLocalhostUrl(explicitRedirect) && explicitRedirect.startsWith('http://')))
+  ) {
+    return explicitRedirect.replace(/\/+$/, '');
+  }
+
+  const allowDev =
+    options.allowDevOrigins ??
+    (process.env.NODE_ENV !== 'production' || process.env.ALLOW_DEV_ORIGINS === 'true');
   const explicitAppUrl = options.appUrlEnv?.trim();
   const hasValidExplicit =
     Boolean(explicitAppUrl) &&
     (explicitAppUrl!.startsWith('https://') || explicitAppUrl!.startsWith('http://'));
 
   let baseRaw: string;
-  if (options.requestOrigin && (!hasValidExplicit || isLocalhostUrl(explicitAppUrl!))) {
+  if (hasValidExplicit && !isLocalhostUrl(explicitAppUrl!)) {
+    baseRaw = explicitAppUrl!;
+  } else if (
+    allowDev &&
+    options.requestOrigin &&
+    (!hasValidExplicit || isLocalhostUrl(explicitAppUrl!))
+  ) {
     baseRaw = options.requestOrigin;
   } else if (hasValidExplicit) {
     baseRaw = explicitAppUrl!;
+  } else if (allowDev && options.requestOrigin) {
+    baseRaw = options.requestOrigin;
   } else {
-    baseRaw = options.requestOrigin || options.fallbackAppUrl;
+    baseRaw = options.fallbackAppUrl;
   }
 
   const cleanBase = baseRaw.replace(/\/+$/, '');
   return `${cleanBase}/api/auth/google/callback`;
 }
 
+export function resolveStrictGoogleOAuthContext(options: {
+  candidateOrigin: string | undefined;
+  requestOrigin: string | null;
+  redirectUri: string;
+  allowedOrigins: readonly string[];
+  allowDevOrigins?: boolean;
+}): { openerOrigin: string; redirectOrigin: string } | null {
+  const allowDev =
+    options.allowDevOrigins ??
+    (process.env.NODE_ENV !== 'production' || process.env.ALLOW_DEV_ORIGINS === 'true');
+
+  let redirectOrigin: string;
+  try {
+    redirectOrigin = new URL(options.redirectUri).origin;
+  } catch {
+    return null;
+  }
+
+  if (!isTrustedGoogleOrigin(redirectOrigin, options.allowedOrigins, allowDev)) {
+    return null;
+  }
+
+  const rawCandidate = options.candidateOrigin?.trim();
+  if (rawCandidate) {
+    const trustedCandidate = isTrustedGoogleOrigin(rawCandidate, options.allowedOrigins, allowDev);
+    if (!trustedCandidate) {
+      return null;
+    }
+    if (!allowDev && trustedCandidate !== redirectOrigin) {
+      return null;
+    }
+    return { openerOrigin: trustedCandidate, redirectOrigin };
+  }
+
+  if (options.requestOrigin) {
+    const trustedRequest = isTrustedGoogleOrigin(
+      options.requestOrigin,
+      options.allowedOrigins,
+      allowDev,
+    );
+    if (!trustedRequest) {
+      return null;
+    }
+    if (!allowDev && trustedRequest !== redirectOrigin) {
+      return null;
+    }
+    return { openerOrigin: trustedRequest, redirectOrigin };
+  }
+
+  return { openerOrigin: redirectOrigin, redirectOrigin };
+}
+
 export function isAllowedOpenerOrigin(options: {
   candidateOrigin: string | undefined;
   requestOrigin: string | null;
   allowedOrigins: readonly string[];
+  allowDevOrigins?: boolean;
 }): string | null {
+  const allowDev =
+    options.allowDevOrigins ??
+    (process.env.NODE_ENV !== 'production' || process.env.ALLOW_DEV_ORIGINS === 'true');
   const raw = options.candidateOrigin?.trim();
   const fallback = options.requestOrigin || options.allowedOrigins[0] || null;
   if (!raw) {
@@ -108,13 +228,15 @@ export function isAllowedOpenerOrigin(options: {
   }
 
   const normalized = parsed.origin;
+  if (normalized === options.requestOrigin || options.allowedOrigins.includes(normalized)) {
+    return normalized;
+  }
+
   if (
-    normalized === options.requestOrigin ||
-    options.allowedOrigins.includes(normalized) ||
-    parsed.hostname === 'localhost' ||
-    parsed.hostname === '127.0.0.1' ||
-    (parsed.protocol === 'https:' &&
-      (parsed.hostname.endsWith('.run.app') || parsed.hostname.endsWith('.vercel.app')))
+    allowDev &&
+    (parsed.hostname === 'localhost' ||
+      parsed.hostname === '127.0.0.1' ||
+      (parsed.protocol === 'https:' && isAiStudioPreviewHostname(parsed.hostname)))
   ) {
     return normalized;
   }
@@ -381,11 +503,16 @@ function escapeJsonForInlineScript(value: unknown): string {
 export function renderGoogleFragmentBridgeHtml(options: {
   fallbackOrigin: string;
   allowedOrigins: readonly string[];
+  allowDevOrigins?: boolean;
 }): { html: string; cspHeader: string } {
+  const allowDev =
+    options.allowDevOrigins ??
+    (process.env.NODE_ENV !== 'production' || process.env.ALLOW_DEV_ORIGINS === 'true');
   const scriptNonce = randomBytes(16).toString('base64');
   const styleNonce = randomBytes(16).toString('base64');
   const serializedFallback = escapeJsonForInlineScript(options.fallbackOrigin);
   const serializedAllowed = escapeJsonForInlineScript(options.allowedOrigins);
+  const serializedAllowDev = allowDev ? 'true' : 'false';
 
   const html = `<!doctype html>
 <html lang="pt">
@@ -438,6 +565,7 @@ export function renderGoogleFragmentBridgeHtml(options: {
     (function () {
       var fallbackOrigin = ${serializedFallback};
       var allowedOrigins = ${serializedAllowed};
+      var allowDevOrigins = ${serializedAllowDev};
       var hashRaw = window.location.hash ? window.location.hash.slice(1) : '';
       var searchRaw = window.location.search ? window.location.search.slice(1) : '';
       var hashParams = new URLSearchParams(hashRaw);
@@ -451,8 +579,24 @@ export function renderGoogleFragmentBridgeHtml(options: {
       var state = hashParams.get('state') || queryParams.get('state') || '';
       var error = hashParams.get('error') || queryParams.get('error') || '';
 
+      function isAuthorizedOrigin(origin) {
+        if (!origin) return false;
+        if (allowedOrigins.indexOf(origin) !== -1) return true;
+        if (origin === fallbackOrigin && allowedOrigins.indexOf(fallbackOrigin) !== -1) return true;
+        try {
+          var u = new URL(origin);
+          if (allowDevOrigins && (
+            u.hostname === 'localhost' ||
+            u.hostname === '127.0.0.1' ||
+            (u.protocol === 'https:' && /^ais-(?:dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i.test(u.hostname))
+          )) {
+            return true;
+          }
+        } catch (e) {}
+        return false;
+      }
+
       function resolveTargetOrigin() {
-        var candidate = window.location.origin || fallbackOrigin;
         if (state && state.indexOf('.') > 0) {
           try {
             var encodedPayload = state.split('.')[0].replace(/-/g, '+').replace(/_/g, '/');
@@ -460,19 +604,14 @@ export function renderGoogleFragmentBridgeHtml(options: {
             var decoded = JSON.parse(atob(encodedPayload + '='.repeat(pad)));
             if (decoded && typeof decoded.openerOrigin === 'string') {
               var u = new URL(decoded.openerOrigin);
-              if (
-                u.origin === window.location.origin ||
-                allowedOrigins.indexOf(u.origin) !== -1 ||
-                u.hostname === 'localhost' ||
-                u.hostname === '127.0.0.1' ||
-                (u.protocol === 'https:' && (u.hostname.endsWith('.run.app') || u.hostname.endsWith('.vercel.app')))
-              ) {
-                candidate = u.origin;
+              if (isAuthorizedOrigin(u.origin)) {
+                return u.origin;
               }
             }
           } catch (e) {}
+          return null;
         }
-        return candidate;
+        return isAuthorizedOrigin(window.location.origin) ? window.location.origin : null;
       }
 
       var targetOrigin = resolveTargetOrigin();
@@ -480,7 +619,14 @@ export function renderGoogleFragmentBridgeHtml(options: {
       var bodyEl = document.getElementById('status-body');
 
       var payload;
-      if (error) {
+      if (!targetOrigin) {
+        if (titleEl) titleEl.textContent = 'Origem não autorizada';
+        if (bodyEl) bodyEl.textContent = 'A origem da janela de autenticação não corresponde ao domínio autorizado.';
+        payload = {
+          type: 'FLOWMENU_GOOGLE_AUTH_ERROR',
+          message: 'Origem de retorno não autorizada.'
+        };
+      } else if (error) {
         if (titleEl) titleEl.textContent = 'Autenticação cancelada';
         if (bodyEl) {
           bodyEl.textContent =
@@ -510,7 +656,7 @@ export function renderGoogleFragmentBridgeHtml(options: {
       }
 
       try {
-        if (window.opener && !window.opener.closed) {
+        if (targetOrigin && window.opener && !window.opener.closed) {
           window.opener.postMessage(payload, targetOrigin);
         }
       } catch (e) {}

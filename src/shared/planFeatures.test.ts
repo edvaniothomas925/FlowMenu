@@ -21,9 +21,10 @@ test('resolveEffectivePlan keeps active/past_due/suspended plan tier intact', ()
   assert.equal(resolveEffectivePlan({ plan: 'PREMIUM', status: 'SUSPENDED' }), 'PREMIUM');
 });
 
-test('START tier limits team to 1 and disables Pro/Premium capabilities', () => {
+test('START tier limits team to 1, restaurants to 1, and disables Pro/Premium capabilities', () => {
   const start = getPlanEntitlements('START');
   assert.equal(start.maxTeamMembers, 1);
+  assert.equal(start.maxRestaurants, 1);
   assert.equal(start.productImages, false);
   assert.equal(start.brandImages, false);
   assert.equal(start.themeBasicColors, false);
@@ -42,9 +43,10 @@ test('START tier limits team to 1 and disables Pro/Premium capabilities', () => 
   assert.equal(start.loyaltyProgram, false);
 });
 
-test('PRO tier allows 3 team members and Pro features while blocking Premium features', () => {
+test('PRO tier allows 3 team members, 3 restaurants, and Pro features while blocking Premium features', () => {
   const pro = getPlanEntitlements('PRO');
   assert.equal(pro.maxTeamMembers, 3);
+  assert.equal(pro.maxRestaurants, 3);
   assert.equal(pro.productImages, true);
   assert.equal(pro.brandImages, true);
   assert.equal(pro.themeBasicColors, true);
@@ -64,9 +66,10 @@ test('PRO tier allows 3 team members and Pro features while blocking Premium fea
   assert.equal(pro.loyaltyProgram, false);
 });
 
-test('PREMIUM tier unlocks unlimited team and all Premium capabilities', () => {
+test('PREMIUM tier unlocks unlimited team, 10 restaurants, and all Premium capabilities', () => {
   const premium = getPlanEntitlements('PREMIUM');
   assert.equal(premium.maxTeamMembers, null);
+  assert.equal(premium.maxRestaurants, 10);
   assert.equal(hasPlanFeature('PREMIUM', 'menuTemplates'), true);
   assert.equal(hasPlanFeature('PREMIUM', 'paymentCoordinates'), true);
   assert.equal(hasPlanFeature('PREMIUM', 'themeAdvanced'), true);

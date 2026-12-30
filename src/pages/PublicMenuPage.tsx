@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
@@ -38,6 +38,7 @@ import {
 } from 'lucide-react';
 import { PWAInstallButton } from '../components/PWAInstallButton.tsx';
 import { LazyQrScannerModal } from '../components/LazyQrScannerModal.tsx';
+import { Modal } from '../components/Modal.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import {
   ApiError,
@@ -62,6 +63,10 @@ import {
 } from '../shared/geo.ts';
 import { formatKz } from '../shared/health.ts';
 import { optimizeImageUrl } from '../shared/media.ts';
+import {
+  collectPublicMenuImageUrls,
+  prewarmOfflineImages,
+} from '../services/offlineMediaCache.ts';
 import { buildTableCallResolvedCopy } from '../shared/notifications.ts';
 import {
   FULFILLMENT_LABELS,
@@ -148,6 +153,7 @@ export function PublicMenuPage() {
     register,
     refreshNotifications,
   } = useAuth();
+  const isOnlineAuthenticated = Boolean(isAuthenticated && token);
 
   const [menuData, setMenuData] = useState<PublicMenuResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -211,6 +217,22 @@ export function PublicMenuPage() {
   const [orderResult, setOrderResult] = useState<CreatePublicOrderResponse | null>(null);
   const [copiedMessage, setCopiedMessage] = useState(false);
   const [failedHeaderImageUrls, setFailedHeaderImageUrls] = useState<Set<string>>(new Set());
+  const orderAttemptKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    orderAttemptKeyRef.current = null;
+  }, [
+    slug,
+    cart,
+    fulfillmentType,
+    tableLabel,
+    deliveryAddress,
+    customerName,
+    customerPhone,
+    customerLocation,
+    notes,
+    redeemLoyaltyReward,
+  ]);
 
   useEffect(() => {
     if (mesaParam) {
@@ -241,7 +263,9 @@ export function PublicMenuPage() {
       const data = await fetchPublicMenu(slug, token);
       setMenuData(data);
       setServingOfflineCache(false);
+      setFailedHeaderImageUrls(new Set());
       writeCachedPublicMenu(slug, data);
+      void prewarmOfflineImages(collectPublicMenuImageUrls(data));
       setIsFavorite(Boolean(data.isFavorite));
       setFavoriteProductIds(new Set(data.favoriteProductIds ?? []));
       if (!data.loyalty?.rewardReady) {
@@ -292,6 +316,7 @@ export function PublicMenuPage() {
     let reconnectTimer: number | undefined;
     let pollTimer: number | undefined;
     let sseHealthy = false;
+    let pollingOnlyMode = false;
     let unsubscribe = () => {};
 
     const syncStatusOnce = () => {
@@ -325,7 +350,7 @@ export function PublicMenuPage() {
     };
 
     const connectStream = () => {
-      if (!active || document.visibilityState === 'hidden') return;
+      if (!active || pollingOnlyMode || document.visibilityState === 'hidden') return;
       unsubscribe();
       unsubscribe = subscribePublicTableCallStatus(
         restaurantSlug,
@@ -337,7 +362,7 @@ export function PublicMenuPage() {
           }
         },
         () => {
-          if (!active || document.visibilityState === 'hidden') return;
+          if (!active || pollingOnlyMode || document.visibilityState === 'hidden') return;
           if (sseHealthy) {
             sseHealthy = false;
             scheduleNextPoll();
@@ -351,6 +376,19 @@ export function PublicMenuPage() {
           if (!active) return;
           sseHealthy = true;
           scheduleNextPoll();
+        },
+        (mode) => {
+          if (!active) return;
+          if (mode === 'serverless') {
+            pollingOnlyMode = true;
+            sseHealthy = false;
+            scheduleNextPoll();
+            return;
+          }
+          if (reconnectTimer !== undefined) {
+            window.clearTimeout(reconnectTimer);
+          }
+          reconnectTimer = window.setTimeout(connectStream, 1500);
         },
       );
     };
@@ -902,7 +940,7 @@ export function PublicMenuPage() {
       customerLocation: fulfillmentType === 'ENTREGA' ? customerLocation : null,
       notes: notes.trim() || null,
       redeemLoyaltyReward: Boolean(
-        isAuthenticated && menuData.loyalty?.rewardReady && redeemLoyaltyReward,
+        isOnlineAuthenticated && menuData.loyalty?.rewardReady && redeemLoyaltyReward,
       ),
       items: cartItems.map((entry) => ({
         productId: entry.product.id,
@@ -919,8 +957,19 @@ export function PublicMenuPage() {
     }
 
     setSubmittingOrder(true);
+    if (!orderAttemptKeyRef.current) {
+      orderAttemptKeyRef.current =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `fm-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+    }
+    const idempotencyKey = orderAttemptKeyRef.current;
+
     try {
-      const res = await postPublicOrder(token ?? null, menuData.restaurant.slug, parsed.data);
+      const res = await postPublicOrder(token ?? null, menuData.restaurant.slug, parsed.data, {
+        idempotencyKey,
+      });
+      orderAttemptKeyRef.current = null;
       setOrderResult(res);
       setCart({});
       setRedeemLoyaltyReward(false);
@@ -1207,7 +1256,7 @@ export function PublicMenuPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-center">
-            {isAuthenticated && (
+            {isOnlineAuthenticated && (
               <button
                 type="button"
                 onClick={() => void handleToggleFavorite()}
@@ -1225,7 +1274,7 @@ export function PublicMenuPage() {
                 href={directionsUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="px-3 py-2 text-xs font-semibold rounded-lg bg-white/15 hover:bg-white/25 transition-colors inline-flex items-center gap-1.5"
+                className="min-h-[40px] px-3 py-2 text-xs font-semibold rounded-xl bg-white/15 hover:bg-white/25 transition-colors inline-flex items-center gap-1.5"
               >
                 <MapPin className="w-3.5 h-3.5" />
                 <span>Como Chegar</span>
@@ -1235,7 +1284,7 @@ export function PublicMenuPage() {
             <button
               type="button"
               onClick={() => setQrOpen(true)}
-              className="px-3 py-2 text-xs font-semibold rounded-lg bg-white/15 hover:bg-white/25 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[40px] px-3 py-2 text-xs font-semibold rounded-xl bg-white/15 hover:bg-white/25 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
             >
               <QrCode className="w-3.5 h-3.5" />
               <span>Ler QR</span>
@@ -1244,7 +1293,7 @@ export function PublicMenuPage() {
             <button
               type="button"
               onClick={() => void handleShareCurrentMenu()}
-              className="px-3 py-2 text-xs font-semibold rounded-lg bg-white/15 hover:bg-white/25 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[40px] px-3 py-2 text-xs font-semibold rounded-xl bg-white/15 hover:bg-white/25 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
             >
               {sharedCopied ? <Check className="w-3.5 h-3.5" /> : <Share2 className="w-3.5 h-3.5" />}
               <span>{sharedCopied ? 'Link Copiado' : 'Partilhar'}</span>
@@ -1257,7 +1306,7 @@ export function PublicMenuPage() {
                     ? '/painel?secao=orders'
                     : '/meus-pedidos'
                 }
-                className="px-3 py-2 text-xs font-semibold rounded-lg bg-white/15 hover:bg-white/25 transition-colors inline-flex items-center gap-1.5"
+                className="min-h-[40px] px-3 py-2 text-xs font-semibold rounded-xl bg-white/15 hover:bg-white/25 transition-colors inline-flex items-center gap-1.5"
               >
                 <Bell className="w-3.5 h-3.5" />
                 <span>
@@ -1272,7 +1321,7 @@ export function PublicMenuPage() {
             ) : (
               <Link
                 to={`/entrar?tipo=cliente&redirect=${encodeURIComponent(`/menu/${restaurant.slug}`)}`}
-                className="px-3 py-2 text-xs font-semibold rounded-lg bg-white/15 hover:bg-white/25 transition-colors inline-flex items-center gap-1.5"
+                className="min-h-[40px] px-3 py-2 text-xs font-semibold rounded-xl bg-white/15 hover:bg-white/25 transition-colors inline-flex items-center gap-1.5"
               >
                 <Bell className="w-3.5 h-3.5" />
                 <span>Entrar / Alertas</span>
@@ -1317,8 +1366,8 @@ export function PublicMenuPage() {
         </div>
       </header>
 
-      <div className="sticky top-0 z-20 border-b border-black/10 backdrop-blur-md bg-white/90 text-[#0F1F18]">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-3 space-y-2.5">
+      <div className="sticky top-0 z-20 border-b border-black/10 backdrop-blur-md bg-white/95 text-[#0F1F18]">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-2 sm:py-3 space-y-1.5 sm:space-y-2.5">
           <div className="relative">
             <label htmlFor="public-menu-search" className="sr-only">
               Pesquisar pratos ou bebidas
@@ -1330,16 +1379,16 @@ export function PublicMenuPage() {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Pesquisar pratos, bebidas ou ingredientes..."
-              className="w-full pl-10 pr-4 py-2 text-sm bg-[#F4F6F5] border border-[#DDE4E0] rounded-xl focus:outline-2 focus:outline-[#16A34A]"
+              className="w-full min-h-[40px] pl-10 pr-4 py-1.5 sm:py-2 text-sm bg-[#F4F6F5] border border-[#DDE4E0] rounded-xl focus:outline-2 focus:outline-[#16A34A]"
             />
           </div>
 
           {categories.length > 0 && (
-            <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+            <div className="flex items-center gap-2 overflow-x-auto scrollbar-none pb-0.5">
               <button
                 type="button"
                 onClick={() => setSelectedCategoryId('')}
-                className="px-3.5 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer transition-colors border"
+                className="min-h-[38px] sm:min-h-0 px-3.5 py-1.5 text-xs font-semibold rounded-xl sm:rounded-lg whitespace-nowrap shrink-0 cursor-pointer transition-colors border"
                 style={
                   selectedCategoryId === ''
                     ? {
@@ -1363,7 +1412,7 @@ export function PublicMenuPage() {
                     key={cat.id}
                     type="button"
                     onClick={() => setSelectedCategoryId(cat.id)}
-                    className="px-3.5 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer transition-colors border"
+                    className="min-h-[38px] sm:min-h-0 px-3.5 py-1.5 text-xs font-semibold rounded-xl sm:rounded-lg whitespace-nowrap shrink-0 cursor-pointer transition-colors border"
                     style={
                       active
                         ? {
@@ -1387,7 +1436,11 @@ export function PublicMenuPage() {
         </div>
       </div>
 
-      <main className="max-w-5xl mx-auto px-4 sm:px-6 py-8 space-y-8">
+      <main
+        className={`max-w-5xl mx-auto px-4 sm:px-6 pt-6 sm:py-8 space-y-8 ${
+          canOrderOnline && cartSummary.totalItems > 0 ? 'pb-24 sm:pb-8' : 'pb-10 sm:pb-8'
+        }`}
+      >
         {servingOfflineCache && (
           <div
             role="status"
@@ -1452,7 +1505,7 @@ export function PublicMenuPage() {
               )}
               {settings.phone && (
                 <a
-                  href={`tel:${settings.phone.replace(/\s+/g, '')}`}
+                  href={`tel:${settings.phone.replace(/[^\d+()-]/g, '')}`}
                   className="px-3.5 py-2 rounded-xl text-xs font-bold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] border border-[#DDE4E0] inline-flex items-center gap-1.5"
                 >
                   <Phone className="w-3.5 h-3.5" />
@@ -1741,7 +1794,7 @@ export function PublicMenuPage() {
                   {settings.loyaltyRewardText?.trim() ||
                     'Prato ou bebida de oferta no próximo pedido'}
                 </p>
-                {isAuthenticated && menuData.loyalty ? (
+                {isOnlineAuthenticated && menuData.loyalty ? (
                   <p className="text-xs font-semibold text-[#15803D] pt-0.5">
                     {menuData.loyalty.rewardReady
                       ? `Tem ${menuData.loyalty.stampsCount}/${menuData.loyalty.targetOrders} carimbos! Active o seu prémio em 1 clique no carrinho ou ao balcão.`
@@ -1755,7 +1808,7 @@ export function PublicMenuPage() {
               </div>
             </div>
 
-            {isAuthenticated && menuData.loyalty ? (
+            {isOnlineAuthenticated && menuData.loyalty ? (
               <div className="w-full sm:w-44 shrink-0 space-y-1">
                 <div className="flex justify-between text-xs font-mono font-bold tabular-nums text-[#0B3B2B]">
                   <span>{menuData.loyalty.stampsCount} carimbos</span>
@@ -1796,7 +1849,7 @@ export function PublicMenuPage() {
                   accentColor={theme.accentColor}
                   accentFg={accentFg}
                   canOrderOnline={canOrderOnline}
-                  showFavoriteToggle={isAuthenticated}
+                  showFavoriteToggle={isOnlineAuthenticated}
                   isFavoriteProduct={favoriteProductIds.has(prod.id)}
                   onToggleFavoriteProduct={() => void handleToggleFavoriteProduct(prod.id)}
                   onAdd={() => handleProductAddClick(prod)}
@@ -1822,7 +1875,7 @@ export function PublicMenuPage() {
                   accentColor={theme.accentColor}
                   accentFg={accentFg}
                   canOrderOnline={canOrderOnline}
-                  showFavoriteToggle={isAuthenticated}
+                  showFavoriteToggle={isOnlineAuthenticated}
                   isFavoriteProduct={favoriteProductIds.has(prod.id)}
                   onToggleFavoriteProduct={() => void handleToggleFavoriteProduct(prod.id)}
                   onAdd={() => handleProductAddClick(prod)}
@@ -1861,7 +1914,7 @@ export function PublicMenuPage() {
                     accentColor={theme.accentColor}
                     accentFg={accentFg}
                     canOrderOnline={canOrderOnline}
-                    showFavoriteToggle={isAuthenticated}
+                    showFavoriteToggle={isOnlineAuthenticated}
                     isFavoriteProduct={favoriteProductIds.has(prod.id)}
                     onToggleFavoriteProduct={() => void handleToggleFavoriteProduct(prod.id)}
                     onAdd={() => handleProductAddClick(prod)}
@@ -1927,11 +1980,11 @@ export function PublicMenuPage() {
       </main>
 
       {canOrderOnline && cartSummary.totalItems > 0 && (
-        <div className="fixed bottom-0 left-0 right-0 z-30 p-3 bg-white/95 backdrop-blur-md border-t border-[#DDE4E0] sm:hidden">
+        <div className="fixed bottom-0 left-0 right-0 z-30 px-3 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-white/95 backdrop-blur-md border-t border-[#DDE4E0] sm:hidden">
           <button
             type="button"
             onClick={() => setCartOpen(true)}
-            className="w-full h-12 px-5 rounded-xl font-bold text-sm flex items-center justify-between cursor-pointer"
+            className="w-full h-12 px-5 rounded-xl font-bold text-sm flex items-center justify-between cursor-pointer active:scale-[0.98] transition-transform"
             style={{ backgroundColor: theme.accentColor, color: accentFg }}
           >
             <span className="inline-flex items-center gap-2">
@@ -1943,32 +1996,17 @@ export function PublicMenuPage() {
         </div>
       )}
 
-      {canOrderOnline && cartOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="cart-drawer-title"
-          className="fixed inset-0 z-50 bg-black/50 flex justify-end"
-        >
-          <div className="w-full max-w-lg bg-white text-[#0F1F18] h-full flex flex-col shadow-xl">
-            <div className="px-6 py-4 border-b border-[#DDE4E0] flex items-center justify-between gap-4">
-              <div>
-                <h2 id="cart-drawer-title" className="text-lg font-bold">
-                  {orderResult ? 'Pedido Registado' : 'O Seu Pedido'}
-                </h2>
-                <p className="text-xs text-[#556960]">{restaurant.name}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setCartOpen(false)}
-                aria-label="Fechar carrinho"
-                className="p-2 rounded-lg text-[#556960] hover:bg-[#F4F6F5] cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-6 space-y-6">
+      <Modal
+        open={Boolean(canOrderOnline && cartOpen)}
+        onClose={() => setCartOpen(false)}
+        variant="drawer"
+        size="md"
+        title={orderResult ? 'Pedido Registado' : 'O Seu Pedido'}
+        subtitle={restaurant.name}
+        backdropClassName="bg-black/50"
+        closeLabel="Fechar carrinho"
+        bodyClassName="p-6 space-y-6"
+      >
               {orderResult ? (
                 <div className="space-y-5">
                   <div className="bg-[#F0FDF4] border border-[#BBF7D0] rounded-xl p-4 space-y-1">
@@ -2404,7 +2442,7 @@ export function PublicMenuPage() {
                     </div>
                   ) : (
                     <>
-                      {isAuthenticated ? (
+                      {isOnlineAuthenticated ? (
                         <div className="px-3.5 py-2.5 rounded-xl bg-[#F0FDF4] border border-[#BBF7D0] text-xs text-[#166534] flex items-center gap-2">
                           <UserCheck className="w-4 h-4 shrink-0" />
                           <span>
@@ -2666,7 +2704,7 @@ export function PublicMenuPage() {
                           <span>
                             {submittingOrder
                               ? 'A registar pedido...'
-                              : isAuthenticated
+                              : isOnlineAuthenticated
                                 ? `Finalizar Pedido · ${formatKz(grandTotalKz)}`
                                 : `Pedir Sem Conta · ${formatKz(grandTotalKz)}`}
                           </span>
@@ -2676,42 +2714,39 @@ export function PublicMenuPage() {
                   )}
                 </>
               )}
-            </div>
-          </div>
-        </div>
-      )}
+      </Modal>
 
-      {canOrderOnline && optionsModalProduct && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="product-options-modal-title"
-          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
-        >
-          <div className="w-full max-w-md bg-white text-[#0F1F18] border border-[#DDE4E0] rounded-2xl overflow-hidden shadow-xl flex flex-col max-h-[90vh]">
-            <div className="px-5 py-4 border-b border-[#DDE4E0] flex items-start justify-between gap-3">
-              <div>
-                <h2 id="product-options-modal-title" className="text-base font-bold">
-                  {optionsModalProduct.name}
-                </h2>
-                <p className="text-xs text-[#556960]">
-                  Personalize o prato antes de adicionar ao pedido
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setOptionsModalProduct(null);
-                  setOptionsModalError(null);
-                }}
-                aria-label="Fechar opções do prato"
-                className="p-1.5 rounded-lg text-[#556960] hover:bg-[#F4F6F5] cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-5 space-y-5">
+      <Modal
+        open={Boolean(canOrderOnline && optionsModalProduct)}
+        onClose={() => {
+          setOptionsModalProduct(null);
+          setOptionsModalError(null);
+        }}
+        title={optionsModalProduct?.name}
+        subtitle="Personalize o prato antes de adicionar ao pedido"
+        size="sm"
+        backdropClassName="bg-black/60"
+        closeLabel="Fechar opções do prato"
+        bodyClassName="p-5 space-y-5"
+        footerClassName="bg-[#F8FAF9]"
+        footer={
+          optionsModalProduct ? (
+            <button
+              type="button"
+              onClick={handleConfirmOptionsModal}
+              className="w-full h-11 px-4 rounded-xl text-sm font-bold flex items-center justify-between cursor-pointer"
+              style={{ backgroundColor: theme.accentColor, color: accentFg }}
+            >
+              <span>Adicionar ao Pedido</span>
+              <span className="font-mono tabular-nums">
+                {formatKz(computeModalUnitPrice(optionsModalProduct))}
+              </span>
+            </button>
+          ) : null
+        }
+      >
+        {optionsModalProduct && (
+          <>
               {optionsModalProduct.optionsJson.map((group) => {
                 const picked = selectedOptionsByGroup[group.id] ?? [];
                 return (
@@ -2759,24 +2794,9 @@ export function PublicMenuPage() {
                   {optionsModalError}
                 </p>
               )}
-            </div>
-
-            <div className="px-5 py-4 border-t border-[#DDE4E0] bg-[#F8FAF9]">
-              <button
-                type="button"
-                onClick={handleConfirmOptionsModal}
-                className="w-full h-11 px-4 rounded-xl text-sm font-bold flex items-center justify-between cursor-pointer"
-                style={{ backgroundColor: theme.accentColor, color: accentFg }}
-              >
-                <span>Adicionar ao Pedido</span>
-                <span className="font-mono tabular-nums">
-                  {formatKz(computeModalUnitPrice(optionsModalProduct))}
-                </span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
 
       <LazyQrScannerModal open={qrOpen} onClose={() => setQrOpen(false)} />
     </div>
@@ -2814,43 +2834,47 @@ function PublicProductCard({
   const hasOptions = product.optionsJson.length > 0;
   const showImage = Boolean(product.imageUrl) && failedImageUrl !== product.imageUrl;
 
+  const showImageFrame = (showImage && Boolean(product.imageUrl)) || canOrderOnline;
+
   return (
     <article className="bg-white text-[#0F1F18] border border-black/10 rounded-2xl overflow-hidden flex flex-col justify-between transition-transform duration-150 hover:-translate-y-0.5">
       <div>
-        <div className="aspect-[16/10] w-full bg-[#F4F6F5] overflow-hidden flex items-center justify-center relative">
-          {showImage && product.imageUrl ? (
-            <img
-              src={optimizeImageUrl(product.imageUrl, { width: 480 })}
-              alt={product.name}
-              loading="lazy"
-              decoding="async"
-              referrerPolicy="no-referrer"
-              onError={() => setFailedImageUrl(product.imageUrl)}
-              className="w-full h-full object-cover"
-            />
-          ) : (
-            <UtensilsCrossed className="w-8 h-8 text-[#93A49B]" />
-          )}
-          {showFavoriteToggle && (
-            <button
-              type="button"
-              onClick={onToggleFavoriteProduct}
-              aria-pressed={isFavoriteProduct}
-              aria-label={
-                isFavoriteProduct
-                  ? `Remover ${product.name} dos pratos favoritos`
-                  : `Guardar ${product.name} nos pratos favoritos`
-              }
-              className="absolute top-2.5 right-2.5 min-w-[40px] min-h-[40px] rounded-xl bg-white/95 border border-black/10 flex items-center justify-center cursor-pointer hover:bg-white transition-colors"
-            >
-              <Heart
-                className={`w-4 h-4 ${
-                  isFavoriteProduct ? 'fill-[#DC2626] text-[#DC2626]' : 'text-[#475850]'
-                }`}
+        {showImageFrame && (
+          <div className="aspect-[16/10] w-full bg-[#F4F6F5] overflow-hidden flex items-center justify-center relative">
+            {showImage && product.imageUrl ? (
+              <img
+                src={optimizeImageUrl(product.imageUrl, { width: 480 })}
+                alt={product.name}
+                loading="lazy"
+                decoding="async"
+                referrerPolicy="no-referrer"
+                onError={() => setFailedImageUrl(product.imageUrl)}
+                className="w-full h-full object-cover"
               />
-            </button>
-          )}
-        </div>
+            ) : (
+              <UtensilsCrossed className="w-8 h-8 text-[#93A49B]" />
+            )}
+            {showFavoriteToggle && (
+              <button
+                type="button"
+                onClick={onToggleFavoriteProduct}
+                aria-pressed={isFavoriteProduct}
+                aria-label={
+                  isFavoriteProduct
+                    ? `Remover ${product.name} dos pratos favoritos`
+                    : `Guardar ${product.name} nos pratos favoritos`
+                }
+                className="absolute top-2.5 right-2.5 min-w-[40px] min-h-[40px] rounded-xl bg-white/95 border border-black/10 flex items-center justify-center cursor-pointer hover:bg-white transition-colors"
+              >
+                <Heart
+                  className={`w-4 h-4 ${
+                    isFavoriteProduct ? 'fill-[#DC2626] text-[#DC2626]' : 'text-[#475850]'
+                  }`}
+                />
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="p-4 space-y-1.5">
           {onPromo && product.promoLabel && (
@@ -2858,7 +2882,28 @@ function PublicProductCard({
               {product.promoLabel}
             </p>
           )}
-          <h3 className="text-base font-bold text-[#0F1F18] leading-snug">{product.name}</h3>
+          <div className="flex items-start justify-between gap-2">
+            <h3 className="text-base font-bold text-[#0F1F18] leading-snug">{product.name}</h3>
+            {!showImageFrame && showFavoriteToggle && (
+              <button
+                type="button"
+                onClick={onToggleFavoriteProduct}
+                aria-pressed={isFavoriteProduct}
+                aria-label={
+                  isFavoriteProduct
+                    ? `Remover ${product.name} dos pratos favoritos`
+                    : `Guardar ${product.name} nos pratos favoritos`
+                }
+                className="shrink-0 min-w-[36px] min-h-[36px] rounded-xl bg-[#F4F6F5] border border-black/10 flex items-center justify-center cursor-pointer hover:bg-[#E7ECE9] transition-colors"
+              >
+                <Heart
+                  className={`w-4 h-4 ${
+                    isFavoriteProduct ? 'fill-[#DC2626] text-[#DC2626]' : 'text-[#475850]'
+                  }`}
+                />
+              </button>
+            )}
+          </div>
           {product.description && (
             <p className="text-xs text-[#556960] line-clamp-2 leading-relaxed">
               {product.description}
@@ -2906,7 +2951,7 @@ function PublicProductCard({
               type="button"
               onClick={() => onChangeQty(-1)}
               aria-label={`Remover 1 ${product.name}`}
-              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg hover:bg-[#F4F6F5] cursor-pointer"
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg hover:bg-[#F4F6F5] active:scale-95 cursor-pointer"
             >
               <Minus className="w-4 h-4" />
             </button>
@@ -2915,7 +2960,7 @@ function PublicProductCard({
               type="button"
               onClick={() => onChangeQty(1)}
               aria-label={`Adicionar mais 1 ${product.name}`}
-              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg hover:bg-[#F4F6F5] cursor-pointer"
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg hover:bg-[#F4F6F5] active:scale-95 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
             </button>

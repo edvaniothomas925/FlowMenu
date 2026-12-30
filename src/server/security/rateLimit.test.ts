@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Request, Response } from 'express';
-import { createBruteForceGuard, createRateLimiter } from './rateLimit.ts';
+import {
+  createBruteForceGuard,
+  createDistributedBruteForceGuard,
+  createDistributedRateLimiter,
+  createRateLimiter,
+} from './rateLimit.ts';
 
 function createMockReq(ip: string, path = '/login', userId?: string): Request {
   return {
@@ -210,4 +215,51 @@ test('createBruteForceGuard blocks IP spraying across distinct accounts and rese
   assert.equal(guard.check(userReq, blockedRes.res, 'user-c', now + 400), false);
   assert.equal(blockedRes.getStatus(), 429);
 });
+
+test('createDistributedRateLimiter and createDistributedBruteForceGuard enforce limits cleanly in test fallback mode', async () => {
+  const prevNodeEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'test';
+  try {
+    const limiter = createDistributedRateLimiter({
+      windowMs: 60_000,
+      maxRequests: 1,
+      message: 'Limite distribuído.',
+      keyPrefix: 'dist_test',
+    });
+
+    const req = createMockReq('198.51.100.88', '/dist');
+    let nextCalls = 0;
+    await limiter(req, createMockRes().res, () => {
+      nextCalls += 1;
+    });
+    assert.equal(nextCalls, 1);
+
+    const blocked = createMockRes();
+    await limiter(req, blocked.res, () => {
+      nextCalls += 1;
+    });
+    assert.equal(nextCalls, 1);
+    assert.equal(blocked.getStatus(), 429);
+
+    const guard = createDistributedBruteForceGuard({
+      windowMs: 60_000,
+      blockDurationMs: 60_000,
+      maxFailuresPerTarget: 2,
+      maxFailuresPerIp: 5,
+      keyPrefix: 'dist_bf_test',
+      lockoutMessagePrefix: 'Demasiadas tentativas.',
+    });
+    assert.equal(await guard.check(req, createMockRes().res, 'alice@flowmenu.ao'), true);
+    await guard.recordFailure(req, 'alice@flowmenu.ao');
+    const second = await guard.recordFailure(req, 'alice@flowmenu.ao');
+    assert.equal(second.locked, true);
+    const lockedRes = createMockRes();
+    assert.equal(await guard.check(req, lockedRes.res, 'alice@flowmenu.ao'), false);
+    assert.equal(lockedRes.getStatus(), 429);
+  } finally {
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+  }
+});
+
 

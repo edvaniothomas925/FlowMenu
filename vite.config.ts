@@ -8,7 +8,9 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 
-export default defineConfig(() => {
+export default defineConfig(({command}) => {
+  const isDev = command === 'serve';
+
   return {
     plugins: [
       react(),
@@ -50,13 +52,42 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,svg,woff2}', 'pwa-*.png', 'apple-touch-icon.png'],
+          globPatterns: [
+            '**/*.{js,css,html,ico,svg,woff2}',
+            'assets/*.{jpg,jpeg,png,webp}',
+            'demo/*.{jpg,jpeg,png,webp}',
+            'pwa-*.png',
+            'apple-touch-icon.png',
+          ],
           globIgnores: ['src/**'],
+          maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
           navigateFallback: '/index.html',
+          navigateFallbackAllowlist: [/^\//],
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [
+            ...(isDev
+              ? [
+                  {
+                    urlPattern: /\/(?:src\/|@vite|@react-refresh|node_modules\/)/,
+                    handler: 'NetworkFirst' as const,
+                    options: {
+                      cacheName: 'flowmenu-dev-modules',
+                      networkTimeoutSeconds: 3,
+                      expiration: {
+                        maxEntries: 250,
+                        maxAgeSeconds: 60 * 60 * 24,
+                      },
+                      cacheableResponse: {
+                        statuses: [0, 200],
+                      },
+                    },
+                  },
+                ]
+              : []),
             {
-              urlPattern: /^\/api\/public\/menus(?:\/[^/?]+)?(?:\?.*)?$/,
+              urlPattern: ({ request, url }) =>
+                /\/api\/public\/menus(?:\/[^/?]+)?(?:\?.*)?$/.test(url.pathname) &&
+                !request.headers.has('authorization'),
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'flowmenu-public-menus',
@@ -68,15 +99,43 @@ export default defineConfig(() => {
                 cacheableResponse: {
                   statuses: [0, 200],
                 },
+                plugins: [
+                  {
+                    cacheWillUpdate: async ({ request, response }) => {
+                      if (!response || request.headers.has('authorization')) {
+                        return null;
+                      }
+                      const cacheControl = (response.headers.get('cache-control') || '').toLowerCase();
+                      if (cacheControl.includes('no-store') || cacheControl.includes('private')) {
+                        return null;
+                      }
+                      return response;
+                    },
+                  },
+                ],
               },
             },
             {
-              urlPattern: /^\/assets\/.*\.(?:jpg|jpeg|png|webp)$/i,
+              urlPattern: /\/(?:demo|assets|src\/assets)\/.*\.(?:jpg|jpeg|png|webp|avif|svg)(?:\?.*)?$/i,
               handler: 'CacheFirst',
               options: {
-                cacheName: 'flowmenu-static-images',
+                cacheName: 'flowmenu-images-v2',
                 expiration: {
-                  maxEntries: 30,
+                  maxEntries: 180,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /\/(?:pwa-.*\.png|apple-touch-icon\.png|icon\.svg)(?:\?.*)?$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'flowmenu-images-v2',
+                expiration: {
+                  maxEntries: 20,
                   maxAgeSeconds: 60 * 60 * 24 * 30,
                 },
                 cacheableResponse: {
@@ -88,9 +147,23 @@ export default defineConfig(() => {
               urlPattern: /^https:\/\/res\.cloudinary\.com\/.*/i,
               handler: 'CacheFirst',
               options: {
-                cacheName: 'flowmenu-cloudinary-images',
+                cacheName: 'flowmenu-images-v2',
                 expiration: {
-                  maxEntries: 120,
+                  maxEntries: 180,
+                  maxAgeSeconds: 60 * 60 * 24 * 14,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: ({ request }) => request.destination === 'image',
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'flowmenu-images-v2',
+                expiration: {
+                  maxEntries: 160,
                   maxAgeSeconds: 60 * 60 * 24 * 14,
                 },
                 cacheableResponse: {
@@ -127,6 +200,7 @@ export default defineConfig(() => {
         },
         devOptions: {
           enabled: true,
+          navigateFallbackAllowlist: [/^\//],
         },
       }),
       // Copies src/assets into dist/ so root-relative URLs like

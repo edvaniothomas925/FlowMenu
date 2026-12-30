@@ -11,6 +11,7 @@ import {
   RefreshCw,
   X,
 } from 'lucide-react';
+import { Modal } from '../Modal.tsx';
 import { isSponsorActive } from '../../shared/growth.ts';
 import {
   BILLING_CYCLES,
@@ -905,43 +906,34 @@ export function SuperAdminSubscriptionsPanel({
         )}
       </div>
 
-      {previewProofReq && previewProofReq.proofUrl && isSafeProofImageOrUrl(previewProofReq.proofUrl) && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Pré-visualização do comprovativo de pagamento"
-          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
-        >
-          <div className="w-full max-w-lg bg-white border border-[#DDE4E0] rounded-2xl overflow-hidden shadow-2xl">
-            <div className="px-5 py-3.5 border-b border-[#E9EEEC] flex items-center justify-between gap-3 bg-[#F8FAF9]">
-              <div className="min-w-0">
-                <p className="text-sm font-bold text-[#0F1F18] truncate">
-                  Comprovativo · {previewProofReq.restaurant?.name ?? 'Restaurante'}
-                </p>
-                <p className="text-xs font-mono text-[#556960]">
-                  Ref: {previewProofReq.reference} · {formatKz(previewProofReq.amountKz)}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPreviewProofReq(null)}
-                aria-label="Fechar pré-visualização do comprovativo"
-                className="p-1.5 rounded-lg text-[#556960] hover:bg-[#E7ECEA] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-4 bg-[#F4F6F5] max-h-[70vh] overflow-auto flex items-center justify-center">
-              <img
-                src={previewProofReq.proofUrl}
-                alt={`Comprovativo ${previewProofReq.reference}`}
-                referrerPolicy="no-referrer"
-                className="max-w-full max-h-[62vh] rounded-lg border border-[#DDE4E0] object-contain bg-white"
-              />
-            </div>
-          </div>
-        </div>
-      )}
+      <Modal
+        open={Boolean(
+          previewProofReq &&
+            previewProofReq.proofUrl &&
+            isSafeProofImageOrUrl(previewProofReq.proofUrl),
+        )}
+        onClose={() => setPreviewProofReq(null)}
+        title={`Comprovativo · ${previewProofReq?.restaurant?.name ?? 'Restaurante'}`}
+        subtitle={
+          previewProofReq
+            ? `Ref: ${previewProofReq.reference} · ${formatKz(previewProofReq.amountKz)}`
+            : undefined
+        }
+        size="md"
+        backdropClassName="bg-black/70"
+        headerClassName="py-3.5 bg-[#F8FAF9] border-[#E9EEEC]"
+        bodyClassName="p-4 bg-[#F4F6F5] flex items-center justify-center"
+        closeLabel="Fechar pré-visualização do comprovativo"
+      >
+        {previewProofReq && previewProofReq.proofUrl && (
+          <img
+            src={previewProofReq.proofUrl}
+            alt={`Comprovativo ${previewProofReq.reference}`}
+            referrerPolicy="no-referrer"
+            className="max-w-full max-h-[65dvh] rounded-lg border border-[#DDE4E0] object-contain bg-white"
+          />
+        )}
+      </Modal>
     </section>
   );
 }

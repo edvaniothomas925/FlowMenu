@@ -27,6 +27,7 @@ import type { ProductOptionChoice, ProductOptionGroup } from '../../shared/produ
 import { createProductSchema, updateProductSchema } from '../../shared/validation.ts';
 import type { CategoryRecord, ProductRecord } from '../../types/menu.ts';
 import { ImageUploader } from '../ImageUploader.tsx';
+import { Modal } from '../Modal.tsx';
 import { PlanUpgradeNotice } from './PlanUpgradeNotice.tsx';
 
 interface ProductsPanelProps {
@@ -677,23 +678,67 @@ export function ProductsPanel({
         </div>
       )}
 
-      {showForm && canAdmin && (
-        <div className="bg-white border border-[#DDE4E0] rounded-xl p-6 space-y-5">
-          <div className="flex items-center justify-between gap-4">
-            <h3 className="text-base font-bold text-[#0F1F18]">
-              {editingId ? 'Editar Produto' : 'Adicionar Produto'}
-            </h3>
-            <button
-              type="button"
-              onClick={closeForm}
-              aria-label="Fechar formulário de produto"
-              className="p-1.5 rounded-lg text-[#556960] hover:bg-[#F4F6F5] cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
+      <Modal
+        open={showForm && canAdmin}
+        onClose={closeForm}
+        title={editingId ? 'Editar Produto' : 'Adicionar Produto'}
+        subtitle="Configure categoria, preço em Kwanzas, promoção, fotografia e variações do prato."
+        size="xl"
+        backdropClassName="bg-black/55"
+        closeLabel="Fechar formulário de produto"
+        closeDisabled={busyAction}
+        closeOnBackdrop={!busyAction}
+        closeOnEscape={!busyAction}
+        footer={
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-5">
+              <label className="inline-flex items-center gap-2 text-sm text-[#2A3B33] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={isAvailable}
+                  onChange={(e) => setIsAvailable(e.target.checked)}
+                  className="rounded border-[#DDE4E0]"
+                />
+                <span>Disponível para pedidos</span>
+              </label>
 
-          <form onSubmit={(e) => void handleSubmit(e)} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <label className="inline-flex items-center gap-2 text-sm text-[#2A3B33] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={isFeatured}
+                  onChange={(e) => setIsFeatured(e.target.checked)}
+                  className="rounded border-[#DDE4E0]"
+                />
+                <span>Destacar produto</span>
+              </label>
+            </div>
+
+            <div className="flex items-center gap-2 ml-auto">
+              <button
+                type="button"
+                onClick={closeForm}
+                disabled={busyAction}
+                className="px-4 py-2 text-sm font-semibold text-[#2A3B33] bg-[#F4F6F5] hover:bg-[#E7ECEA] rounded-lg cursor-pointer disabled:opacity-60"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                form="product-editor-form"
+                disabled={busyAction}
+                className="px-5 py-2 text-sm font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-lg cursor-pointer disabled:opacity-60"
+              >
+                {busyAction ? 'A guardar...' : editingId ? 'Guardar Produto' : 'Adicionar Produto'}
+              </button>
+            </div>
+          </div>
+        }
+      >
+        <form
+          id="product-editor-form"
+          onSubmit={(e) => void handleSubmit(e)}
+          className="grid grid-cols-1 sm:grid-cols-2 gap-4"
+        >
             <div className="space-y-1.5">
               <label htmlFor="prod-name" className="block text-xs font-semibold text-[#2A3B33]">
                 Nome do produto
@@ -984,49 +1029,8 @@ export function ProductsPanel({
               </div>
             )}
 
-            <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-[#E9EEEC]">
-              <div className="flex flex-wrap items-center gap-6">
-                <label className="inline-flex items-center gap-2 text-sm text-[#2A3B33] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={isAvailable}
-                    onChange={(e) => setIsAvailable(e.target.checked)}
-                    className="rounded border-[#DDE4E0]"
-                  />
-                  <span>Disponível para pedidos</span>
-                </label>
-
-                <label className="inline-flex items-center gap-2 text-sm text-[#2A3B33] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={isFeatured}
-                    onChange={(e) => setIsFeatured(e.target.checked)}
-                    className="rounded border-[#DDE4E0]"
-                  />
-                  <span>Destacar produto</span>
-                </label>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={closeForm}
-                  className="px-4 py-2 text-sm font-semibold text-[#2A3B33] bg-[#F4F6F5] hover:bg-[#E7ECEA] rounded-lg cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={busyAction}
-                  className="px-5 py-2 text-sm font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-lg cursor-pointer disabled:opacity-60"
-                >
-                  {busyAction ? 'A guardar...' : editingId ? 'Guardar Produto' : 'Adicionar Produto'}
-                </button>
-              </div>
-            </div>
-          </form>
-        </div>
-      )}
+        </form>
+      </Modal>
 
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div className="flex flex-col sm:flex-row sm:items-center gap-3 flex-1">
@@ -1060,7 +1064,7 @@ export function ProductsPanel({
           </select>
         </div>
 
-        <div className="inline-flex items-center gap-1 p-1 bg-[#E7ECEA] rounded-lg self-start">
+        <div className="inline-flex items-center gap-1 p-1 bg-[#E7ECEA] rounded-xl self-start">
           {(
             [
               { value: '', label: 'Todos' },
@@ -1072,7 +1076,7 @@ export function ProductsPanel({
               key={opt.value || 'ALL'}
               type="button"
               onClick={() => onAvailableFilterChange(opt.value)}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+              className={`min-h-[38px] sm:min-h-0 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                 availableFilter === opt.value
                   ? 'bg-white text-[#0B3B2B] shadow-xs'
                   : 'text-[#475850] hover:text-[#0F1F18]'
@@ -1106,17 +1110,173 @@ export function ProductsPanel({
             )}
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-[#E9EEEC] bg-[#F8FAF9] text-xs font-semibold text-[#475850]">
-                  <th className="py-3 px-6">Produto</th>
-                  <th className="py-3 px-6">Categoria</th>
-                  <th className="py-3 px-6 text-right">Preço</th>
-                  <th className="py-3 px-6">Disponibilidade</th>
-                  <th className="py-3 px-6 text-right">Acções</th>
-                </tr>
-              </thead>
+          <>
+            {/* Mobile touch card layout */}
+            <div className="md:hidden divide-y divide-[#EEF2F0]">
+              {products.map((prod) => {
+                const onPromo = hasActiveProductPromo(prod.priceKz, prod.promoPriceKz);
+                const effectivePrice = getEffectiveProductPriceKz(prod.priceKz, prod.promoPriceKz);
+                const optionCount = Array.isArray(prod.optionsJson) ? prod.optionsJson.length : 0;
+
+                return (
+                  <article key={prod.id} className="p-4 space-y-3">
+                    <div className="flex items-start gap-3">
+                      <div className="w-14 h-14 rounded-xl border border-[#DDE4E0] bg-[#F4F6F5] flex items-center justify-center overflow-hidden shrink-0">
+                        {prod.imageUrl ? (
+                          <img
+                            src={optimizeImageUrl(prod.imageUrl, { width: 160 })}
+                            alt={prod.name}
+                            loading="lazy"
+                            decoding="async"
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <ImageIcon className="w-5 h-5 text-[#788A81]" />
+                        )}
+                      </div>
+
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-start gap-1.5">
+                          <h3 className="text-sm font-bold text-[#0F1F18] leading-snug line-clamp-2 flex-1">
+                            {prod.name}
+                          </h3>
+                          {prod.isFeatured && (
+                            <Star
+                              className="w-3.5 h-3.5 text-[#D97706] fill-[#D97706] shrink-0 mt-0.5"
+                              aria-label="Produto em destaque"
+                            />
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-sm font-extrabold tabular-nums">
+                          {onPromo ? (
+                            <>
+                              <span className="text-[#16A34A]">{formatKz(effectivePrice)}</span>
+                              <span className="text-xs line-through text-[#86978E]">
+                                {formatKz(prod.priceKz)}
+                              </span>
+                            </>
+                          ) : (
+                            <span className="text-[#0B3B2B]">{formatKz(effectivePrice)}</span>
+                          )}
+                        </div>
+
+                        <p className="text-xs text-[#556960]">
+                          <span>{prod.category?.name ?? 'Sem categoria'}</span>
+                          {onPromo && (
+                            <>
+                              <span aria-hidden="true"> · </span>
+                              <span className="font-semibold text-[#B45309]">
+                                {prod.promoLabel || 'Promoção'}
+                              </span>
+                            </>
+                          )}
+                          {optionCount > 0 && (
+                            <>
+                              <span aria-hidden="true"> · </span>
+                              <span className="font-medium text-[#0B3B2B]">
+                                {optionCount} {optionCount === 1 ? 'variação' : 'variações'}
+                              </span>
+                            </>
+                          )}
+                        </p>
+
+                        {prod.description && (
+                          <p className="text-xs text-[#556960] line-clamp-2 leading-relaxed">
+                            {prod.description}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      {canToggleAvailability ? (
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() =>
+                            void onUpdateProduct(prod.id, { isAvailable: !prod.isAvailable })
+                          }
+                          className={`min-h-[40px] px-3 py-1.5 text-xs font-semibold rounded-xl border cursor-pointer disabled:opacity-60 active:scale-[0.98] ${
+                            prod.isAvailable
+                              ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D]'
+                              : 'bg-[#FEF2F2] border-[#FECACA] text-[#DC2626]'
+                          }`}
+                        >
+                          {prod.isAvailable ? 'Disponível' : 'Esgotado'}
+                        </button>
+                      ) : (
+                        <span
+                          className={`text-xs font-semibold ${
+                            prod.isAvailable ? 'text-[#16A34A]' : 'text-[#DC2626]'
+                          }`}
+                        >
+                          {prod.isAvailable ? 'Disponível' : 'Esgotado'}
+                        </span>
+                      )}
+
+                      <div className="flex items-center gap-1.5 ml-auto">
+                        {entitlements.storyPoster9x16 ? (
+                          <button
+                            type="button"
+                            onClick={() => setPosterProduct(prod)}
+                            aria-label={`Gerar cartaz 9:16 para ${prod.name}`}
+                            className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] rounded-xl cursor-pointer active:scale-[0.98]"
+                          >
+                            <Share2 className="w-3.5 h-3.5" />
+                            <span>Cartaz</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onRequestUpgrade('PRO')}
+                            aria-label={`Desbloquear cartaz 9:16 para ${prod.name}`}
+                            className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#556960] bg-[#F8FAF9] border border-[#DDE4E0] rounded-xl cursor-pointer"
+                          >
+                            <Lock className="w-3 h-3" />
+                            <span>Cartaz</span>
+                          </button>
+                        )}
+                        {canAdmin && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openEditForm(prod)}
+                              aria-label={`Editar produto ${prod.name}`}
+                              className="min-w-[44px] min-h-[40px] inline-flex items-center justify-center text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] rounded-xl cursor-pointer active:scale-[0.98]"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onRequestDeleteProduct(prod)}
+                              aria-label={`Eliminar produto ${prod.name}`}
+                              className="min-w-[44px] min-h-[40px] inline-flex items-center justify-center text-[#DC2626] bg-[#FEF2F2] hover:bg-[#FEE2E2] rounded-xl cursor-pointer active:scale-[0.98]"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+
+            {/* Desktop table layout */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-[#E9EEEC] bg-[#F8FAF9] text-xs font-semibold text-[#475850]">
+                    <th className="py-3 px-6">Produto</th>
+                    <th className="py-3 px-6">Categoria</th>
+                    <th className="py-3 px-6 text-right">Preço</th>
+                    <th className="py-3 px-6">Disponibilidade</th>
+                    <th className="py-3 px-6 text-right">Acções</th>
+                  </tr>
+                </thead>
               <tbody className="divide-y divide-[#EEF2F0] text-sm">
                 {products.map((prod) => {
                   const onPromo = hasActiveProductPromo(prod.priceKz, prod.promoPriceKz);
@@ -1259,72 +1419,53 @@ export function ProductsPanel({
               </tbody>
             </table>
           </div>
+          </>
         )}
       </div>
 
-      {posterProduct && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="poster-modal-title"
-          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
-        >
-          <div className="w-full max-w-md bg-white border border-[#DDE4E0] rounded-2xl overflow-hidden shadow-xl flex flex-col max-h-[92vh]">
-            <div className="px-5 py-4 border-b border-[#DDE4E0] flex items-center justify-between gap-3">
-              <div>
-                <h3 id="poster-modal-title" className="text-base font-bold text-[#0F1F18]">
-                  Cartaz WhatsApp Status (9:16)
-                </h3>
-                <p className="text-xs text-[#556960]">
-                  Pronto para publicar no WhatsApp, Instagram Stories ou Facebook.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPosterProduct(null)}
-                aria-label="Fechar gerador de cartaz"
-                className="p-1.5 rounded-lg text-[#556960] hover:bg-[#F4F6F5] cursor-pointer"
+      <Modal
+        open={Boolean(posterProduct)}
+        onClose={() => setPosterProduct(null)}
+        title="Cartaz WhatsApp Status (9:16)"
+        subtitle="Pronto para publicar no WhatsApp, Instagram Stories ou Facebook."
+        size="sm"
+        backdropClassName="bg-black/60"
+        closeLabel="Fechar gerador de cartaz"
+        bodyClassName="p-5 flex flex-col items-center justify-center bg-[#F4F6F5] space-y-4"
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setPosterProduct(null)}
+              className="px-4 py-2 text-xs font-semibold text-[#2A3B33] bg-[#F4F6F5] hover:bg-[#E7ECEA] rounded-lg cursor-pointer"
+            >
+              Fechar
+            </button>
+            {posterDataUrl && posterProduct && (
+              <a
+                href={posterDataUrl}
+                download={`cartaz-${restaurantSlug}-${posterProduct.id.slice(0, 6)}.png`}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-white bg-[#16A34A] hover:bg-[#15803D] rounded-lg"
               >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-5 overflow-y-auto flex-1 flex flex-col items-center justify-center bg-[#F4F6F5] space-y-4">
-              {posterLoading ? (
-                <p className="text-sm text-[#556960] py-16">A desenhar cartaz em alta resolução...</p>
-              ) : posterError ? (
-                <p className="text-sm text-[#DC2626] py-10 text-center">{posterError}</p>
-              ) : posterDataUrl ? (
-                <img
-                  src={posterDataUrl}
-                  alt={`Cartaz promocional de ${posterProduct.name}`}
-                  className="max-h-[60vh] w-auto rounded-xl border border-[#DDE4E0] shadow-sm"
-                />
-              ) : null}
-            </div>
-
-            <div className="px-5 py-4 border-t border-[#DDE4E0] bg-white flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setPosterProduct(null)}
-                className="px-4 py-2 text-xs font-semibold text-[#2A3B33] bg-[#F4F6F5] hover:bg-[#E7ECEA] rounded-lg cursor-pointer"
-              >
-                Fechar
-              </button>
-              {posterDataUrl && (
-                <a
-                  href={posterDataUrl}
-                  download={`cartaz-${restaurantSlug}-${posterProduct.id.slice(0, 6)}.png`}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold text-white bg-[#16A34A] hover:bg-[#15803D] rounded-lg"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>Descarregar PNG (1080×1920)</span>
-                </a>
-              )}
-            </div>
+                <Download className="w-4 h-4" />
+                <span>Descarregar PNG (1080×1920)</span>
+              </a>
+            )}
           </div>
-        </div>
-      )}
+        }
+      >
+        {posterLoading ? (
+          <p className="text-sm text-[#556960] py-16">A desenhar cartaz em alta resolução...</p>
+        ) : posterError ? (
+          <p className="text-sm text-[#DC2626] py-10 text-center">{posterError}</p>
+        ) : posterDataUrl && posterProduct ? (
+          <img
+            src={posterDataUrl}
+            alt={`Cartaz promocional de ${posterProduct.name}`}
+            className="max-h-[60dvh] w-auto rounded-xl border border-[#DDE4E0] shadow-sm"
+          />
+        ) : null}
+      </Modal>
     </section>
   );
 }

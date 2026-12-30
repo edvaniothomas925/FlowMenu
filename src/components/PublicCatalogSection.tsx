@@ -24,6 +24,10 @@ import {
   postAddFavoriteRestaurant,
 } from '../services/api.ts';
 import {
+  collectDirectoryImageUrls,
+  prewarmOfflineImages,
+} from '../services/offlineMediaCache.ts';
+import {
   buildGoogleMapsDirectionsUrl,
   formatDistancePt,
 } from '../shared/geo.ts';
@@ -32,13 +36,56 @@ import { optimizeImageUrl } from '../shared/media.ts';
 import { hasActiveProductPromo } from '../shared/productOptions.ts';
 import type { PublicDirectoryRestaurant } from '../types/menu.ts';
 
+const OFFLINE_DIRECTORY_CACHE_KEY = 'flowmenu:cached-directory:v1';
+
+function readCachedDirectory(): {
+  restaurants: PublicDirectoryRestaurant[];
+  facets: { cities: string[]; neighborhoods: string[] };
+} | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(OFFLINE_DIRECTORY_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {
+      restaurants?: PublicDirectoryRestaurant[];
+      facets?: { cities: string[]; neighborhoods: string[] };
+    };
+    if (!Array.isArray(parsed.restaurants)) return null;
+    return {
+      restaurants: parsed.restaurants,
+      facets: parsed.facets ?? { cities: [], neighborhoods: [] },
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedDirectory(
+  restaurants: PublicDirectoryRestaurant[],
+  facets: { cities: string[]; neighborhoods: string[] },
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      OFFLINE_DIRECTORY_CACHE_KEY,
+      JSON.stringify({ restaurants, facets }),
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 interface PublicCatalogSectionProps {
   onOpenQrScanner: () => void;
+  hideHeading?: boolean;
 }
 
 type SortOption = 'distance' | 'recent' | 'fee';
 
-export function PublicCatalogSection({ onOpenQrScanner }: PublicCatalogSectionProps) {
+export function PublicCatalogSection({
+  onOpenQrScanner,
+  hideHeading = false,
+}: PublicCatalogSectionProps) {
   const { token, isAuthenticated } = useAuth();
   const [restaurants, setRestaurants] = useState<PublicDirectoryRestaurant[]>([]);
   const [facets, setFacets] = useState<{ cities: string[]; neighborhoods: string[] }>({
@@ -83,8 +130,19 @@ export function PublicCatalogSection({ onOpenQrScanner }: PublicCatalogSectionPr
     };
   }, [isAuthenticated, token]);
 
+  useEffect(() => {
+    const handleOnline = () => {
+      setFailedImageUrls(new Set());
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, []);
+
   const loadDirectory = useCallback(async () => {
     setLoading(true);
+    const hasQueryFilters = Boolean(
+      search.trim() || city || neighborhood || deliveryOnly || openOnly || userCoords,
+    );
     try {
       const res = await fetchPublicMenusDirectory({
         search: search.trim() || undefined,
@@ -98,11 +156,34 @@ export function PublicCatalogSection({ onOpenQrScanner }: PublicCatalogSectionPr
         sort: userCoords ? sort : sort === 'distance' ? 'recent' : sort,
       });
       setRestaurants(res.restaurants);
+      const nextFacets = res.facets ?? { cities: [], neighborhoods: [] };
       if (res.facets) {
         setFacets(res.facets);
       }
+      if (!hasQueryFilters) {
+        writeCachedDirectory(res.restaurants, nextFacets);
+      }
+      void prewarmOfflineImages(collectDirectoryImageUrls(res.restaurants));
     } catch {
-      setRestaurants([]);
+      const cached = readCachedDirectory();
+      if (cached) {
+        const searchLower = search.trim().toLowerCase();
+        const filteredCached = cached.restaurants.filter((r) => {
+          if (city && r.settings.city !== city) return false;
+          if (neighborhood && r.settings.neighborhood !== neighborhood) return false;
+          if (deliveryOnly && !r.settings.acceptsDelivery) return false;
+          if (openOnly && !r.settings.isOpenNow) return false;
+          if (searchLower) {
+            const hay = `${r.name} ${r.description ?? ''} ${r.settings.city} ${r.settings.neighborhood ?? ''}`.toLowerCase();
+            if (!hay.includes(searchLower)) return false;
+          }
+          return true;
+        });
+        setRestaurants(filteredCached);
+        setFacets(cached.facets);
+      } else {
+        setRestaurants([]);
+      }
     } finally {
       setLoading(false);
     }
@@ -236,36 +317,39 @@ export function PublicCatalogSection({ onOpenQrScanner }: PublicCatalogSectionPr
   return (
     <section
       id="cardapios"
-      aria-labelledby="heading-public-catalog"
+      aria-labelledby={hideHeading ? undefined : 'heading-public-catalog'}
+      aria-label={hideHeading ? 'Directório de cardápios publicados' : undefined}
       className="scroll-mt-24 space-y-5"
     >
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-        <div className="space-y-1.5">
-          <p className="text-xs font-semibold uppercase tracking-wider text-[#16A34A]">
-            Descoberta e Proximidade
-          </p>
-          <h2
-            id="heading-public-catalog"
-            className="text-2xl sm:text-3xl font-extrabold text-[#0F1F18] tracking-tight"
+      {!hideHeading && (
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+          <div className="space-y-1.5">
+            <p className="text-xs font-semibold uppercase tracking-wider text-[#16A34A]">
+              Descoberta e Proximidade
+            </p>
+            <h2
+              id="heading-public-catalog"
+              className="text-2xl sm:text-3xl font-extrabold text-[#0F1F18] tracking-tight"
+            >
+              Cardápios Publicados em Angola
+            </h2>
+            <p className="text-sm text-[#475850] max-w-2xl">
+              Encontre restaurantes perto de si por GPS, cidade ou bairro e peça directamente — com alertas na sua conta ou de forma rápida sem registo.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={onOpenQrScanner}
+            className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-[#0B3B2B] bg-white border border-[#DDE4E0] hover:bg-[#EFF3F1] rounded-xl cursor-pointer self-start md:self-auto shrink-0"
           >
-            Cardápios Publicados em Angola
-          </h2>
-          <p className="text-sm text-[#475850] max-w-2xl">
-            Encontre restaurantes perto de si por GPS, cidade ou bairro e peça directamente — com alertas na sua conta ou de forma rápida sem registo.
-          </p>
+            <QrCode className="w-4 h-4 text-[#16A34A]" />
+            <span>Ler / Carregar QR Code</span>
+          </button>
         </div>
+      )}
 
-        <button
-          type="button"
-          onClick={onOpenQrScanner}
-          className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-[#0B3B2B] bg-white border border-[#DDE4E0] hover:bg-[#EFF3F1] rounded-xl cursor-pointer self-start md:self-auto shrink-0"
-        >
-          <QrCode className="w-4 h-4 text-[#16A34A]" />
-          <span>Ler / Carregar QR Code</span>
-        </button>
-      </div>
-
-      <div className="bg-white border border-[#DDE4E0] rounded-2xl p-4 space-y-3">
+      <div className="bg-white border border-[#DDE4E0] rounded-2xl p-3.5 sm:p-4 space-y-2.5 sm:space-y-3">
         <div className="flex flex-col lg:flex-row gap-2.5">
           <div className="relative flex-1">
             <label htmlFor="catalog-search" className="sr-only">
@@ -277,18 +361,18 @@ export function PublicCatalogSection({ onOpenQrScanner }: PublicCatalogSectionPr
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Pesquisar restaurante, prato (ex.: Mufete), bairro ou cidade..."
-              className="w-full pl-10 pr-4 py-2.5 text-sm bg-[#F8FAF9] border border-[#DDE4E0] rounded-xl focus:outline-2 focus:outline-[#16A34A]"
+              placeholder="Pesquisar restaurante, prato, bairro..."
+              className="w-full min-h-[44px] pl-10 pr-4 py-2.5 text-sm bg-[#F8FAF9] border border-[#DDE4E0] rounded-xl focus:outline-2 focus:outline-[#16A34A]"
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-nowrap sm:flex-wrap items-center gap-2 overflow-x-auto scrollbar-none pb-0.5 sm:pb-0">
             <button
               type="button"
               onClick={handleToggleNearMe}
               disabled={gpsLoading}
               aria-pressed={Boolean(userCoords)}
-              className={`px-3.5 py-2.5 text-xs font-semibold rounded-xl border inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0 ${
+              className={`min-h-[42px] px-3.5 py-2 text-xs font-semibold rounded-xl border inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0 whitespace-nowrap active:scale-[0.98] ${
                 userCoords
                   ? 'bg-[#16A34A] text-white border-[#16A34A]'
                   : 'bg-white text-[#0B3B2B] border-[#DDE4E0] hover:bg-[#F4F6F5]'
@@ -308,7 +392,7 @@ export function PublicCatalogSection({ onOpenQrScanner }: PublicCatalogSectionPr
               type="button"
               onClick={() => setOpenOnly((prev) => !prev)}
               aria-pressed={openOnly}
-              className={`px-3.5 py-2.5 text-xs font-semibold rounded-xl border inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0 ${
+              className={`min-h-[42px] px-3.5 py-2 text-xs font-semibold rounded-xl border inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0 whitespace-nowrap active:scale-[0.98] ${
                 openOnly
                   ? 'bg-[#0B3B2B] text-white border-[#0B3B2B]'
                   : 'bg-white text-[#2A3B33] border-[#DDE4E0] hover:bg-[#F8FAF9]'
@@ -322,7 +406,7 @@ export function PublicCatalogSection({ onOpenQrScanner }: PublicCatalogSectionPr
               type="button"
               onClick={() => setDeliveryOnly((prev) => !prev)}
               aria-pressed={deliveryOnly}
-              className={`px-3.5 py-2.5 text-xs font-semibold rounded-xl border inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0 ${
+              className={`min-h-[42px] px-3.5 py-2 text-xs font-semibold rounded-xl border inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0 whitespace-nowrap active:scale-[0.98] ${
                 deliveryOnly
                   ? 'bg-[#0B3B2B] text-white border-[#0B3B2B]'
                   : 'bg-white text-[#2A3B33] border-[#DDE4E0] hover:bg-[#F8FAF9]'
@@ -337,7 +421,7 @@ export function PublicCatalogSection({ onOpenQrScanner }: PublicCatalogSectionPr
                 type="button"
                 onClick={() => setFavoritesOnly((prev) => !prev)}
                 aria-pressed={favoritesOnly}
-                className={`px-3.5 py-2.5 text-xs font-semibold rounded-xl border inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0 ${
+                className={`min-h-[42px] px-3.5 py-2 text-xs font-semibold rounded-xl border inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0 whitespace-nowrap active:scale-[0.98] ${
                   favoritesOnly
                     ? 'bg-[#DC2626] text-white border-[#DC2626]'
                     : 'bg-white text-[#2A3B33] border-[#DDE4E0] hover:bg-[#F8FAF9]'
@@ -350,7 +434,7 @@ export function PublicCatalogSection({ onOpenQrScanner }: PublicCatalogSectionPr
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1 border-t border-[#EEF2F0]">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5 pt-2 border-t border-[#EEF2F0]">
           <div>
             <label htmlFor="filter-city" className="sr-only">
               Filtrar por cidade ou província
@@ -359,7 +443,7 @@ export function PublicCatalogSection({ onOpenQrScanner }: PublicCatalogSectionPr
               id="filter-city"
               value={city}
               onChange={(e) => setCity(e.target.value)}
-              className="w-full px-3 py-2 text-xs font-medium bg-[#F8FAF9] border border-[#DDE4E0] rounded-lg text-[#2A3B33]"
+              className="w-full min-h-[42px] px-3 py-2 text-xs font-medium bg-[#F8FAF9] border border-[#DDE4E0] rounded-xl text-[#2A3B33]"
             >
               <option value="">Todas as Cidades</option>
               {facets.cities.map((c) => (
@@ -378,7 +462,7 @@ export function PublicCatalogSection({ onOpenQrScanner }: PublicCatalogSectionPr
               id="filter-neighborhood"
               value={neighborhood}
               onChange={(e) => setNeighborhood(e.target.value)}
-              className="w-full px-3 py-2 text-xs font-medium bg-[#F8FAF9] border border-[#DDE4E0] rounded-lg text-[#2A3B33]"
+              className="w-full min-h-[42px] px-3 py-2 text-xs font-medium bg-[#F8FAF9] border border-[#DDE4E0] rounded-xl text-[#2A3B33]"
             >
               <option value="">Todos os Bairros / Zonas</option>
               {facets.neighborhoods.map((n) => (
@@ -389,7 +473,7 @@ export function PublicCatalogSection({ onOpenQrScanner }: PublicCatalogSectionPr
             </select>
           </div>
 
-          <div>
+          <div className={userCoords ? '' : 'hidden sm:block'}>
             <label htmlFor="filter-radius" className="sr-only">
               Raio máximo de distância
             </label>
@@ -400,7 +484,7 @@ export function PublicCatalogSection({ onOpenQrScanner }: PublicCatalogSectionPr
               onChange={(e) =>
                 setMaxDistanceKm(e.target.value ? Number(e.target.value) : '')
               }
-              className="w-full px-3 py-2 text-xs font-medium bg-[#F8FAF9] border border-[#DDE4E0] rounded-lg text-[#2A3B33] disabled:opacity-50"
+              className="w-full min-h-[42px] px-3 py-2 text-xs font-medium bg-[#F8FAF9] border border-[#DDE4E0] rounded-xl text-[#2A3B33] disabled:opacity-50"
             >
               <option value="">
                 {userCoords ? 'Qualquer distância' : 'Raio (active Perto de Mim)'}
@@ -420,7 +504,7 @@ export function PublicCatalogSection({ onOpenQrScanner }: PublicCatalogSectionPr
               id="filter-sort"
               value={sort}
               onChange={(e) => setSort(e.target.value as SortOption)}
-              className="w-full px-3 py-2 text-xs font-medium bg-[#F8FAF9] border border-[#DDE4E0] rounded-lg text-[#2A3B33]"
+              className="w-full min-h-[42px] px-3 py-2 text-xs font-medium bg-[#F8FAF9] border border-[#DDE4E0] rounded-xl text-[#2A3B33]"
             >
               <option value="distance" disabled={!userCoords}>
                 Ordenar: Mais Próximos {!userCoords ? '(GPS)' : ''}
@@ -702,7 +786,7 @@ export function PublicCatalogSection({ onOpenQrScanner }: PublicCatalogSectionPr
                 <div className="px-5 pb-5 pt-2 flex items-center gap-2">
                   <Link
                     to={`/menu/${rest.slug}`}
-                    className="flex-1 h-10 px-3 rounded-xl text-xs font-bold text-white bg-[#0B3B2B] hover:bg-[#104E3A] inline-flex items-center justify-center gap-1.5 transition-colors"
+                    className="flex-1 min-h-[44px] px-3.5 rounded-xl text-xs font-bold text-white bg-[#0B3B2B] hover:bg-[#104E3A] inline-flex items-center justify-center gap-1.5 transition-colors active:scale-[0.99]"
                   >
                     <span>Ver Cardápio</span>
                     <ArrowRight className="w-3.5 h-3.5" />
@@ -715,7 +799,7 @@ export function PublicCatalogSection({ onOpenQrScanner }: PublicCatalogSectionPr
                       rel="noopener noreferrer"
                       aria-label={`Como chegar a ${rest.name}`}
                       title="Abrir direcções no mapa"
-                      className="h-10 px-3 rounded-xl text-xs font-semibold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] border border-[#DDE4E0] inline-flex items-center gap-1 shrink-0"
+                      className="min-w-[44px] min-h-[44px] px-3 rounded-xl text-xs font-semibold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] border border-[#DDE4E0] inline-flex items-center justify-center gap-1 shrink-0 active:scale-[0.98]"
                     >
                       <MapPin className="w-3.5 h-3.5 text-[#16A34A]" />
                       <ExternalLink className="w-3 h-3" />
@@ -727,7 +811,7 @@ export function PublicCatalogSection({ onOpenQrScanner }: PublicCatalogSectionPr
                     onClick={() => void handleShareMenu(rest)}
                     aria-label={`Partilhar cardápio de ${rest.name}`}
                     title="Partilhar cardápio"
-                    className="h-10 px-3 rounded-xl text-xs font-semibold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] border border-[#DDE4E0] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                    className="min-w-[44px] min-h-[44px] px-3 rounded-xl text-xs font-semibold text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] border border-[#DDE4E0] inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 active:scale-[0.98]"
                   >
                     {copiedSlug === rest.slug ? (
                       <>

@@ -1,14 +1,25 @@
 import { randomUUID } from 'node:crypto';
+import type { PrismaClient } from '../../generated/prisma/client.ts';
 import { Router } from 'express';
-import type { Response } from 'express';
+import type { RequestHandler, Response } from 'express';
+import { parseServerEnv, resolveJwtSecret } from '../config/env.ts';
 import { ensureCustomerExperienceSchemaOnce } from '../db/customerSchemaSync.ts';
 import { getPrismaClient } from '../db/prisma.ts';
 import { emitOrderAlert, subscribeUserNotifications } from '../events/orderAlerts.ts';
 import type { UnifiedNotificationEventPayload } from '../events/orderAlerts.ts';
+import { openBoundedSseStream } from '../events/sseStream.ts';
 import { requireAuth } from '../middleware/auth.ts';
 import type { AuthenticatedRequest } from '../middleware/auth.ts';
-import { hashPassword } from '../security/password.ts';
-import { createRateLimiter, getClientIp } from '../security/rateLimit.ts';
+import { revokeTokenPersisted, signAccessToken } from '../security/jwt.ts';
+import { logServerError } from '../security/logger.ts';
+import { hashPassword, verifyPassword } from '../security/password.ts';
+import { createDistributedRateLimiter, getClientIp } from '../security/rateLimit.ts';
+import {
+  createPersistedUserSession,
+  parseCookieHeader,
+  SESSION_COOKIE_NAME,
+  setPersistentSessionCookie,
+} from '../security/session.ts';
 import {
   listUnifiedNotificationsForUser,
   markUnifiedNotificationsRead,
@@ -32,28 +43,28 @@ import {
   uuidParamSchema,
 } from '../../shared/validation.ts';
 
-const reviewLimiter = createRateLimiter({
+const reviewLimiter = createDistributedRateLimiter({
   windowMs: 15 * 60 * 1000,
   maxRequests: 20,
   keyPrefix: 'customer_review',
   message: 'Demasiadas avaliações enviadas em pouco tempo. Aguarde alguns minutos.',
 });
 
-const favoriteLimiter = createRateLimiter({
+const favoriteLimiter = createDistributedRateLimiter({
   windowMs: 5 * 60 * 1000,
   maxRequests: 60,
   keyPrefix: 'customer_favorite',
   message: 'Demasiadas alterações de favoritos em pouco tempo.',
 });
 
-const profileWriteLimiter = createRateLimiter({
+const profileWriteLimiter = createDistributedRateLimiter({
   windowMs: 10 * 60 * 1000,
   maxRequests: 30,
   keyPrefix: 'customer_profile',
   message: 'Demasiadas alterações de perfil em pouco tempo. Aguarde alguns instantes.',
 });
 
-const pinChangeLimiter = createRateLimiter({
+const pinChangeLimiter = createDistributedRateLimiter({
   windowMs: 15 * 60 * 1000,
   maxRequests: 5,
   keyPrefix: 'customer_pin_change',
@@ -64,21 +75,60 @@ const pinChangeLimiter = createRateLimiter({
   message: 'Demasiadas alterações do PIN de segurança em pouco tempo. Aguarde 15 minutos.',
 });
 
-const cancelOrderLimiter = createRateLimiter({
+const cancelOrderLimiter = createDistributedRateLimiter({
   windowMs: 15 * 60 * 1000,
   maxRequests: 20,
   keyPrefix: 'customer_cancel_order',
   message: 'Demasiados cancelamentos em pouco tempo. Aguarde alguns minutos.',
 });
 
+function runLimiterMiddleware(
+  limiter: (req: AuthenticatedRequest, res: Response, next: () => void) => Promise<void> | void,
+  req: AuthenticatedRequest,
+  res: Response,
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const onFinish = () => {
+      if (!settled) {
+        settled = true;
+        resolve(false);
+      }
+    };
+    res.once('finish', onFinish);
+    Promise.resolve(
+      limiter(req, res, () => {
+        res.removeListener('finish', onFinish);
+        if (!settled) {
+          settled = true;
+          resolve(true);
+        }
+      }),
+    ).catch(() => {
+      res.removeListener('finish', onFinish);
+      if (!settled) {
+        settled = true;
+        resolve(false);
+      }
+    });
+  });
+}
+
 function normalizeFulfillment(val: string | null | undefined): 'ENTREGA' | 'RETIRADA' | 'MESA' {
   if (val === 'RETIRADA' || val === 'MESA') return val;
   return 'ENTREGA';
 }
 
-export function createCustomerRouter(): Router {
+export interface CustomerRouterDeps {
+  getPrisma?: () => PrismaClient;
+  authMiddleware?: RequestHandler;
+}
+
+export function createCustomerRouter(deps: CustomerRouterDeps = {}): Router {
+  const getPrisma = deps.getPrisma ?? getPrismaClient;
+  const authMiddleware = deps.authMiddleware ?? requireAuth;
   const router = Router();
-  router.use(requireAuth);
+  router.use(authMiddleware);
 
   router.get('/orders', async (req: AuthenticatedRequest, res: Response) => {
     const auth = req.auth!;
@@ -161,7 +211,8 @@ export function createCustomerRouter(): Router {
         orders: serializedOrders,
         stats: computeCustomerOrderStats(serializedOrders),
       });
-    } catch {
+    } catch (error: unknown) {
+      logServerError('customer_orders_list', error, { requestId: res.locals.requestId });
       res.status(503).json({
         error: 'DATABASE_ERROR',
         message: 'Erro ao carregar os seus pedidos.',
@@ -313,7 +364,8 @@ export function createCustomerRouter(): Router {
           orderId: txResult.order.id,
           status: 'CANCELLED',
         });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('customer_order_cancel', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao cancelar o pedido.',
@@ -379,7 +431,8 @@ export function createCustomerRouter(): Router {
           };
         }),
       });
-    } catch {
+    } catch (error: unknown) {
+      logServerError('customer_loyalty_get', error, { requestId: res.locals.requestId });
       res.status(503).json({
         error: 'DATABASE_ERROR',
         message: 'Erro ao carregar os seus cartões de fidelidade.',
@@ -439,7 +492,8 @@ export function createCustomerRouter(): Router {
           },
         })),
       });
-    } catch {
+    } catch (error: unknown) {
+      logServerError('customer_favorites_list', error, { requestId: res.locals.requestId });
       res.status(503).json({
         error: 'DATABASE_ERROR',
         message: 'Erro ao carregar restaurantes favoritos.',
@@ -484,7 +538,8 @@ export function createCustomerRouter(): Router {
       });
 
       res.status(200).json({ isFavorite: true, restaurantId: restaurant.id });
-    } catch {
+    } catch (error: unknown) {
+      logServerError('customer_favorite_add', error, { requestId: res.locals.requestId });
       res.status(503).json({
         error: 'DATABASE_ERROR',
         message: 'Erro ao guardar favorito.',
@@ -512,7 +567,8 @@ export function createCustomerRouter(): Router {
         },
       });
       res.status(200).json({ isFavorite: false, restaurantId: idCheck.data });
-    } catch {
+    } catch (error: unknown) {
+      logServerError('customer_favorite_remove', error, { requestId: res.locals.requestId });
       res.status(503).json({
         error: 'DATABASE_ERROR',
         message: 'Erro ao remover favorito.',
@@ -582,7 +638,8 @@ export function createCustomerRouter(): Router {
           updatedAt: addr.updatedAt.toISOString(),
         })),
       });
-    } catch {
+    } catch (error: unknown) {
+      logServerError('customer_profile_get', error, { requestId: res.locals.requestId });
       res.status(503).json({
         error: 'DATABASE_ERROR',
         message: 'Erro ao carregar o seu perfil e moradas.',
@@ -608,10 +665,7 @@ export function createCustomerRouter(): Router {
       const incomingPin = data.pin?.trim() ?? '';
 
       if (incomingPin.length > 0) {
-        let pinAllowed = false;
-        pinChangeLimiter(req, res, () => {
-          pinAllowed = true;
-        });
+        const pinAllowed = await runLimiterMiddleware(pinChangeLimiter, req, res);
         if (!pinAllowed) {
           return;
         }
@@ -621,30 +675,103 @@ export function createCustomerRouter(): Router {
         const prisma = getPrismaClient();
         await ensureCustomerExperienceSchemaOnce(prisma);
 
-        const nextPinHash = incomingPin.length > 0 ? await hashPassword(incomingPin) : undefined;
-
-        const updated = await prisma.user.update({
+        const existingUser = await prisma.user.findUnique({
           where: { id: auth.userId },
-          data: {
-            name: data.name,
-            phone: data.phone ? data.phone : null,
-            defaultFulfillment: data.defaultFulfillment,
-            defaultPaymentMethod: data.defaultPaymentMethod ?? null,
-            defaultOrderNotes: data.defaultOrderNotes ? data.defaultOrderNotes : null,
-            ...(nextPinHash ? { pinHash: nextPinHash } : {}),
-          },
           select: {
             id: true,
-            name: true,
             email: true,
-            phone: true,
-            authProvider: true,
+            globalRole: true,
             pinHash: true,
-            defaultFulfillment: true,
-            defaultPaymentMethod: true,
-            defaultOrderNotes: true,
+            passwordHash: true,
           },
         });
+
+        if (!existingUser) {
+          res.status(404).json({ error: 'NOT_FOUND', message: 'Perfil não encontrado.' });
+          return;
+        }
+
+        if (incomingPin.length > 0 && existingUser.pinHash) {
+          const credential = data.currentCredential?.trim() ?? '';
+          if (!credential) {
+            res.status(400).json({
+              error: 'CURRENT_CREDENTIAL_REQUIRED',
+              message: 'Introduza o seu PIN actual ou palavra-passe para alterar o PIN de segurança.',
+            });
+            return;
+          }
+
+          const matchesPin = await verifyPassword(credential, existingUser.pinHash);
+          const matchesPwd =
+            !matchesPin && existingUser.passwordHash
+              ? await verifyPassword(credential, existingUser.passwordHash)
+              : false;
+          if (!matchesPin && !matchesPwd) {
+            res.status(401).json({
+              error: 'INVALID_CREDENTIAL',
+              message: 'A credencial actual (PIN ou palavra-passe) está incorrecta.',
+            });
+            return;
+          }
+        }
+
+        const nextPinHash = incomingPin.length > 0 ? await hashPassword(incomingPin) : undefined;
+        const now = new Date();
+
+        const updated = await prisma.$transaction(async (tx) => {
+          const userRecord = await tx.user.update({
+            where: { id: auth.userId },
+            data: {
+              name: data.name,
+              phone: data.phone ? data.phone : null,
+              defaultFulfillment: data.defaultFulfillment,
+              defaultPaymentMethod: data.defaultPaymentMethod ?? null,
+              defaultOrderNotes: data.defaultOrderNotes ? data.defaultOrderNotes : null,
+              ...(nextPinHash ? { pinHash: nextPinHash, sessionsRevokedAt: now } : {}),
+            },
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              phone: true,
+              authProvider: true,
+              pinHash: true,
+              defaultFulfillment: true,
+              defaultPaymentMethod: true,
+              defaultOrderNotes: true,
+            },
+          });
+
+          if (nextPinHash) {
+            await tx.userSession.updateMany({
+              where: { userId: auth.userId, revokedAt: null },
+              data: { revokedAt: now },
+            });
+          }
+
+          return userRecord;
+        });
+
+        let freshToken: string | undefined;
+        if (nextPinHash) {
+          await revokeTokenPersisted(auth.tokenJti, auth.tokenExp, prisma);
+          const jwtSecret = await resolveJwtSecret(prisma);
+          freshToken = signAccessToken(
+            {
+              userId: updated.id,
+              email: updated.email,
+              role: existingUser.globalRole,
+            },
+            jwtSecret,
+          );
+
+          const cookies = parseCookieHeader(req.headers.cookie);
+          if (cookies[SESSION_COOKIE_NAME]) {
+            const env = parseServerEnv(process.env);
+            const persisted = await createPersistedUserSession(prisma, updated.id);
+            setPersistentSessionCookie(req, res, persisted.rawToken, env.appUrl);
+          }
+        }
 
         res.status(200).json({
           profile: {
@@ -658,8 +785,10 @@ export function createCustomerRouter(): Router {
             defaultPaymentMethod: updated.defaultPaymentMethod,
             defaultOrderNotes: updated.defaultOrderNotes,
           },
+          ...(freshToken ? { token: freshToken } : {}),
         });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('customer_profile_update', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao guardar o perfil.',
@@ -685,23 +814,29 @@ export function createCustomerRouter(): Router {
       const data = parsed.data;
 
       try {
-        const prisma = getPrismaClient();
+        const prisma = getPrisma();
         await ensureCustomerExperienceSchemaOnce(prisma);
 
-        const existingCount = await prisma.customerAddress.count({
-          where: { userId: auth.userId },
-        });
-        if (existingCount >= 10) {
-          res.status(400).json({
-            error: 'ADDRESS_LIMIT_REACHED',
-            message: 'Pode guardar no máximo 10 moradas na sua conta.',
+        const outcome = await prisma.$transaction(async (tx) => {
+          if (
+            typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function' &&
+            uuidParamSchema.safeParse(auth.userId).success
+          ) {
+            await (
+              tx as {
+                $queryRaw: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>;
+              }
+            ).$queryRaw`SELECT id FROM "users" WHERE id = ${auth.userId}::uuid FOR UPDATE`;
+          }
+
+          const existingCount = await tx.customerAddress.count({
+            where: { userId: auth.userId },
           });
-          return;
-        }
+          if (existingCount >= 10) {
+            return { limitReached: true as const };
+          }
 
-        const makeDefault = Boolean(data.isDefault) || existingCount === 0;
-
-        const created = await prisma.$transaction(async (tx) => {
+          const makeDefault = Boolean(data.isDefault) || existingCount === 0;
           if (makeDefault) {
             await tx.customerAddress.updateMany({
               where: { userId: auth.userId },
@@ -709,7 +844,7 @@ export function createCustomerRouter(): Router {
             });
           }
 
-          return tx.customerAddress.create({
+          const created = await tx.customerAddress.create({
             data: {
               id: randomUUID(),
               userId: auth.userId,
@@ -732,8 +867,19 @@ export function createCustomerRouter(): Router {
               updatedAt: true,
             },
           });
+
+          return { created };
         });
 
+        if ('limitReached' in outcome) {
+          res.status(400).json({
+            error: 'ADDRESS_LIMIT_REACHED',
+            message: 'Pode guardar no máximo 10 moradas na sua conta.',
+          });
+          return;
+        }
+
+        const { created } = outcome;
         res.status(201).json({
           address: {
             ...created,
@@ -741,7 +887,8 @@ export function createCustomerRouter(): Router {
             updatedAt: created.updatedAt.toISOString(),
           },
         });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('customer_address_create', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao guardar a morada.',
@@ -827,7 +974,8 @@ export function createCustomerRouter(): Router {
             updatedAt: updated.updatedAt.toISOString(),
           },
         });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('customer_address_update', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao actualizar morada.',
@@ -882,7 +1030,8 @@ export function createCustomerRouter(): Router {
         }
 
         res.status(200).json({ deleted: true, addressId: idCheck.data });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('customer_address_delete', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao eliminar morada.',
@@ -995,7 +1144,8 @@ export function createCustomerRouter(): Router {
         });
 
         res.status(200).json({ isFavorite: true, productId: product.id });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('customer_favorite_product_add', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao guardar prato favorito.',
@@ -1027,7 +1177,10 @@ export function createCustomerRouter(): Router {
         });
 
         res.status(200).json({ isFavorite: false, productId: idCheck.data });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('customer_favorite_product_remove', error, {
+          requestId: res.locals.requestId,
+        });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao remover prato favorito.',
@@ -1127,7 +1280,19 @@ export function createCustomerRouter(): Router {
       });
 
       res.status(201).json({ review });
-    } catch {
+    } catch (error: unknown) {
+      if (
+        typeof error === 'object' &&
+        error !== null &&
+        'code' in error &&
+        (error as { code?: unknown }).code === 'P2002'
+      ) {
+        res.status(409).json({
+          error: 'REVIEW_EXISTS',
+          message: 'Este pedido já foi avaliado. Obrigado pelo seu feedback!',
+        });
+        return;
+      }
       res.status(503).json({
         error: 'DATABASE_ERROR',
         message: 'Erro ao guardar a sua avaliação.',
@@ -1141,7 +1306,8 @@ export function createCustomerRouter(): Router {
       const prisma = getPrismaClient();
       const result = await listUnifiedNotificationsForUser(prisma, auth.userId);
       res.status(200).json(result);
-    } catch {
+    } catch (error: unknown) {
+      logServerError('customer_notifications_list', error, { requestId: res.locals.requestId });
       res.status(503).json({
         error: 'DATABASE_ERROR',
         message: 'Erro ao consultar notificações.',
@@ -1168,7 +1334,8 @@ export function createCustomerRouter(): Router {
         parsed.data.notificationId,
       );
       res.status(200).json(result);
-    } catch {
+    } catch (error: unknown) {
+      logServerError('customer_notifications_read', error, { requestId: res.locals.requestId });
       res.status(503).json({
         error: 'DATABASE_ERROR',
         message: 'Erro ao actualizar estado das notificações.',
@@ -1179,41 +1346,14 @@ export function createCustomerRouter(): Router {
   router.get('/notifications/stream', (req: AuthenticatedRequest, res: Response) => {
     const auth = req.auth!;
 
-    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
-    res.setHeader('Connection', 'keep-alive');
-    res.setHeader('X-Accel-Buffering', 'no');
-    res.flushHeaders?.();
-
-    const writeEvent = (eventName: string, data: unknown) => {
-      if (res.writableEnded) return;
-      res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
-    };
-
-    writeEvent('ready', { connected: true });
-
-    const unsubscribe = subscribeUserNotifications(
-      auth.userId,
-      (payload: UnifiedNotificationEventPayload) => {
-        writeEvent('notification', payload);
-        if (payload.category === 'ORDER_STATUS') {
-          writeEvent('order_alert', payload);
-        }
-      },
-    );
-
-    const heartbeat = setInterval(() => {
-      if (!res.writableEnded) {
-        res.write(': ping\n\n');
-      }
-    }, 25000);
-
-    req.on('close', () => {
-      clearInterval(heartbeat);
-      unsubscribe();
-      if (!res.writableEnded) {
-        res.end();
-      }
+    openBoundedSseStream(req, res, {
+      subscribe: (writeEvent) =>
+        subscribeUserNotifications(auth.userId, (payload: UnifiedNotificationEventPayload) => {
+          writeEvent('notification', payload);
+          if (payload.category === 'ORDER_STATUS') {
+            writeEvent('order_alert', payload);
+          }
+        }),
     });
   });
 

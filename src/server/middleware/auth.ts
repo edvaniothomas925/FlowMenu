@@ -4,6 +4,7 @@ import { ensureAuthSchemaOnce } from '../db/authSchemaSync.ts';
 import { getPrismaClient } from '../db/prisma.ts';
 import { isTokenRevokedPersisted, verifyAccessToken } from '../security/jwt.ts';
 import type { GlobalRoleValue } from '../security/jwt.ts';
+import { logServerError } from '../security/logger.ts';
 import type { AuthProviderType } from '../../types/auth.ts';
 import type { PlanTierId } from '../../shared/health.ts';
 import type { PlanEntitlements } from '../../shared/planFeatures.ts';
@@ -56,7 +57,7 @@ export function requireDatabaseConfigured(_req: Request, res: Response, next: Ne
     res.status(503).json({
       error: 'DATABASE_UNCONFIGURED',
       message:
-        'Base de dados PostgreSQL por configurar. Defina DATABASE_URL (Neon) e execute npm run db:push.',
+        'Base de dados PostgreSQL por configurar. Defina DATABASE_URL (Neon) e execute npm run db:migrate.',
     });
     return;
   }
@@ -77,15 +78,6 @@ export async function requireAuth(
   res: Response,
   next: NextFunction,
 ): Promise<void> {
-  const env = parseServerEnv(process.env);
-  if (!env.databaseConfigured) {
-    res.status(503).json({
-      error: 'DATABASE_UNCONFIGURED',
-      message: 'Base de dados PostgreSQL por configurar no servidor.',
-    });
-    return;
-  }
-
   const token = extractBearerToken(req);
   if (!token) {
     res.status(401).json({
@@ -95,12 +87,20 @@ export async function requireAuth(
     return;
   }
 
+  const env = parseServerEnv(process.env);
+  if (!env.databaseConfigured) {
+    res.status(503).json({
+      error: 'DATABASE_UNCONFIGURED',
+      message: 'Base de dados PostgreSQL por configurar no servidor.',
+    });
+    return;
+  }
+
   try {
     const prisma = getPrismaClient();
-    await ensureAuthSchemaOnce(prisma);
     const jwtSecret = await resolveJwtSecret(prisma);
     const decoded = verifyAccessToken(token, jwtSecret);
-    if (!decoded || (await isTokenRevokedPersisted(decoded.jti, prisma))) {
+    if (!decoded) {
       res.status(401).json({
         error: 'INVALID_TOKEN',
         message: 'Sessão inválida ou expirada. Inicie sessão novamente.',
@@ -108,34 +108,58 @@ export async function requireAuth(
       return;
     }
 
-    const user = await prisma.user.findUnique({
-      where: { id: decoded.sub },
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        phone: true,
-        authProvider: true,
-        pinHash: true,
-        onboardingCompleted: true,
-        globalRole: true,
-        isActive: true,
-        memberships: {
-          select: {
-            id: true,
-            restaurantId: true,
-            role: true,
-            canManageOrders: true,
-            canManageAvailability: true,
+    await ensureAuthSchemaOnce(prisma);
+    const [isRevoked, user] = await Promise.all([
+      isTokenRevokedPersisted(decoded.jti, prisma),
+      prisma.user.findUnique({
+        where: { id: decoded.sub },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          phone: true,
+          authProvider: true,
+          pinHash: true,
+          onboardingCompleted: true,
+          globalRole: true,
+          isActive: true,
+          sessionsRevokedAt: true,
+          memberships: {
+            select: {
+              id: true,
+              restaurantId: true,
+              role: true,
+              canManageOrders: true,
+              canManageAvailability: true,
+            },
           },
         },
-      },
-    });
+      }),
+    ]);
+
+    if (isRevoked) {
+      res.status(401).json({
+        error: 'INVALID_TOKEN',
+        message: 'Sessão inválida ou expirada. Inicie sessão novamente.',
+      });
+      return;
+    }
 
     if (!user || !user.isActive) {
       res.status(401).json({
         error: 'ACCOUNT_DISABLED',
         message: 'Conta de utilizador inexistente ou desactivada.',
+      });
+      return;
+    }
+
+    if (
+      user.sessionsRevokedAt &&
+      decoded.iat < Math.floor(user.sessionsRevokedAt.getTime() / 1000)
+    ) {
+      res.status(401).json({
+        error: 'INVALID_TOKEN',
+        message: 'Sessão terminada ou expirada. Inicie sessão novamente.',
       });
       return;
     }
@@ -159,7 +183,7 @@ export async function requireAuth(
 
     next();
   } catch (error: unknown) {
-    console.error('[FlowMenu Auth] Erro ao validar utilizador:', error instanceof Error ? error.message : 'DB_ERROR');
+    logServerError('auth_middleware', error);
     res.status(503).json({
       error: 'DATABASE_UNAVAILABLE',
       message: 'Não foi possível verificar a sessão na base de dados PostgreSQL.',

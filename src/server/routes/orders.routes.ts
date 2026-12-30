@@ -1,5 +1,6 @@
+import type { PrismaClient } from '../../generated/prisma/client.ts';
 import { Router } from 'express';
-import type { Response } from 'express';
+import type { RequestHandler, Response } from 'express';
 import { getPrismaClient } from '../db/prisma.ts';
 import { emitOrderAlert, emitTableCallStatus } from '../events/orderAlerts.ts';
 import { requireAuth } from '../middleware/auth.ts';
@@ -9,15 +10,37 @@ import {
   requireResourcePlanContext,
   requireRestaurantPlanContext,
 } from '../middleware/planGate.ts';
+import { logServerError } from '../security/logger.ts';
 import { dispatchSystemNotifications } from '../services/notifications.ts';
 import { computeRestaurantAnalytics, evaluateLoyaltyProgress } from '../../shared/growth.ts';
 import {
   buildLoyaltyRedeemedNotificationCopy,
   buildTableCallResolvedCopy,
 } from '../../shared/notifications.ts';
-import { buildOrderStatusNotificationCopy } from '../../shared/order.ts';
+import {
+  buildOrderStatusNotificationCopy,
+  isAllowedOrderStatusTransition,
+  ORDER_STATUS_META,
+} from '../../shared/order.ts';
 import type { OrderStatusValue } from '../../shared/order.ts';
 import { updateOrderStatusSchema } from '../../shared/validation.ts';
+
+function maskEmailForStaff(email: string): string {
+  const atIndex = email.indexOf('@');
+  if (atIndex <= 1) {
+    return '***';
+  }
+  const local = email.slice(0, atIndex);
+  const domain = email.slice(atIndex);
+  return `${local.slice(0, 2)}***${domain}`;
+}
+
+function maskPhoneForStaff(phone: string | null): string | null {
+  if (!phone) return null;
+  const trimmed = phone.trim();
+  if (trimmed.length <= 4) return '****';
+  return `${trimmed.slice(0, 3)}***${trimmed.slice(-2)}`;
+}
 
 function serializeOrder(order: {
   id: string;
@@ -62,9 +85,16 @@ function serializeOrder(order: {
   };
 }
 
-export function createOrdersRouter(): Router {
+export interface OrdersRouterDeps {
+  getPrisma?: () => PrismaClient;
+  authMiddleware?: RequestHandler;
+}
+
+export function createOrdersRouter(deps: OrdersRouterDeps = {}): Router {
+  const getPrisma = deps.getPrisma ?? getPrismaClient;
+  const authMiddleware = deps.authMiddleware ?? requireAuth;
   const router = Router();
-  router.use(requireAuth);
+  router.use(authMiddleware);
 
   router.get(
     '/',
@@ -135,7 +165,8 @@ export function createOrdersRouter(): Router {
         res.status(200).json({
           orders: orders.map(serializeOrder),
         });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('orders_list', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao carregar pedidos.',
@@ -234,6 +265,8 @@ export function createOrdersRouter(): Router {
         const targetOrders = settings?.loyaltyTargetOrders ?? 8;
         const rewardText = settings?.loyaltyRewardText ?? null;
 
+        const isStaffOnly = req.restaurantMembership?.role === 'STAFF';
+
         res.status(200).json({
           analytics,
           loyaltyConfig: {
@@ -246,7 +279,12 @@ export function createOrdersRouter(): Router {
             stampsCount: card.stampsCount,
             redeemedCount: card.redeemedCount,
             lastStampAt: card.lastStampAt ? card.lastStampAt.toISOString() : null,
-            user: card.user,
+            user: {
+              id: card.user.id,
+              name: card.user.name,
+              email: isStaffOnly ? maskEmailForStaff(card.user.email) : card.user.email,
+              phone: isStaffOnly ? maskPhoneForStaff(card.user.phone) : card.user.phone,
+            },
             progress: evaluateLoyaltyProgress({
               enabled: loyaltyEnabled,
               stampsCount: card.stampsCount,
@@ -255,7 +293,8 @@ export function createOrdersRouter(): Router {
             }),
           })),
         });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('orders_analytics', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao calcular resumo financeiro e fidelidade.',
@@ -297,7 +336,8 @@ export function createOrdersRouter(): Router {
         });
 
         res.status(200).json({ tableCalls });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('orders_table_calls_list', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao consultar chamadas de mesa.',
@@ -396,7 +436,8 @@ export function createOrdersRouter(): Router {
         }
 
         res.status(200).json({ tableCall: updated });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('orders_table_call_resolve', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao marcar chamada como atendida.',
@@ -460,7 +501,15 @@ export function createOrdersRouter(): Router {
         };
       };
 
-      const target = card.restaurant.settings?.loyaltyTargetOrders ?? 8;
+      if (!card.restaurant.settings?.loyaltyEnabled) {
+        res.status(400).json({
+          error: 'LOYALTY_UNAVAILABLE',
+          message: 'O programa de fidelidade não está activo neste estabelecimento.',
+        });
+        return;
+      }
+
+      const target = Math.max(2, card.restaurant.settings?.loyaltyTargetOrders ?? 8);
       if (card.stampsCount < target) {
         res.status(400).json({
           error: 'INSUFFICIENT_STAMPS',
@@ -471,18 +520,40 @@ export function createOrdersRouter(): Router {
 
       try {
         const prisma = getPrismaClient();
-        const updated = await prisma.loyaltyCard.update({
-          where: { id: card.id },
-          data: {
-            stampsCount: { decrement: target },
-            redeemedCount: { increment: 1 },
-          },
-          select: {
-            id: true,
-            stampsCount: true,
-            redeemedCount: true,
-          },
+        const updated = await prisma.$transaction(async (tx) => {
+          const claim = await tx.loyaltyCard.updateMany({
+            where: {
+              id: card.id,
+              restaurantId: card.restaurantId,
+              stampsCount: { gte: target },
+            },
+            data: {
+              stampsCount: { decrement: target },
+              redeemedCount: { increment: 1 },
+            },
+          });
+
+          if (claim.count === 0) {
+            return null;
+          }
+
+          return tx.loyaltyCard.findUnique({
+            where: { id: card.id },
+            select: {
+              id: true,
+              stampsCount: true,
+              redeemedCount: true,
+            },
+          });
         });
+
+        if (!updated) {
+          res.status(400).json({
+            error: 'INSUFFICIENT_STAMPS',
+            message: 'Saldo de carimbos insuficiente para resgatar o prémio.',
+          });
+          return;
+        }
 
         const copy = buildLoyaltyRedeemedNotificationCopy({
           restaurantName: card.restaurant.name,
@@ -503,7 +574,8 @@ export function createOrdersRouter(): Router {
         });
 
         res.status(200).json({ card: updated });
-      } catch {
+      } catch (error: unknown) {
+        logServerError('orders_loyalty_redeem', error, { requestId: res.locals.requestId });
         res.status(503).json({
           error: 'DATABASE_ERROR',
           message: 'Erro ao resgatar cartão de fidelidade.',
@@ -548,6 +620,7 @@ export function createOrdersRouter(): Router {
       requiredFeatures: ['whatsappCartOrders'],
       accessDeniedMessage: 'Sem permissão para actualizar pedidos deste estabelecimento.',
       staffDeniedMessage: 'A sua conta de funcionário não tem permissão para actualizar pedidos.',
+      deps: { getPrisma },
     }),
     async (req: AuthenticatedRequest, res: Response) => {
       const parsed = updateOrderStatusSchema.safeParse(req.body);
@@ -575,9 +648,21 @@ export function createOrdersRouter(): Router {
       };
 
       try {
-        const prisma = getPrismaClient();
+        const prisma = getPrisma();
+        const currentStatus = existing.status as OrderStatusValue;
         const nextStatus: OrderStatusValue = parsed.data.status;
-      const shouldNotify = Boolean(existing.customerUserId && existing.status !== nextStatus);
+
+        if (!isAllowedOrderStatusTransition(currentStatus, nextStatus)) {
+          const fromLabel = ORDER_STATUS_META[currentStatus]?.label ?? currentStatus;
+          const toLabel = ORDER_STATUS_META[nextStatus]?.label ?? nextStatus;
+          res.status(409).json({
+            error: 'INVALID_ORDER_TRANSITION',
+            message: `Não é possível alterar um pedido de "${fromLabel}" para "${toLabel}".`,
+          });
+          return;
+        }
+
+        const shouldNotify = Boolean(existing.customerUserId && existing.status !== nextStatus);
       const shouldAwardLoyalty = Boolean(
         nextStatus === 'COMPLETED' &&
           existing.customerUserId &&
@@ -587,8 +672,27 @@ export function createOrdersRouter(): Router {
 
       const txResult = await prisma.$transaction(async (tx) => {
         let earnedStampNote: string | null = null;
+        let loyaltyAwardedNow = false;
+
+        const claimTransition = await tx.order.updateMany({
+          where: {
+            id: existing.id,
+            restaurantId: existing.restaurantId,
+            status: currentStatus,
+            ...(shouldAwardLoyalty ? { loyaltyAwarded: false } : {}),
+          },
+          data: {
+            status: nextStatus,
+            ...(shouldAwardLoyalty ? { loyaltyAwarded: true } : {}),
+          },
+        });
+
+        if (claimTransition.count === 0) {
+          return { conflict: true as const };
+        }
 
         if (shouldAwardLoyalty && existing.customerUserId) {
+          loyaltyAwardedNow = true;
           const card = await tx.loyaltyCard.upsert({
             where: {
               userId_restaurantId: {
@@ -609,7 +713,7 @@ export function createOrdersRouter(): Router {
             select: { stampsCount: true },
           });
 
-          const targetOrders = existing.restaurant.settings?.loyaltyTargetOrders ?? 8;
+          const targetOrders = Math.max(2, existing.restaurant.settings?.loyaltyTargetOrders ?? 8);
           if (card.stampsCount >= targetOrders) {
             const reward =
               existing.restaurant.settings?.loyaltyRewardText?.trim() || 'Prémio de fidelidade';
@@ -619,47 +723,45 @@ export function createOrdersRouter(): Router {
           }
         }
 
-        const updated = await tx.order.update({
-          where: { id: existing.id },
-          data: {
-            status: nextStatus,
-            ...(shouldAwardLoyalty ? { loyaltyAwarded: true } : {}),
-          },
-          select: {
-            id: true,
-            restaurantId: true,
-            customerUserId: true,
-            orderNumber: true,
-            customerName: true,
-            customerPhone: true,
-            deliveryAddress: true,
-            tableLabel: true,
-            fulfillmentType: true,
-            deliveryFeeKz: true,
-            notes: true,
-            totalKz: true,
-            status: true,
-            sentViaWhatsapp: true,
-            loyaltyAwarded: true,
-            loyaltyRewardRedeemed: true,
-            createdAt: true,
-            updatedAt: true,
-            items: {
-              select: {
-                id: true,
-                productId: true,
-                productName: true,
-                selectedOptionsSummary: true,
-                unitPriceKz: true,
-                quantity: true,
-                subtotalKz: true,
-              },
+        const orderSelect = {
+          id: true,
+          restaurantId: true,
+          customerUserId: true,
+          orderNumber: true,
+          customerName: true,
+          customerPhone: true,
+          deliveryAddress: true,
+          tableLabel: true,
+          fulfillmentType: true,
+          deliveryFeeKz: true,
+          notes: true,
+          totalKz: true,
+          status: true,
+          sentViaWhatsapp: true,
+          loyaltyAwarded: true,
+          loyaltyRewardRedeemed: true,
+          createdAt: true,
+          updatedAt: true,
+          items: {
+            select: {
+              id: true,
+              productId: true,
+              productName: true,
+              selectedOptionsSummary: true,
+              unitPriceKz: true,
+              quantity: true,
+              subtotalKz: true,
             },
           },
+        } as const;
+
+        const updated = await tx.order.findUniqueOrThrow({
+          where: { id: existing.id },
+          select: orderSelect,
         });
 
         let notification = null;
-        if (shouldNotify && existing.customerUserId) {
+        if (shouldNotify && existing.customerUserId && (!shouldAwardLoyalty || loyaltyAwardedNow)) {
           const copy = buildOrderStatusNotificationCopy(
             existing.orderNumber,
             existing.restaurant.name,
@@ -692,6 +794,14 @@ export function createOrdersRouter(): Router {
         return { updated, notification };
       });
 
+      if ('conflict' in txResult) {
+        res.status(409).json({
+          error: 'ORDER_STATUS_CONFLICT',
+          message: 'O estado deste pedido foi alterado entretanto. Actualize a lista de pedidos.',
+        });
+        return;
+      }
+
       if (txResult.notification) {
         emitOrderAlert({
           id: txResult.notification.id,
@@ -710,7 +820,8 @@ export function createOrdersRouter(): Router {
       }
 
       res.status(200).json({ order: serializeOrder(txResult.updated) });
-    } catch {
+    } catch (error: unknown) {
+      logServerError('orders_status_update', error, { requestId: res.locals.requestId });
       res.status(503).json({
         error: 'DATABASE_ERROR',
         message: 'Erro ao actualizar estado do pedido.',

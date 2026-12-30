@@ -1,4 +1,4 @@
-import type { PrismaClient } from '@prisma/client';
+import type { PrismaClient } from '../../generated/prisma/client.ts';
 import type { NextFunction, Request, Response } from 'express';
 import { parseServerEnv } from '../config/env.ts';
 import { getPrismaClient } from '../db/prisma.ts';

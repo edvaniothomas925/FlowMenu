@@ -2,7 +2,9 @@ import compression from 'compression';
 import cors from 'cors';
 import express from 'express';
 import type { Express, NextFunction, Request, Response } from 'express';
-import { parseServerEnv } from './config/env.ts';
+import { parseServerEnv, resolveAllowedOrigins } from './config/env.ts';
+import { ensureAuthSchemaOnce } from './db/authSchemaSync.ts';
+import { getPrismaClient } from './db/prisma.ts';
 import { createAdminRouter } from './routes/admin.routes.ts';
 import { createAuthRouter } from './routes/auth.routes.ts';
 import { createCategoriesRouter } from './routes/categories.routes.ts';
@@ -16,7 +18,9 @@ import { createPublicRouter } from './routes/public.routes.ts';
 import { createRestaurantsRouter } from './routes/restaurants.routes.ts';
 import { createThemesRouter } from './routes/themes.routes.ts';
 import { createUploadsRouter } from './routes/uploads.routes.ts';
-import { createRateLimiter } from './security/rateLimit.ts';
+import { logApiRequest, logServerError, resolveRequestId } from './security/logger.ts';
+import { createDistributedRateLimiter } from './security/rateLimit.ts';
+import { isAllowedCorsOrigin } from './security/session.ts';
 
 class CorsForbiddenError extends Error {}
 
@@ -24,29 +28,39 @@ export function createApiApp(): Express {
   const app = express();
   const env = parseServerEnv(process.env);
 
+  if (
+    env.databaseConfigured &&
+    env.nodeEnv !== 'production' &&
+    env.nodeEnv !== 'test' &&
+    process.env.VERCEL !== '1'
+  ) {
+    void ensureAuthSchemaOnce(getPrismaClient()).catch(() => {});
+  }
+
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
-  const vercelHosts = [
-    process.env.VERCEL_URL,
-    process.env.VERCEL_BRANCH_URL,
-    process.env.VERCEL_PROJECT_PRODUCTION_URL,
-  ]
-    .map((host) => host?.trim())
-    .filter((host): host is string => Boolean(host))
-    .map((host) => (host.startsWith('http') ? host : `https://${host}`));
+  const allowedOrigins = resolveAllowedOrigins(process.env, env);
 
-  const allowedOrigins = Array.from(
-    new Set([
-      ...env.corsOrigin
-        .split(',')
-        .map((origin) => origin.trim())
-        .filter(Boolean),
-      ...vercelHosts,
-    ]),
-  );
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const requestId = resolveRequestId(req.headers['x-request-id']);
+    res.setHeader('X-Request-Id', requestId);
+    res.locals.requestId = requestId;
 
-  app.use((_req: Request, res: Response, next: NextFunction) => {
+    if (req.path.startsWith('/api')) {
+      const startedAt = performance.now();
+      res.on('finish', () => {
+        const durationMs = performance.now() - startedAt;
+        logApiRequest({
+          requestId,
+          method: req.method,
+          path: req.path,
+          status: res.statusCode,
+          durationMs,
+        });
+      });
+    }
+
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('X-DNS-Prefetch-Control', 'off');
@@ -65,24 +79,32 @@ export function createApiApp(): Express {
   app.use(
     cors({
       origin: (origin, callback) => {
-        if (!origin) {
-          callback(null, true);
-          return;
-        }
-        if (allowedOrigins.includes(origin) || env.nodeEnv === 'development') {
+        if (
+          isAllowedCorsOrigin({
+            origin,
+            allowedOrigins,
+            allowDevOrigins: env.allowDevOrigins,
+          })
+        ) {
           callback(null, true);
           return;
         }
         callback(new CorsForbiddenError('Origem não autorizada pela política CORS.'));
       },
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+      allowedHeaders: [
+        'Content-Type',
+        'Authorization',
+        'X-Requested-With',
+        'X-Request-Id',
+        'X-Idempotency-Key',
+      ],
       credentials: true,
       maxAge: 600,
     }),
   );
 
-  const globalApiLimiter = createRateLimiter({
+  const globalApiLimiter = createDistributedRateLimiter({
     windowMs: 60 * 1000,
     maxRequests: 240,
     keyPrefix: 'global_api',
@@ -133,7 +155,7 @@ export function createApiApp(): Express {
     });
   });
 
-  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof CorsForbiddenError) {
       res.status(403).json({
         error: 'CORS_FORBIDDEN',
@@ -156,8 +178,11 @@ export function createApiApp(): Express {
       return;
     }
 
-    const message = err instanceof Error ? err.message : 'Erro interno no servidor.';
-    console.error('[FlowMenu API Error]:', message);
+    logServerError('api_unhandled', err, {
+      requestId: res.locals.requestId,
+      method: req.method,
+      path: req.path,
+    });
     res.status(500).json({
       error: 'INTERNAL_SERVER_ERROR',
       message: 'Ocorreu um erro interno ao processar o pedido.',

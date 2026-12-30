@@ -18,7 +18,7 @@ export function createHealthRouter(): Router {
       apiReady: true,
       timestamp: new Date().toISOString(),
       runtime: {
-        nodeVersion: process.version,
+        nodeVersion: env.nodeEnv === 'production' ? 'protected' : process.version,
         environment: env.nodeEnv,
       },
       database,
@@ -44,12 +44,21 @@ export function createHealthRouter(): Router {
   });
 
   router.get('/meta/architecture', (_req: Request, res: Response) => {
+    const env = parseServerEnv(process.env);
+    if (env.nodeEnv === 'production') {
+      res.status(404).json({
+        error: 'NOT_FOUND',
+        message: 'Endpoint não disponível em produção.',
+      });
+      return;
+    }
+
     res.status(200).json({
       product: 'FlowMenu',
       company: 'FlowBusiness',
       market: 'Angola (Luanda)',
       currency: 'AOA (Kz)',
-      currentPhase: 4,
+      currentPhase: 6,
       stack: {
         frontend: ['React 19', 'TypeScript', 'Vite', 'Tailwind CSS', 'React Router', 'Lucide React'],
         backend: ['Node.js', 'Express', 'TypeScript', 'Zod', 'API REST'],
@@ -61,9 +70,9 @@ export function createHealthRouter(): Router {
         { phase: 1, title: 'Fundação Técnica', status: 'completed' },
         { phase: 2, title: 'Autenticação e Multi-Tenancy', status: 'completed' },
         { phase: 3, title: 'Categorias, Produtos e Painel', status: 'completed' },
-        { phase: 4, title: 'Cardápio Público, Carrinho, WhatsApp e QR Code', status: 'in_progress' },
-        { phase: 5, title: 'Planos, Assinaturas e Super Admin', status: 'pending' },
-        { phase: 6, title: 'Testes, Segurança, Optimização e Deploy', status: 'pending' },
+        { phase: 4, title: 'Cardápio Público, Carrinho, WhatsApp e QR Code', status: 'completed' },
+        { phase: 5, title: 'Planos, Assinaturas e Super Admin', status: 'completed' },
+        { phase: 6, title: 'Testes, Segurança, Optimização e Deploy', status: 'completed' },
       ],
     });
   });

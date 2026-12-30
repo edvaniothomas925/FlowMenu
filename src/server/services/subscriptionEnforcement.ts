@@ -1,4 +1,4 @@
-import type { PrismaClient } from '@prisma/client';
+import type { PrismaClient } from '../../generated/prisma/client.ts';
 import type { PlanTierId } from '../../shared/health.ts';
 import {
   buildPlanUpgradeMessage,
@@ -26,7 +26,7 @@ export function buildPlanUpgradeErrorBody(
   };
 }
 
-const GLOBAL_SYNC_INTERVAL_MS = 15_000;
+const GLOBAL_SYNC_INTERVAL_MS = 60_000;
 let lastGlobalSyncAt = 0;
 
 export async function syncExpiredSubscriptions(
@@ -63,32 +63,40 @@ export async function syncExpiredSubscriptions(
   const expiredIds = expiredSubs.map((s) => s.id);
   const affectedRestaurantIds = Array.from(new Set(expiredSubs.map((s) => s.restaurantId)));
 
-  await prisma.$transaction(async (tx) => {
-    await tx.subscription.updateMany({
-      where: { id: { in: expiredIds } },
-      data: { status: 'SUSPENDED' },
-    });
+  await prisma.$transaction(
+    async (tx) => {
+      await tx.subscription.updateMany({
+        where: { id: { in: expiredIds } },
+        data: { status: 'SUSPENDED' },
+      });
 
-    for (const rId of affectedRestaurantIds) {
-      const stillValidActive = await tx.subscription.count({
+      const stillActiveSubs = await tx.subscription.findMany({
         where: {
-          restaurantId: rId,
+          restaurantId: { in: affectedRestaurantIds },
           status: 'ACTIVE',
           OR: [{ expiresAt: null }, { expiresAt: { gte: now } }],
         },
+        select: { restaurantId: true },
+        distinct: ['restaurantId'],
       });
 
-      if (stillValidActive === 0) {
+      const activeRestaurantIds = new Set(stillActiveSubs.map((item) => item.restaurantId));
+      const restaurantsToSuspend = affectedRestaurantIds.filter(
+        (id) => !activeRestaurantIds.has(id),
+      );
+
+      if (restaurantsToSuspend.length > 0) {
         await tx.restaurant.updateMany({
           where: {
-            id: rId,
+            id: { in: restaurantsToSuspend },
             status: { not: 'SUSPENDED' },
           },
           data: { status: 'SUSPENDED' },
         });
       }
-    }
-  });
+    },
+    { maxWait: 5000, timeout: 10000 },
+  );
 
   return expiredIds.length;
 }

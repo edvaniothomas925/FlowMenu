@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { ArrowDown, ArrowUp, Lock, Pencil, Plus, Sparkles, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Lock, Pencil, Plus, Sparkles, Trash2 } from 'lucide-react';
 import type { PlanTierId } from '../../shared/health.ts';
 import type { MenuTemplateId } from '../../shared/menuTemplates.ts';
 import type { PlanEntitlements } from '../../shared/planFeatures.ts';
 import { createCategorySchema, updateCategorySchema } from '../../shared/validation.ts';
 import type { CategoryRecord } from '../../types/menu.ts';
+import { Modal } from '../Modal.tsx';
 import { MenuTemplateSelector } from './MenuTemplateSelector.tsx';
 import { PlanUpgradeNotice } from './PlanUpgradeNotice.tsx';
 
@@ -192,23 +193,55 @@ export function CategoriesPanel({
         )
       )}
 
-      {showForm && canAdmin && (
-        <div className="bg-white border border-[#DDE4E0] rounded-xl p-6 space-y-4">
-          <div className="flex items-center justify-between gap-4">
-            <h3 className="text-base font-bold text-[#0F1F18]">
-              {editingId ? 'Editar Categoria' : 'Criar Categoria'}
-            </h3>
-            <button
-              type="button"
-              onClick={closeForm}
-              aria-label="Fechar formulário de categoria"
-              className="p-1.5 rounded-lg text-[#556960] hover:bg-[#F4F6F5] cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
+      <Modal
+        open={showForm && canAdmin}
+        onClose={closeForm}
+        title={editingId ? 'Editar Categoria' : 'Criar Categoria'}
+        subtitle="Defina o nome da secção, ordem no cardápio e visibilidade pública."
+        size="md"
+        backdropClassName="bg-black/55"
+        closeLabel="Fechar formulário de categoria"
+        closeDisabled={busyAction}
+        closeOnBackdrop={!busyAction}
+        closeOnEscape={!busyAction}
+        footer={
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <label className="inline-flex items-center gap-2 text-sm text-[#2A3B33] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isActive}
+                onChange={(e) => setIsActive(e.target.checked)}
+                className="rounded border-[#DDE4E0]"
+              />
+              <span>Categoria activa no cardápio público</span>
+            </label>
 
-          <form onSubmit={(e) => void handleSubmit(e)} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="flex items-center gap-2 ml-auto">
+              <button
+                type="button"
+                onClick={closeForm}
+                disabled={busyAction}
+                className="px-4 py-2 text-sm font-semibold text-[#2A3B33] bg-[#F4F6F5] hover:bg-[#E7ECEA] rounded-lg cursor-pointer disabled:opacity-60"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                form="category-editor-form"
+                disabled={busyAction}
+                className="px-5 py-2 text-sm font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-lg cursor-pointer disabled:opacity-60"
+              >
+                {busyAction ? 'A guardar...' : editingId ? 'Guardar Categoria' : 'Criar Categoria'}
+              </button>
+            </div>
+          </div>
+        }
+      >
+        <form
+          id="category-editor-form"
+          onSubmit={(e) => void handleSubmit(e)}
+          className="grid grid-cols-1 sm:grid-cols-2 gap-4"
+        >
             <div className="space-y-1.5">
               <label htmlFor="cat-name" className="block text-xs font-semibold text-[#2A3B33]">
                 Nome da categoria
@@ -253,37 +286,8 @@ export function CategoriesPanel({
               />
             </div>
 
-            <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-4 pt-2">
-              <label className="inline-flex items-center gap-2 text-sm text-[#2A3B33] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={isActive}
-                  onChange={(e) => setIsActive(e.target.checked)}
-                  className="rounded border-[#DDE4E0]"
-                />
-                <span>Categoria activa no cardápio público</span>
-              </label>
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={closeForm}
-                  className="px-4 py-2 text-sm font-semibold text-[#2A3B33] bg-[#F4F6F5] hover:bg-[#E7ECEA] rounded-lg cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={busyAction}
-                  className="px-5 py-2 text-sm font-semibold text-white bg-[#0B3B2B] hover:bg-[#104E3A] rounded-lg cursor-pointer disabled:opacity-60"
-                >
-                  {busyAction ? 'A guardar...' : editingId ? 'Guardar Categoria' : 'Criar Categoria'}
-                </button>
-              </div>
-            </div>
-          </form>
-        </div>
-      )}
+        </form>
+      </Modal>
 
       <div className="bg-white border border-[#DDE4E0] rounded-xl overflow-hidden">
         {loading ? (
@@ -322,12 +326,106 @@ export function CategoriesPanel({
             )}
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-[#E9EEEC] bg-[#F8FAF9] text-xs font-semibold text-[#475850]">
-                  <th className="py-3 px-6">Ordem</th>
-                  <th className="py-3 px-6">Categoria</th>
+          <>
+            {/* Mobile touch card layout */}
+            <div className="md:hidden divide-y divide-[#EEF2F0]">
+              {categories.map((cat, idx) => (
+                <article key={cat.id} className="p-4 space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-0.5">
+                      <h3 className="text-sm font-bold text-[#0F1F18]">{cat.name}</h3>
+                      <p className="text-xs text-[#556960]">
+                        Ordem <span className="font-mono tabular-nums">{cat.sortOrder}</span> ·{' '}
+                        <span className="font-mono tabular-nums">{cat._count?.products ?? 0}</span>{' '}
+                        {(cat._count?.products ?? 0) === 1 ? 'produto' : 'produtos'}
+                      </p>
+                      {cat.description && (
+                        <p className="text-xs text-[#556960] line-clamp-2 pt-0.5">
+                          {cat.description}
+                        </p>
+                      )}
+                    </div>
+
+                    {canAdmin ? (
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() =>
+                          void onUpdateCategory(cat.id, { isActive: !cat.isActive })
+                        }
+                        className={`min-h-[38px] px-3 py-1 text-xs font-semibold rounded-xl border shrink-0 cursor-pointer disabled:opacity-60 ${
+                          cat.isActive
+                            ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D]'
+                            : 'bg-[#F4F6F5] border-[#DDE4E0] text-[#556960]'
+                        }`}
+                      >
+                        {cat.isActive ? 'Activa' : 'Inactiva'}
+                      </button>
+                    ) : (
+                      <span
+                        className={`text-xs font-semibold shrink-0 ${
+                          cat.isActive ? 'text-[#16A34A]' : 'text-[#788A81]'
+                        }`}
+                      >
+                        {cat.isActive ? 'Activa' : 'Inactiva'}
+                      </span>
+                    )}
+                  </div>
+
+                  {canAdmin && (
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={busyAction || idx === 0}
+                          onClick={() => void onMoveCategory(cat, 'up')}
+                          aria-label={`Subir categoria ${cat.name}`}
+                          className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl border border-[#DDE4E0] bg-[#F8FAF9] text-[#475850] disabled:opacity-35 cursor-pointer"
+                        >
+                          <ArrowUp className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyAction || idx === categories.length - 1}
+                          onClick={() => void onMoveCategory(cat, 'down')}
+                          aria-label={`Descer categoria ${cat.name}`}
+                          className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl border border-[#DDE4E0] bg-[#F8FAF9] text-[#475850] disabled:opacity-35 cursor-pointer"
+                        >
+                          <ArrowDown className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openEditForm(cat)}
+                          aria-label={`Editar categoria ${cat.name}`}
+                          className="min-w-[44px] min-h-[40px] inline-flex items-center justify-center text-[#0B3B2B] bg-[#F4F6F5] hover:bg-[#E7ECEA] rounded-xl cursor-pointer"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onRequestDeleteCategory(cat)}
+                          aria-label={`Eliminar categoria ${cat.name}`}
+                          className="min-w-[44px] min-h-[40px] inline-flex items-center justify-center text-[#DC2626] bg-[#FEF2F2] hover:bg-[#FEE2E2] rounded-xl cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </article>
+              ))}
+            </div>
+
+            {/* Desktop table layout */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-[#E9EEEC] bg-[#F8FAF9] text-xs font-semibold text-[#475850]">
+                    <th className="py-3 px-6">Ordem</th>
+                    <th className="py-3 px-6">Categoria</th>
                   <th className="py-3 px-6 text-right">Produtos</th>
                   <th className="py-3 px-6">Estado</th>
                   {canAdmin && <th className="py-3 px-6 text-right">Acções</th>}
@@ -427,6 +525,7 @@ export function CategoriesPanel({
               </tbody>
             </table>
           </div>
+          </>
         )}
       </div>
     </section>

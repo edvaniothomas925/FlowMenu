@@ -1,33 +1,17 @@
 import 'dotenv/config';
 import express from 'express';
-import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { createApiApp } from './src/server/app.ts';
 import { parseServerEnv } from './src/server/config/env.ts';
+import { disconnectPrismaClient, getPrismaClient } from './src/server/db/prisma.ts';
+import { ensureDemoPlanAccounts } from './src/server/db/seedDemoPlans.ts';
+import { logServerError } from './src/server/security/logger.ts';
 
-const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-
-async function syncPrismaMigrations(): Promise<void> {
-  const prismaCli = path.resolve(__dirname, 'node_modules/prisma/build/index.js');
-  if (!fs.existsSync(prismaCli)) {
-    return;
-  }
-  try {
-    await execFileAsync(process.execPath, [prismaCli, 'migrate', 'deploy'], {
-      cwd: __dirname,
-      timeout: 25000,
-    });
-    console.log('[FlowMenu] Migrações Prisma verificadas no PostgreSQL.');
-  } catch {
-    console.warn('[FlowMenu] Migrações Prisma pendentes; verifique DATABASE_URL ou execute npm run db:migrate.');
-  }
-}
 
 async function startServer(): Promise<void> {
   const env = parseServerEnv(process.env);
@@ -35,6 +19,9 @@ async function startServer(): Promise<void> {
   const httpServer = http.createServer(app);
 
   if (env.nodeEnv !== 'production') {
+    // Prisma 7's generated ESM client assigns globalThis.__dirname, which causes
+    // ESM packages like vite-plugin-pwa to resolve ../package.json from src/generated/prisma.
+    delete (globalThis as Record<string, unknown>).__dirname;
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
@@ -77,13 +64,24 @@ async function startServer(): Promise<void> {
 
   httpServer.listen(env.port, '0.0.0.0', () => {
     console.log(`[FlowMenu] Servidor activo na porta ${env.port} (${env.nodeEnv})`);
-    if (env.databaseConfigured) {
-      void syncPrismaMigrations();
+    // Migrations nunca correm automaticamente no arranque; use npm run db:migrate:controlled.
+    if (env.databaseConfigured && env.demoAccountsEnabled) {
+      void ensureDemoPlanAccounts(getPrismaClient());
     }
   });
+
+  const handleShutdown = () => {
+    httpServer.close(() => {
+      void disconnectPrismaClient().finally(() => {
+        process.exit(0);
+      });
+    });
+  };
+  process.once('SIGINT', handleShutdown);
+  process.once('SIGTERM', handleShutdown);
 }
 
 startServer().catch((error: unknown) => {
-  console.error('[FlowMenu] Falha ao iniciar servidor:', error);
+  logServerError('server_startup', error);
   process.exit(1);
 });

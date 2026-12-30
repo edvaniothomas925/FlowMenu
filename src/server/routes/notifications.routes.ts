@@ -3,6 +3,7 @@ import type { Response } from 'express';
 import { getPrismaClient } from '../db/prisma.ts';
 import { subscribeUserNotifications } from '../events/orderAlerts.ts';
 import type { UnifiedNotificationEventPayload } from '../events/orderAlerts.ts';
+import { openBoundedSseStream } from '../events/sseStream.ts';
 import { requireAuth } from '../middleware/auth.ts';
 import type { AuthenticatedRequest } from '../middleware/auth.ts';
 import {
@@ -59,41 +60,14 @@ export function createNotificationsRouter(): Router {
   router.get('/stream', (req: AuthenticatedRequest, res: Response) => {
     const auth = req.auth!;
 
-    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
-    res.setHeader('Connection', 'keep-alive');
-    res.setHeader('X-Accel-Buffering', 'no');
-    res.flushHeaders?.();
-
-    const writeEvent = (eventName: string, data: unknown) => {
-      if (res.writableEnded) return;
-      res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
-    };
-
-    writeEvent('ready', { connected: true });
-
-    const unsubscribe = subscribeUserNotifications(
-      auth.userId,
-      (payload: UnifiedNotificationEventPayload) => {
-        writeEvent('notification', payload);
-        if (payload.category === 'ORDER_STATUS') {
-          writeEvent('order_alert', payload);
-        }
-      },
-    );
-
-    const heartbeat = setInterval(() => {
-      if (!res.writableEnded) {
-        res.write(': ping\n\n');
-      }
-    }, 25000);
-
-    req.on('close', () => {
-      clearInterval(heartbeat);
-      unsubscribe();
-      if (!res.writableEnded) {
-        res.end();
-      }
+    openBoundedSseStream(req, res, {
+      subscribe: (writeEvent) =>
+        subscribeUserNotifications(auth.userId, (payload: UnifiedNotificationEventPayload) => {
+          writeEvent('notification', payload);
+          if (payload.category === 'ORDER_STATUS') {
+            writeEvent('order_alert', payload);
+          }
+        }),
     });
   });
 

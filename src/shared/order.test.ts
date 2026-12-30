@@ -8,6 +8,7 @@ import {
   formatCustomerStatusWhatsappMessage,
   formatWhatsappOrderMessage,
   getContrastTextColor,
+  isAllowedOrderStatusTransition,
   normalizeWhatsappNumber,
 } from './order.ts';
 
@@ -97,3 +98,17 @@ test('getContrastTextColor chooses accessible foreground for light and dark surf
   assert.equal(getContrastTextColor('#FFFFFF'), '#0F1F18');
   assert.equal(getContrastTextColor('#FACC15'), '#0F1F18');
 });
+
+test('isAllowedOrderStatusTransition enforces forward workflow and blocks terminal state rollbacks', () => {
+  assert.equal(isAllowedOrderStatusTransition('PENDING', 'CONFIRMED'), true);
+  assert.equal(isAllowedOrderStatusTransition('CONFIRMED', 'PREPARING'), true);
+  assert.equal(isAllowedOrderStatusTransition('PREPARING', 'READY'), true);
+  assert.equal(isAllowedOrderStatusTransition('READY', 'COMPLETED'), true);
+  assert.equal(isAllowedOrderStatusTransition('PENDING', 'PENDING'), true);
+
+  assert.equal(isAllowedOrderStatusTransition('COMPLETED', 'PENDING'), false);
+  assert.equal(isAllowedOrderStatusTransition('COMPLETED', 'CANCELLED'), false);
+  assert.equal(isAllowedOrderStatusTransition('CANCELLED', 'CONFIRMED'), false);
+  assert.equal(isAllowedOrderStatusTransition('READY', 'PENDING'), false);
+});
+
