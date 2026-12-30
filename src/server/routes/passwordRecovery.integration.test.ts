@@ -770,7 +770,7 @@ test('Pedido PENDING expirado não pode ser aprovado e fica marcado EXPIRED', as
   );
 });
 
-test('Aprovação concorrente não invalida outros pedidos quando perde a disputa pelo mesmo pedido', async () => {
+test('Aprovações concorrentes do mesmo pedido permitem apenas um vencedor', async () => {
   const db = createInMemoryPrisma();
   const user: FakeUser = {
     id: randomUUID(),
@@ -826,8 +826,74 @@ test('Aprovação concorrente não invalida outros pedidos quando perde a disput
   assert.equal(approvals.filter((result) => 'ok' in result).length, 1);
   assert.equal(approvals.filter((result) => 'error' in result && result.error === 'CONFLICT').length, 1);
   assert.equal(db.recoveries.get(selected.id)?.status, 'APPROVED');
-  assert.equal(db.recoveries.get(competing.id)?.status, 'PENDING');
+  // The winning approval is expected to invalidate other open requests.
+  assert.equal(db.recoveries.get(competing.id)?.status, 'INVALIDATED');
   assert.equal(db.recoveries.get(competing.id)?.tokenHash, null);
+});
+
+test('Falha ao reclamar o pedido seleccionado não invalida outros pedidos', async () => {
+  const db = createInMemoryPrisma();
+  const user: FakeUser = {
+    id: randomUUID(),
+    name: 'Utilizador Claim Falhado',
+    email: 'claim-falhado@flowmenu.test',
+    phone: null,
+    passwordHash: await hashPassword('Inicial123!'),
+    authProvider: 'LOCAL',
+    globalRole: 'USER',
+    isActive: true,
+    sessionsRevokedAt: null,
+  };
+  db.users.set(user.id, user);
+
+  const now = new Date('2026-12-30T00:00:00.000Z');
+  const request = await requestPasswordRecovery(db.prisma, { email: user.email, now });
+  assert.equal(request.created, true);
+
+  const selected = [...db.recoveries.values()][0];
+  const competing: FakeRecoveryRow = {
+    ...selected,
+    id: randomUUID(),
+    tokenHash: null,
+    status: 'PENDING',
+    attemptsCount: 0,
+    reviewedByUserId: null,
+    reviewedAt: null,
+    rejectionReason: null,
+    issuedAt: null,
+    usedAt: null,
+    createdAt: new Date(now.getTime() + 1),
+    updatedAt: new Date(now.getTime() + 1),
+  };
+  db.recoveries.set(competing.id, competing);
+
+  const delegate = db.prisma.passwordResetToken as unknown as {
+    updateMany: (args: {
+      where?: Record<string, unknown>;
+      data: Record<string, unknown>;
+    }) => Promise<{ count: number }>;
+  };
+  const originalUpdateMany = delegate.updateMany.bind(delegate);
+  let peerInvalidationCalls = 0;
+  delegate.updateMany = async (args) => {
+    if (args.where?.id === selected.id) {
+      return { count: 0 };
+    }
+    peerInvalidationCalls += 1;
+    return originalUpdateMany(args);
+  };
+
+  const result = await approvePasswordRecovery(db.prisma, {
+    requestId: selected.id,
+    adminUserId: 'admin-1',
+    adminEmail: 'super@flowbusiness.ao',
+    secret: TEST_SECRET,
+    now,
+  });
+
+  assert.deepEqual(result, { error: 'CONFLICT' });
+  assert.equal(peerInvalidationCalls, 0);
+  assert.equal(db.recoveries.get(competing.id)?.status, 'PENDING');
 });
 
 test('Pedidos concorrentes para a mesma conta respeitam o cooldown de forma serializada', async () => {
