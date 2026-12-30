@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { PrismaClient } from '../../generated/prisma/client.ts';
-import { attachAdminAndEnsureActiveDemoPlan } from './seedDemoPlans.ts';
+import { attachAdminAndEnsureActiveDemoPlan, shouldRunDemoSeed } from './seedDemoPlans.ts';
 
 const params = {
   restaurantSlug: 'cafe-baia-marginal',
@@ -69,4 +69,12 @@ test('demo seed allows the caller to create a demo restaurant when the slug is f
   const occupied = await attachAdminAndEnsureActiveDemoPlan(prisma, params);
 
   assert.equal(occupied, false);
+});
+
+
+test('demo fixture is aborted if any well-known demo restaurant slug already exists', () => {
+  assert.equal(shouldRunDemoSeed([]), true);
+  assert.equal(shouldRunDemoSeed(['cafe-baia-marginal']), false);
+  assert.equal(shouldRunDemoSeed(['palacio-do-mar']), false);
+  assert.equal(shouldRunDemoSeed(['unrelated-live-restaurant']), true);
 });
