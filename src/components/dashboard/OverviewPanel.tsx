@@ -55,6 +55,8 @@ interface OverviewPanelProps {
   products: ProductRecord[];
   entitlements: PlanEntitlements;
   canAdmin: boolean;
+  canManageOrders: boolean;
+  canManageAvailability: boolean;
   busyAction: boolean;
   onTogglePublish: (menu: MenuRecord) => Promise<void>;
   onToggleOpenNow: (nextOpen: boolean) => Promise<void>;
@@ -70,6 +72,8 @@ export function OverviewPanel({
   products,
   entitlements,
   canAdmin,
+  canManageOrders,
+  canManageAvailability,
   busyAction,
   onTogglePublish,
   onToggleOpenNow,
@@ -186,13 +190,15 @@ export function OverviewPanel({
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <h2 className="text-xl font-bold text-[#0F1F18] truncate">{restaurant.name}</h2>
-              <button
-                type="button"
-                onClick={() => onNavigateSection('billing')}
-                className="text-xs font-bold px-2.5 py-0.5 rounded border border-[#DDE4E0] bg-[#F4F6F5] text-[#0B3B2B] hover:border-[#0B3B2B] transition-colors cursor-pointer"
-              >
-                Plano {PLAN_LABELS[entitlements.plan]}
-              </button>
+              {canAdmin && (
+                <button
+                  type="button"
+                  onClick={() => onNavigateSection('billing')}
+                  className="text-xs font-bold px-2.5 py-0.5 rounded border border-[#DDE4E0] bg-[#F4F6F5] text-[#0B3B2B] hover:border-[#0B3B2B] transition-colors cursor-pointer"
+                >
+                  Plano {PLAN_LABELS[entitlements.plan]}
+                </button>
+              )}
               {isSuspended ? (
                 <span className="text-xs font-semibold px-2 py-0.5 rounded border text-[#991B1B] bg-[#FEF2F2] border-[#FECACA]">
                   Conta Suspensa
@@ -343,13 +349,17 @@ export function OverviewPanel({
           <p className="text-3xl font-extrabold text-[#0F1F18] tabular-nums">{totalOrders}</p>
           <p className="text-xs text-[#556960]">
             {!entitlements.whatsappCartOrders ? (
-              <button
-                type="button"
-                onClick={() => onRequestUpgrade('PRO')}
-                className="text-[#0B3B2B] font-semibold hover:underline cursor-pointer"
-              >
-                Disponível a partir do Plano Pro →
-              </button>
+              canAdmin ? (
+                <button
+                  type="button"
+                  onClick={() => onRequestUpgrade('PRO')}
+                  className="text-[#0B3B2B] font-semibold hover:underline cursor-pointer"
+                >
+                  Disponível a partir do Plano Pro →
+                </button>
+              ) : (
+                'Disponível a partir do Plano Pro'
+              )
             ) : restaurant.settings?.whatsappNumber ? (
               `WhatsApp: ${restaurant.settings.whatsappNumber}`
             ) : (
@@ -359,9 +369,11 @@ export function OverviewPanel({
         </div>
       </div>
 
-      {/* Pilot Readiness Checklist */}
-      <div
-        data-testid="pilot-readiness-card"
+      {canAdmin && (
+        <>
+          {/* Pilot Readiness Checklist */}
+          <div
+            data-testid="pilot-readiness-card"
         className="bg-white border border-[#DDE4E0] rounded-xl p-6 space-y-4"
       >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -428,7 +440,9 @@ export function OverviewPanel({
             </div>
           ))}
         </div>
-      </div>
+          </div>
+        </>
+      )}
 
       {/* 1-Click Angolan Menu Templates */}
       {canAdmin && onApplyTemplate && !isSuspended && (
@@ -480,12 +494,14 @@ export function OverviewPanel({
         )
       )}
 
-      <div className="space-y-3">
-        <h3 className="text-sm font-bold text-[#0F1F18]">Atalhos de Gestão</h3>
+      {(canAdmin || canManageOrders || canManageAvailability) && (
+        <div className="space-y-3">
+          <h3 className="text-sm font-bold text-[#0F1F18]">{canAdmin ? 'Atalhos de Gestão' : 'Atalhos de Trabalho'}</h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          <button
-            type="button"
-            onClick={() => onNavigateSection('categories')}
+          {canAdmin && (
+            <button
+              type="button"
+              onClick={() => onNavigateSection('categories')}
             className="bg-white border border-[#DDE4E0] hover:border-[#0B3B2B] rounded-xl p-5 text-left transition-colors group cursor-pointer space-y-2"
           >
             <div className="flex items-center justify-between">
@@ -496,26 +512,32 @@ export function OverviewPanel({
             <p className="text-xs text-[#556960]">
               Organizar secções, ordem de apresentação e estado activo.
             </p>
-          </button>
+            </button>
+          )}
 
-          <button
-            type="button"
-            onClick={() => onNavigateSection('products')}
+          {(canAdmin || canManageAvailability) && (
+            <button
+              type="button"
+              onClick={() => onNavigateSection('products')}
             className="bg-white border border-[#DDE4E0] hover:border-[#0B3B2B] rounded-xl p-5 text-left transition-colors group cursor-pointer space-y-2"
           >
             <div className="flex items-center justify-between">
               <Package className="w-5 h-5 text-[#0B3B2B]" />
               <ArrowRight className="w-4 h-4 text-[#788A81] group-hover:text-[#0B3B2B]" />
             </div>
-            <p className="text-sm font-bold text-[#0F1F18]">Gerir Produtos</p>
+            <p className="text-sm font-bold text-[#0F1F18]">{canAdmin ? 'Gerir Produtos' : 'Disponibilidade de Produtos'}</p>
             <p className="text-xs text-[#556960]">
-              Adicionar pratos, definir preços em Kz, fotos e disponibilidade.
+              {canAdmin
+                ? 'Adicionar pratos, definir preços em Kz, fotos e disponibilidade.'
+                : 'Consultar produtos e actualizar a disponibilidade de venda.'}
             </p>
-          </button>
+            </button>
+          )}
 
-          <button
-            type="button"
-            onClick={() => onNavigateSection('orders')}
+          {(canAdmin || (canManageOrders && entitlements.whatsappCartOrders)) && (
+            <button
+              type="button"
+              onClick={() => onNavigateSection('orders')}
             className="bg-white border border-[#DDE4E0] hover:border-[#0B3B2B] rounded-xl p-5 text-left transition-colors group cursor-pointer space-y-2"
           >
             <div className="flex items-center justify-between">
@@ -531,11 +553,13 @@ export function OverviewPanel({
             <p className="text-xs text-[#556960]">
               Consultar e actualizar o estado dos pedidos dos clientes.
             </p>
-          </button>
+            </button>
+          )}
 
-          <button
-            type="button"
-            onClick={() => onNavigateSection('theme')}
+          {canAdmin && (
+            <button
+              type="button"
+              onClick={() => onNavigateSection('theme')}
             className="bg-white border border-[#DDE4E0] hover:border-[#0B3B2B] rounded-xl p-5 text-left transition-colors group cursor-pointer space-y-2"
           >
             <div className="flex items-center justify-between">
@@ -551,11 +575,13 @@ export function OverviewPanel({
             <p className="text-xs text-[#556960]">
               Cores da marca, tipografia e exibição da capa do restaurante.
             </p>
-          </button>
+            </button>
+          )}
 
-          <button
-            type="button"
-            onClick={() => onNavigateSection('qrcode')}
+          {canAdmin && (
+            <button
+              type="button"
+              onClick={() => onNavigateSection('qrcode')}
             className="bg-white border border-[#DDE4E0] hover:border-[#0B3B2B] rounded-xl p-5 text-left transition-colors group cursor-pointer space-y-2"
           >
             <div className="flex items-center justify-between">
@@ -566,11 +592,13 @@ export function OverviewPanel({
             <p className="text-xs text-[#556960]">
               Descarregar PNG, imprimir cartão de mesa e copiar ligação.
             </p>
-          </button>
+            </button>
+          )}
 
-          <button
-            type="button"
-            onClick={() => onNavigateSection('settings')}
+          {canAdmin && (
+            <button
+              type="button"
+              onClick={() => onNavigateSection('settings')}
             className="bg-white border border-[#DDE4E0] hover:border-[#0B3B2B] rounded-xl p-5 text-left transition-colors group cursor-pointer space-y-2"
           >
             <div className="flex items-center justify-between">
@@ -581,11 +609,13 @@ export function OverviewPanel({
             <p className="text-xs text-[#556960]">
               Logótipo, capa, WhatsApp, horários e redes sociais.
             </p>
-          </button>
+            </button>
+          )}
 
-          <button
-            type="button"
-            onClick={() => onNavigateSection('memberships')}
+          {canAdmin && (
+            <button
+              type="button"
+              onClick={() => onNavigateSection('memberships')}
             className="bg-white border border-[#DDE4E0] hover:border-[#0B3B2B] rounded-xl p-5 text-left transition-colors group cursor-pointer space-y-2"
           >
             <div className="flex items-center justify-between">
@@ -596,9 +626,11 @@ export function OverviewPanel({
             <p className="text-xs text-[#556960]">
               Convidar administradores ou funcionários para pedidos e stock.
             </p>
-          </button>
+            </button>
+          )}
         </div>
       </div>
+      )}
     </section>
   );
 }

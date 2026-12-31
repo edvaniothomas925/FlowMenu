@@ -165,6 +165,7 @@ import type { OrderStatusValue } from '../shared/order.ts';
 import { NOTIFICATION_CATEGORY_META } from '../shared/notifications.ts';
 import { getPlanEntitlements, resolveEffectivePlan } from '../shared/planFeatures.ts';
 import type { PlanEntitlements } from '../shared/planFeatures.ts';
+import { getStaffDashboardSections, isStaffDashboardSectionVisible } from '../shared/dashboardAccess.ts';
 import {
   collectDashboardImageUrls,
   prewarmOfflineImages,
@@ -435,6 +436,25 @@ export function DashboardPage() {
   const entitlements: PlanEntitlements =
     selectedRestaurant?.entitlements ?? getPlanEntitlements(currentPlan);
 
+  const isStaffSelected =
+    user?.globalRole !== 'SUPER_ADMIN' && selectedRestaurant?.myMembership?.role === 'STAFF';
+  const staffDashboardAccess = {
+    canManageOrders: canManageOrdersSelected && !isOfflineSession,
+    canManageAvailability: canToggleAvailabilitySelected && !isOfflineSession,
+    ordersFeatureEnabled: entitlements.whatsappCartOrders,
+  };
+  const staffVisibleSections = getStaffDashboardSections(staffDashboardAccess);
+  const activeSection: DashboardSectionKey =
+    isStaffSelected && !isStaffDashboardSectionVisible(section, staffDashboardAccess)
+      ? selectedRestaurant ? 'overview' : 'restaurants'
+      : section;
+
+  useEffect(() => {
+    if (activeSection === section) return;
+    setSection(activeSection);
+    setSearchParams({ secao: activeSection }, { replace: true });
+  }, [activeSection, section, setSearchParams]);
+
   const handleRequestUpgrade = useCallback((targetPlan: PlanTierId) => {
     setPreferredUpgradePlan(targetPlan);
     setSection('billing');
@@ -502,11 +522,11 @@ export function DashboardPage() {
       !loadingRestaurants &&
       restaurants.length === 0 &&
       user?.globalRole !== 'SUPER_ADMIN' &&
-      section !== 'restaurants'
+      activeSection !== 'restaurants'
     ) {
       setSection('restaurants');
     }
-  }, [loadingRestaurants, restaurants.length, section, user?.globalRole]);
+  }, [loadingRestaurants, restaurants.length, activeSection, user?.globalRole]);
 
 
   const loadMenusAndCategories = useCallback(async () => {
@@ -594,7 +614,7 @@ export function DashboardPage() {
     updateOfflineSnapshot,
   ]);
 
-  const isAdminSection = section.startsWith('admin_');
+  const isAdminSection = activeSection.startsWith('admin_');
 
   useEffect(() => {
     if (!isAdminSection) {
@@ -628,10 +648,10 @@ export function DashboardPage() {
   }, [token, selectedRestaurant]);
 
   useEffect(() => {
-    if (section === 'memberships') {
+    if (activeSection === 'memberships') {
       void loadMemberships();
     }
-  }, [section, loadMemberships]);
+  }, [activeSection, loadMemberships]);
 
   const loadOrders = useCallback(async () => {
     if (!selectedRestaurant || !canManageOrdersSelected || !entitlements.whatsappCartOrders) {
@@ -675,10 +695,10 @@ export function DashboardPage() {
   ]);
 
   useEffect(() => {
-    if (section === 'orders') {
+    if (activeSection === 'orders') {
       void loadOrders();
     }
-  }, [section, loadOrders]);
+  }, [activeSection, loadOrders]);
 
   const loadTheme = useCallback(async () => {
     if (!token || !selectedRestaurant) {
@@ -700,10 +720,10 @@ export function DashboardPage() {
   }, [token, selectedRestaurant]);
 
   useEffect(() => {
-    if (section === 'theme' || section === 'products') {
+    if (activeSection === 'theme' || activeSection === 'products') {
       void loadTheme();
     }
-  }, [section, loadTheme]);
+  }, [activeSection, loadTheme]);
 
   const loadRestaurantBilling = useCallback(async () => {
     if (!token || !selectedRestaurant) {
@@ -729,10 +749,10 @@ export function DashboardPage() {
   }, [token, selectedRestaurant]);
 
   useEffect(() => {
-    if (section === 'billing') {
+    if (activeSection === 'billing') {
       void loadRestaurantBilling();
     }
-  }, [section, loadRestaurantBilling]);
+  }, [activeSection, loadRestaurantBilling]);
 
   const loadAdminOverview = useCallback(async () => {
     if (!token || user?.globalRole !== 'SUPER_ADMIN') return;
@@ -838,13 +858,13 @@ export function DashboardPage() {
   }, [token, user?.globalRole, adminOrderStatusFilter]);
 
   useEffect(() => {
-    if (section === 'admin_overview') void loadAdminOverview();
-    if (section === 'admin_users') void loadAdminUsers();
-    if (section === 'admin_menus') void loadAdminMenus();
-    if (section === 'admin_subscriptions') void loadAdminBilling();
-    if (section === 'admin_orders') void loadAdminOrders();
+    if (activeSection === 'admin_overview') void loadAdminOverview();
+    if (activeSection === 'admin_users') void loadAdminUsers();
+    if (activeSection === 'admin_menus') void loadAdminMenus();
+    if (activeSection === 'admin_subscriptions') void loadAdminBilling();
+    if (activeSection === 'admin_orders') void loadAdminOrders();
   }, [
-    section,
+    activeSection,
     loadAdminOverview,
     loadAdminUsers,
     loadAdminMenus,
@@ -864,23 +884,23 @@ export function DashboardPage() {
 
     if (
       (newest.category === 'NEW_ORDER' || newest.category === 'TABLE_CALL') &&
-      section === 'orders'
+      activeSection === 'orders'
     ) {
       void loadOrders();
     } else if (newest.category === 'SUBSCRIPTION_ALERT') {
       void loadRestaurants();
-      if (section === 'billing') {
+      if (activeSection === 'billing') {
         void loadRestaurantBilling();
       }
     } else if (newest.category === 'RENEWAL_SUBMITTED' && user?.globalRole === 'SUPER_ADMIN') {
-      if (section === 'admin_subscriptions') void loadAdminBilling();
-      if (section === 'admin_overview') void loadAdminOverview();
+      if (activeSection === 'admin_subscriptions') void loadAdminBilling();
+      if (activeSection === 'admin_overview') void loadAdminOverview();
     } else if (newest.category === 'TEAM_ACCESS') {
       void loadRestaurants();
     }
   }, [
     notifications,
-    section,
+    activeSection,
     user?.globalRole,
     loadOrders,
     loadRestaurants,
@@ -1473,7 +1493,7 @@ export function DashboardPage() {
     { key: 'admin_orders', label: 'Pedidos Globais', icon: ShoppingBag },
   ];
 
-  const navItems: Array<{
+  const allNavItems: Array<{
     key: DashboardSectionKey;
     label: string;
     icon: typeof LayoutDashboard;
@@ -1495,6 +1515,10 @@ export function DashboardPage() {
       : []),
   ];
 
+  const navItems = isStaffSelected
+    ? allNavItems.filter((item) => staffVisibleSections.includes(item.key as (typeof staffVisibleSections)[number]))
+    : allNavItems;
+
   const primaryMenu = menus[0] ?? null;
 
   const effectiveAccountQuota: AccountRestaurantQuotaSummary | null = user
@@ -1513,12 +1537,19 @@ export function DashboardPage() {
         : null))
     : null;
 
+  const hasAdminMembership = restaurants.some(
+    (restaurant) => restaurant.myMembership?.role === 'RESTAURANT_ADMIN',
+  );
+  const canManageAccount =
+    isSuperAdmin ||
+    hasAdminMembership ||
+    (!isStaffSelected && !loadingRestaurants && restaurants.length === 0);
   const canOpenCreateRestaurant =
-    isSuperAdmin || (effectiveAccountQuota ? effectiveAccountQuota.canCreate : true);
+    canManageAccount && (isSuperAdmin || (effectiveAccountQuota ? effectiveAccountQuota.canCreate : true));
 
   const selectedBillingStatus: SubscriptionEvaluationResult | null = selectedRestaurant
     ? (selectedRestaurant.billingStatus ??
-      (section === 'billing' ? restaurantBillingStatus : null) ??
+      (activeSection === 'billing' ? restaurantBillingStatus : null) ??
       evaluateSubscriptionAccess({
         restaurantStatus: selectedRestaurant.status,
         subscription: selectedRestaurant.currentSubscription ?? null,
@@ -1622,7 +1653,7 @@ export function DashboardPage() {
                         setMobileSidebarOpen(false);
                       }}
                       className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 text-[13px] leading-tight font-medium rounded-lg transition-colors cursor-pointer ${
-                        section === item.key
+                        activeSection === item.key
                           ? 'bg-[#16A34A] text-white'
                           : 'text-[#D1E3DC] hover:bg-white/10'
                       }`}
@@ -1668,7 +1699,7 @@ export function DashboardPage() {
                           ? 'px-3 py-1.5 text-[13px] leading-tight'
                           : 'px-3.5 py-2 text-sm'
                       } ${
-                        section === item.key
+                        activeSection === item.key
                           ? 'bg-[#16A34A] text-white'
                           : 'text-[#D1E3DC] hover:bg-white/10'
                       }`}
@@ -1705,7 +1736,9 @@ export function DashboardPage() {
             <p className="font-semibold text-white truncate">{user.name}</p>
             <p className="text-[#A9CEC0] truncate">{user.email}</p>
             <p className="text-[#8AB8A7] font-mono text-[11px]">
-              {user.globalRole === 'SUPER_ADMIN' ? 'SUPER ADMIN' : 'CONTA RESTAURANTE'}
+              {user.globalRole === 'SUPER_ADMIN'
+                ? 'SUPER ADMIN'
+                : isStaffSelected ? 'FUNCIONÁRIO' : 'CONTA RESTAURANTE'}
             </p>
           </div>
           <PWAInstallButton
@@ -1742,9 +1775,9 @@ export function DashboardPage() {
                 <span className="hidden sm:inline">Painel</span>
                 <span className="hidden sm:inline mx-2">/</span>
                 <span className="font-bold sm:font-semibold text-[#0F1F18]">
-                  {SECTION_TITLES[section]}
+                  {SECTION_TITLES[activeSection]}
                 </span>
-                {selectedRestaurant && section !== 'restaurants' && (
+                {selectedRestaurant && activeSection !== 'restaurants' && (
                   <>
                     <span className="hidden md:inline mx-2">/</span>
                     <span className="hidden md:inline text-[#0B3B2B] font-medium">
@@ -1753,7 +1786,7 @@ export function DashboardPage() {
                   </>
                 )}
               </div>
-              {selectedRestaurant && section !== 'restaurants' && (
+              {selectedRestaurant && activeSection !== 'restaurants' && (
                 <p className="md:hidden text-[11px] font-medium text-[#556960] truncate leading-tight">
                   {selectedRestaurant.name}
                 </p>
@@ -1880,9 +1913,10 @@ export function DashboardPage() {
               )}
             </div>
 
-            <button
-              type="button"
-              data-testid="header-create-restaurant-button"
+            {canManageAccount && (
+              <button
+                type="button"
+                data-testid="header-create-restaurant-button"
               onClick={() => {
                 if (!canOpenCreateRestaurant) {
                   setSection('restaurants');
@@ -1910,8 +1944,9 @@ export function DashboardPage() {
                 <Lock className="w-3.5 h-3.5" />
               )}
               <span className="hidden sm:inline">Novo Restaurante</span>
-              <span className="sm:hidden">Novo</span>
-            </button>
+                <span className="sm:hidden">Novo</span>
+              </button>
+            )}
           </div>
         </header>
 
@@ -1993,8 +2028,8 @@ export function DashboardPage() {
           {selectedRestaurant &&
             selectedBillingStatus &&
             selectedBillingStatus.warningLevel !== 'NONE' &&
-            !section.startsWith('admin_') &&
-            section !== 'billing' && (
+            !activeSection.startsWith('admin_') &&
+            activeSection !== 'billing' && (
               <BillingAlertBanner
                 restaurantName={selectedRestaurant.name}
                 billingStatus={selectedBillingStatus}
@@ -2034,7 +2069,7 @@ export function DashboardPage() {
               </div>
             }
           >
-            {section === 'admin_overview' && isSuperAdmin && (
+            {activeSection === 'admin_overview' && isSuperAdmin && (
               <SuperAdminOverviewPanel
                 overview={adminOverview}
                 diagnosticLeads={adminDiagnosticLeads}
@@ -2045,7 +2080,7 @@ export function DashboardPage() {
               />
             )}
 
-            {section === 'admin_users' && isSuperAdmin && (
+            {activeSection === 'admin_users' && isSuperAdmin && (
               <div className="space-y-8">
                 <SuperAdminUsersPanel
                   currentUserId={user.id}
@@ -2062,7 +2097,7 @@ export function DashboardPage() {
               </div>
             )}
 
-            {section === 'admin_menus' && isSuperAdmin && (
+            {activeSection === 'admin_menus' && isSuperAdmin && (
               <SuperAdminMenusPanel
                 menus={adminMenus}
                 loading={loadingAdminMenus}
@@ -2073,7 +2108,7 @@ export function DashboardPage() {
               />
             )}
 
-            {section === 'admin_subscriptions' && isSuperAdmin && (
+            {activeSection === 'admin_subscriptions' && isSuperAdmin && (
               <SuperAdminSubscriptionsPanel
                 restaurants={restaurants}
                 subscriptions={adminSubscriptions}
@@ -2089,7 +2124,7 @@ export function DashboardPage() {
               />
             )}
 
-            {section === 'admin_orders' && isSuperAdmin && (
+            {activeSection === 'admin_orders' && isSuperAdmin && (
               <SuperAdminOrdersPanel
                 orders={adminOrders}
                 loading={loadingAdminOrders}
@@ -2099,7 +2134,7 @@ export function DashboardPage() {
               />
             )}
 
-            {section === 'overview' && selectedRestaurant && (
+            {activeSection === 'overview' && selectedRestaurant && (
               <div className="space-y-6">
                 <OverviewPanel
                   restaurant={selectedRestaurant}
@@ -2113,6 +2148,8 @@ export function DashboardPage() {
                   onToggleOpenNow={handleToggleOpenNow}
                   onApplyTemplate={handleApplyMenuTemplate}
                   onNavigateSection={(next) => setSection(next)}
+                  canManageOrders={canManageOrdersSelected && !isOfflineSession}
+                  canManageAvailability={canToggleAvailabilitySelected && !isOfflineSession}
                   onRequestUpgrade={handleRequestUpgrade}
                 />
                 <OfflineAccessCard
@@ -2128,7 +2165,7 @@ export function DashboardPage() {
               </div>
             )}
 
-            {section === 'billing' && selectedRestaurant && (token ? (
+            {activeSection === 'billing' && selectedRestaurant && (token ? (
               <SubscriptionStatusPanel
                 token={token}
                 restaurantId={selectedRestaurant.id}
@@ -2149,7 +2186,7 @@ export function DashboardPage() {
               </div>
             ))}
 
-            {section === 'orders' && selectedRestaurant && (token || isOfflineSession) && (
+            {activeSection === 'orders' && selectedRestaurant && (token || isOfflineSession) && (
               <OrdersPanel
                 token={token ?? ''}
                 restaurantId={selectedRestaurant.id}
@@ -2169,7 +2206,7 @@ export function DashboardPage() {
               />
             )}
 
-            {section === 'theme' && selectedRestaurant && (
+            {activeSection === 'theme' && selectedRestaurant && (
               <ThemePanel
                 restaurant={selectedRestaurant}
                 theme={theme}
@@ -2183,7 +2220,7 @@ export function DashboardPage() {
               />
             )}
 
-            {section === 'qrcode' && selectedRestaurant && (
+            {activeSection === 'qrcode' && selectedRestaurant && (
               <QrCodePanel
                 restaurant={selectedRestaurant}
                 menu={primaryMenu}
@@ -2193,7 +2230,7 @@ export function DashboardPage() {
               />
             )}
 
-            {section === 'categories' && selectedRestaurant && (
+            {activeSection === 'categories' && selectedRestaurant && (
               <CategoriesPanel
                 restaurantId={selectedRestaurant.id}
                 categories={categories}
@@ -2211,7 +2248,7 @@ export function DashboardPage() {
               />
             )}
 
-            {section === 'products' && selectedRestaurant && (token || isOfflineSession) && (
+            {activeSection === 'products' && selectedRestaurant && (token || isOfflineSession) && (
               <ProductsPanel
                 token={token ?? ''}
                 restaurantId={selectedRestaurant.id}
@@ -2240,13 +2277,15 @@ export function DashboardPage() {
                 onRequestUpgrade={handleRequestUpgrade}
               />
             )}
-            {section === 'restaurants' && (
+            {activeSection === 'restaurants' && (
               <RestaurantsPanel
                 restaurants={restaurants}
                 accountQuota={effectiveAccountQuota}
                 selectedRestaurantId={selectedRestaurant?.id ?? null}
                 loading={loadingRestaurants}
                 userGlobalRole={user.globalRole}
+                canManageAccount={canManageAccount}
+                canCreateRestaurant={canOpenCreateRestaurant}
                 searchQuery={searchQuery}
                 statusFilter={statusFilter}
                 onSearchQueryChange={setSearchQuery}
@@ -2269,7 +2308,7 @@ export function DashboardPage() {
               />
             )}
 
-            {section === 'settings' && selectedRestaurant && (token || isOfflineSession) && (
+            {activeSection === 'settings' && selectedRestaurant && (token || isOfflineSession) && (
               <SettingsPanel
                 token={token}
                 isOfflineSession={isOfflineSession}
@@ -2284,7 +2323,7 @@ export function DashboardPage() {
               />
             )}
 
-            {section === 'memberships' && selectedRestaurant && (
+            {activeSection === 'memberships' && selectedRestaurant && (
               <MembershipsPanel
                 token={token}
                 restaurant={selectedRestaurant}
@@ -2310,7 +2349,12 @@ export function DashboardPage() {
           aria-label="Atalhos principais do painel"
           className="print:hidden lg:hidden fixed bottom-0 left-0 right-0 z-20 bg-white/95 backdrop-blur-md border-t border-[#DDE4E0] pb-[env(safe-area-inset-bottom)]"
         >
-          <div className="grid grid-cols-5 h-16 items-center px-1">
+          <div
+            className="grid h-16 items-center px-1"
+            style={{
+              gridTemplateColumns: `repeat(${(isSuperAdmin ? 4 : Math.min(4, navItems.length)) + 1}, minmax(0, 1fr))`,
+            }}
+          >
             {(isSuperAdmin
               ? ([
                   { key: 'admin_overview', label: 'Global', icon: ShieldCheck, disabled: false, badge: 0 },
@@ -2324,39 +2368,16 @@ export function DashboardPage() {
                     badge: unreadRenewalsAlertsCount,
                   },
                 ] as const)
-              : ([
-                  {
-                    key: 'overview',
-                    label: 'Visão',
-                    icon: LayoutDashboard,
-                    disabled: !selectedRestaurant,
-                    badge: 0,
-                  },
-                  {
-                    key: 'orders',
-                    label: 'Pedidos',
-                    icon: ShoppingBag,
-                    disabled: !selectedRestaurant,
-                    badge: unreadOrdersAlertsCount,
-                  },
-                  {
-                    key: 'products',
-                    label: 'Produtos',
-                    icon: Package,
-                    disabled: !selectedRestaurant,
-                    badge: 0,
-                  },
-                  {
-                    key: 'categories',
-                    label: 'Categorias',
-                    icon: FolderTree,
-                    disabled: !selectedRestaurant,
-                    badge: 0,
-                  },
-                ] as const)
+              : navItems.slice(0, 4).map((item) => ({
+                  key: item.key,
+                  label: item.key === 'overview' ? 'Visão' : item.label,
+                  icon: item.icon,
+                  disabled: item.requiresRestaurant && !selectedRestaurant,
+                  badge: item.key === 'orders' ? unreadOrdersAlertsCount : 0,
+                }))
             ).map((tab) => {
               const Icon = tab.icon;
-              const active = section === tab.key;
+              const active = activeSection === tab.key;
               return (
                 <button
                   key={tab.key}

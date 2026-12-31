@@ -21,6 +21,8 @@ interface RestaurantsPanelProps {
   selectedRestaurantId: string | null;
   loading: boolean;
   userGlobalRole: GlobalRole;
+  canManageAccount: boolean;
+  canCreateRestaurant: boolean;
   searchQuery: string;
   statusFilter: RestaurantStatus | '';
   onSearchQueryChange: (value: string) => void;
@@ -38,6 +40,8 @@ export function RestaurantsPanel({
   selectedRestaurantId,
   loading,
   userGlobalRole,
+  canManageAccount,
+  canCreateRestaurant,
   searchQuery,
   statusFilter,
   onSearchQueryChange,
@@ -49,7 +53,7 @@ export function RestaurantsPanel({
   onOpenBilling,
 }: RestaurantsPanelProps) {
   const isSuperAdmin = userGlobalRole === 'SUPER_ADMIN';
-  const canCreate = isSuperAdmin || (accountQuota ? accountQuota.canCreate : true);
+  const canCreate = canCreateRestaurant;
   const hasActiveFilters = Boolean(searchQuery.trim() || statusFilter);
 
   const planLabel = accountQuota?.effectivePlan
@@ -60,8 +64,9 @@ export function RestaurantsPanel({
 
   return (
     <section className="space-y-4">
-      <div
-        data-testid="restaurant-quota-summary"
+      {canManageAccount && (
+        <div
+          data-testid="restaurant-quota-summary"
         className="bg-white border border-[#DDE4E0] rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
       >
         <div className="space-y-1 min-w-0">
@@ -118,9 +123,10 @@ export function RestaurantsPanel({
             </span>
           )}
         </div>
-      </div>
+        </div>
+      )}
 
-      {!isSuperAdmin && accountQuota && !accountQuota.canCreate && (
+      {canManageAccount && !isSuperAdmin && accountQuota && !accountQuota.canCreate && (
         <div data-testid="restaurant-quota-blocked">
           {accountQuota.reason === 'SUBSCRIPTION_SUSPENDED' ? (
             <div className="bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B] rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
