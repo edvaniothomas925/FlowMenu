@@ -1227,7 +1227,7 @@ export function ProductsPanel({
                             <Share2 className="w-3.5 h-3.5" />
                             <span>Cartaz</span>
                           </button>
-                        ) : (
+                        ) : canAdmin ? (
                           <button
                             type="button"
                             onClick={() => onRequestUpgrade('PRO')}
@@ -1237,6 +1237,14 @@ export function ProductsPanel({
                             <Lock className="w-3 h-3" />
                             <span>Cartaz</span>
                           </button>
+                        ) : (
+                          <span
+                            aria-label="Cartaz 9:16 requer o plano Pro"
+                            className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#556960] bg-[#F8FAF9] border border-[#DDE4E0] rounded-xl"
+                          >
+                            <Lock className="w-3 h-3" />
+                            <span>Cartaz Pro</span>
+                          </span>
                         )}
                         {canAdmin && (
                           <>
@@ -1381,7 +1389,7 @@ export function ProductsPanel({
                             <Share2 className="w-3.5 h-3.5" />
                             <span>Cartaz 9:16</span>
                           </button>
-                        ) : (
+                        ) : canAdmin ? (
                           <button
                             type="button"
                             onClick={() => onRequestUpgrade('PRO')}
@@ -1391,6 +1399,14 @@ export function ProductsPanel({
                             <Lock className="w-3 h-3" />
                             <span>Cartaz (Pro)</span>
                           </button>
+                        ) : (
+                          <span
+                            aria-label="Cartaz 9:16 requer o plano Pro"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#556960] bg-[#F8FAF9] border border-[#DDE4E0] rounded-lg"
+                          >
+                            <Lock className="w-3 h-3" />
+                            <span>Cartaz (Pro)</span>
+                          </span>
                         )}
                         {canAdmin && (
                           <>
